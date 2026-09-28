@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of an existing v* tag to release, e.g. 1.2.3
+        required: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26-arm64
+    steps:
+      # The Git tag is v<version>; the App's version string drops the v. A
+      # manual run releases an existing tag, never the branch it started on.
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then version="${INPUT_VERSION#v}"; else version="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "版本号必须是 MAJOR.MINOR.PATCH：$version" >&2
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock
+      # requirements.lock pins versions for the test venv only; the hashed
+      # requirements.runtime.lock is what ships to users via the installer.
+      - name: Install test dependencies in repository venv
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/pip install -r backend/requirements.lock
+
+      # Developer ID signing and notarization are optional: a repository without an
+      # Apple Developer account still produces a usable ad-hoc signed, unnotarized build.
+      - name: Detect signing capability
+        id: signing
+        env:
+          DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          if [ -n "$DEVELOPER_ID_APPLICATION" ]; then signed=true; else signed=false; fi
+          if [ "$signed" = true ] && [ -n "$APPLE_API_KEY_ID" ]; then notarize=true; else notarize=false; fi
+          if [ "$notarize" = true ]; then
+            note=""
+          elif [ "$signed" = true ]; then
+            note="此版本已用 Developer ID 签名，但未经 Apple 公证。首次打开需在「系统设置 → 隐私与安全性」中点击「仍要打开」，详见 README。"
+          else
+            note="此版本未经 Apple 签名与公证。首次打开需在「系统设置 → 隐私与安全性」中点击「仍要打开」，详见 README。"
+          fi
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
+          echo "release_note=$note" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Developer ID certificate
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          CERTIFICATE_P12_BASE64: ${{ secrets.CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+        run: |
+          security create-keychain -p "$RUNNER_TEMP" release.keychain
+          security default-keychain -s release.keychain
+          security unlock-keychain -p "$RUNNER_TEMP" release.keychain
+          printf '%s' "$CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k release.keychain -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$RUNNER_TEMP" release.keychain
+
+      # verify.zsh is the isolated gate: pytest (including spawned worker HMAC),
+      # compileall, in-process API/lock, Swift contracts, release build, bundle
+      # scan, worktree. It already runs build_app.zsh and verify_app_bundle.zsh.
+      - name: Isolated verification
+        env:
+          TIDEMARK_CODE_SIGN_IDENTITY: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          TIDEMARK_APP_VERSION: ${{ steps.version.outputs.version }}
+          TIDEMARK_BUILD_NUMBER: ${{ github.run_number }}
+        run: scripts/verify.zsh
+
+      - name: Generate SBOM
+        run: python3 scripts/generate_sbom.py > dist/tidemark.cdx.json
+
+      - name: Configure and submit notarization
+        if: steps.signing.outputs.notarize == 'true'
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          xcrun notarytool store-credentials tidemark-ci --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
+          scripts/notarize_release.zsh "dist/Tidemark.app" tidemark-ci
+
+      - name: Package
+        run: ditto -c -k --keepParent "dist/Tidemark.app" dist/tidemark-macos.zip
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.signing.outputs.notarize != 'true' }}
+          body: ${{ steps.signing.outputs.release_note }}
+          files: |
+            dist/tidemark-macos.zip
+            dist/tidemark.cdx.json

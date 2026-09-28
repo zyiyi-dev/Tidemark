@@ -1,0 +1,346 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App Icon</title>
+<!--
+  Source of the App icon, macos/Sources/TidemarkApp/Resources/Images/AppIconSource.png,
+  and of the menu bar and launch screen templates, MenuBarIcon.png and
+  LaunchIcon.png in Resources/Assets.xcassets.
+  Open this file in a browser, save each PNG over its file, and update the App
+  icon's hash in backend/tests/test_native_packaging.py.
+
+  Clawd peeks over the top of a note, claws on its edge. On the note, lines of
+  writing are laid out as a play button and circled in Claude orange: a video
+  turned into notes. Clawd is the App's sprite (ClawdSprite in
+  ClaudeComponents.swift); the orange is Theme.claudeOrange.
+-->
+<style>
+  :root { color-scheme: light dark; --bg: #ecebe6; --fg: #1f1e1b; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1d1d1f; --fg: #f0eee6; } }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--fg); font: 14px -apple-system, sans-serif; }
+  main { display: grid; gap: 20px; justify-items: center; }
+  #icon { width: min(512px, 100%); height: auto; }
+  #menubar, #launch { width: 128px; height: 128px; }
+  @media (prefers-color-scheme: dark) { #menubar, #menubar19, #launch, #launch46 { filter: invert(1); } }
+  .sizes { display: flex; gap: 20px; align-items: center; }
+  a { color: inherit; }
+</style>
+<main>
+  <canvas id="icon" width="1024" height="1024"></canvas>
+  <div class="sizes" id="sizes"></div>
+  <a id="save" download="AppIconSource.png" href="#">保存 App 图标 PNG</a>
+  <div class="sizes">
+    <canvas id="menubar" width="1024" height="1024"></canvas>
+    <img id="menubar19" width="19" height="19" alt="">
+  </div>
+  <a id="saveMenuBar" download="MenuBarIcon.png" href="#">保存菜单栏图标 PNG</a>
+  <div class="sizes">
+    <canvas id="launch" width="1254" height="1254"></canvas>
+    <img id="launch46" width="46" height="46" alt="">
+  </div>
+  <a id="saveLaunch" download="LaunchIcon.png" href="#">保存启动图标 PNG</a>
+</main>
+<script id="draw">
+function rng(seed) {
+  let s = (seed * 2654435761) >>> 0 || 1;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+// A pen line that wanders a little, like HandDrawn in the App.
+function penLine(ctx, x1, y1, x2, y2, width, seed, color, wobble = 1.4) {
+  const r = rng(seed);
+  const p1 = r() * 6.28, p2 = r() * 6.28, f1 = 1.2 + r() * 1.3, f2 = 3 + r() * 2.5;
+  const length = Math.hypot(x2 - x1, y2 - y1) || 1, n = Math.max(2, Math.ceil(length / 6));
+  const nx = -(y2 - y1) / length, ny = (x2 - x1) / length;
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const o = wobble * (0.65 * Math.sin(t * f1 * Math.PI + p1) + 0.35 * Math.sin(t * f2 * Math.PI + p2));
+    const px = x1 + (x2 - x1) * t + nx * o, py = y1 + (y2 - y1) * t + ny * o;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Lines of writing whose right ends trace a play triangle; the outer rows
+// stay short dashes so it reads as a rounded play button.
+function playLines(ctx, cx, cy, height, rows, width, seed, color) {
+  const r = rng(seed);
+  const W = height * 0.866, cap = width / 2, mid = (rows - 1) / 2, gap = (height - width) / (rows - 1);
+  const left = cx - W * 0.38 + cap;
+  for (let i = 0; i < rows; i++) {
+    const y = cy + (i - mid) * gap;
+    const span = Math.max(0, W * (1 - Math.abs(i - mid) / (mid + 1)) - 2 * cap);
+    penLine(ctx, left, y + (r() - 0.5) * 2, left + span + (r() - 0.5) * 3, y + (r() - 0.5) * 2, width, seed + i * 13, color);
+  }
+}
+
+// One quick marker loop round it, overshooting and lifting off at the end.
+function markerLoop(ctx, cx, cy, rx, ry, width, seed, color) {
+  const r = rng(seed);
+  const p1 = r() * 6.28, p2 = r() * 6.28, start = -2.2, sweep = 2.25 * Math.PI, n = 220;
+  const points = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, a = start + sweep * t;
+    const k = 1 + 0.025 * Math.sin(a * 2 + p1) + 0.015 * Math.sin(a * 5 + p2) + 14 / rx * t;
+    points.push([cx + Math.cos(a) * rx * k, cy + Math.sin(a) * ry * k]);
+  }
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineCap = 'round';
+  for (let i = 1; i < points.length; i++) {
+    const t = i / points.length;
+    ctx.lineWidth = width * (0.45 + 0.55 * Math.min(1, t / 0.06, (1 - t) / 0.12));
+    ctx.beginPath(); ctx.moveTo(...points[i - 1]); ctx.lineTo(...points[i]); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Draws the 1024×1024 icon: the macOS grid's 824-point tile at 100, with its shadow.
+function drawAppIcon(ctx, Path2D) {
+  const C = {
+    tile: '#1A1917',
+    orange: '#D97857',  // Theme.claudeOrange
+    eye: '#1A1A1A',     // Theme.clawdEye
+    paper: '#FBF8F1',
+    fold: '#E6DFD0',
+    ink: '#2A2824',
+  };
+
+  // Apple's continuous-corner rounded rectangle.
+  function squircle(x, y, w, h, r) {
+    const segments = [
+      ['L', [1.52866471, 0]],
+      ['C', [1.08849323, 0], [0.86840689, 0], [0.66993427, 0.06549600]],
+      ['L', [0.63149399, 0.07491100]],
+      ['C', [0.37282392, 0.16905899], [0.16906013, 0.37282401], [0.07491176, 0.63149399]],
+      ['L', [0.06549600, 0.66993427]],
+      ['C', [0, 0.86840689], [0, 1.08849323], [0, 1.52866471]],
+    ];
+    const corners = [
+      [x + w, y, -1, 0, 0, 1], [x + w, y + h, 0, -1, -1, 0],
+      [x, y + h, 1, 0, 0, -1], [x, y, 0, 1, 1, 0],
+    ];
+    const path = new Path2D();
+    path.moveTo(x + 1.52866471 * r, y);
+    for (const [cx, cy, ux, uy, vx, vy] of corners) {
+      const at = ([a, b]) => [cx + (a * ux + b * vx) * r, cy + (a * uy + b * vy) * r];
+      for (const [op, ...points] of segments) {
+        const p = points.map(at);
+        if (op === 'L') path.lineTo(...p[0]);
+        else path.bezierCurveTo(...p[0], ...p[1], ...p[2]);
+      }
+    }
+    path.closePath();
+    return path;
+  }
+
+  function grain(x, y, w, h, alpha, seed, color) {
+    const r = rng(seed);
+    ctx.save();
+    ctx.fillStyle = color;
+    for (let i = 0; i < w * h / 90; i++) {
+      ctx.globalAlpha = alpha * r();
+      ctx.fillRect(x + r() * w, y + r() * h, 1.2, 1.2);
+    }
+    ctx.restore();
+  }
+
+  // Clawd, cell for cell as ClawdSprite draws him: 18 cells wide, rows twice as tall.
+  function clawdCells(ox, oy, cell, clawsOnly) {
+    const shell = new Path2D(), eyes = new Path2D();
+    const add = (path, column, row, height = 1) => {
+      const x0 = Math.round(ox + column * cell), x1 = Math.round(ox + (column + 1) * cell);
+      const y0 = Math.round(oy + row * 2 * cell), y1 = Math.round(oy + (row + height) * 2 * cell);
+      path.rect(x0, y0, x1 - x0, y1 - y0);
+    };
+    for (const column of [1, 2, 15, 16]) add(shell, column, 2);
+    if (!clawsOnly) {
+      for (let column = 3; column <= 14; column++) {
+        add(shell, column, 0);
+        add(column === 5 || column === 12 ? eyes : shell, column, 1);
+        add(shell, column, 2);
+        add(shell, column, 3);
+      }
+      for (const column of [4, 6, 11, 13]) add(shell, column, 4, 0.5);
+    }
+    ctx.fillStyle = C.orange; ctx.fill(shell);
+    ctx.fillStyle = C.eye; ctx.fill(eyes);
+  }
+
+  function noteSheet(w, h, curl) {
+    const r = 20, path = new Path2D();
+    path.moveTo(r, 0); path.lineTo(w - r, 0); path.quadraticCurveTo(w, 0, w, r);
+    path.lineTo(w, h - curl); path.lineTo(w - curl, h); path.lineTo(r, h);
+    path.quadraticCurveTo(0, h, 0, h - r); path.lineTo(0, r); path.quadraticCurveTo(0, 0, r, 0);
+    path.closePath();
+    return path;
+  }
+
+  // Tile.
+  const tile = squircle(100, 100, 824, 824, 185.4);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.30)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 10;
+  ctx.fillStyle = C.tile; ctx.fill(tile);
+  ctx.restore();
+  ctx.save();
+  ctx.clip(tile);
+  grain(100, 100, 824, 824, 0.08, 7, '#fff');
+
+  // Scene, a few degrees askew.
+  const cell = 28, noteW = 560, noteH = 520, noteTop = 318, curl = 88;
+  const ox = 512 - 9 * cell, oy = noteTop - 5 * cell;
+  ctx.save();
+  ctx.translate(512, noteTop + noteH / 2); ctx.rotate(-3 * Math.PI / 180); ctx.translate(-512, -(noteTop + noteH / 2));
+
+  // Clawd behind the note; its top edge shades him a little.
+  clawdCells(ox, oy, cell, false);
+  ctx.save();
+  ctx.translate(512 - noteW / 2, noteTop);
+  const sheet = noteSheet(noteW, noteH, curl);
+  ctx.save();
+  ctx.shadowColor = 'rgba(60,20,0,0.30)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = -5;
+  ctx.fillStyle = C.paper; ctx.fill(sheet);
+  ctx.restore();
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 22;
+  ctx.fillStyle = C.paper; ctx.fill(sheet);
+  ctx.restore();
+  ctx.save();
+  ctx.clip(sheet);
+  grain(0, 0, noteW, noteH, 0.05, 9, '#000');
+  ctx.restore();
+
+  // Turned-up corner.
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.18)'; ctx.shadowBlur = 16; ctx.shadowOffsetX = -6; ctx.shadowOffsetY = -6;
+  ctx.beginPath();
+  ctx.moveTo(noteW, noteH - curl); ctx.lineTo(noteW - curl, noteH); ctx.lineTo(noteW - curl + 8, noteH - curl + 8);
+  ctx.closePath();
+  ctx.fillStyle = C.fold; ctx.fill();
+  ctx.restore();
+
+  // The circled play button of writing, and two more lines of notes under it.
+  const cx = noteW / 2 - 4, cy = 206;
+  playLines(ctx, cx, cy, 192, 7, 20, 11, C.ink);
+  markerLoop(ctx, cx, cy, 150, 142, 16, 5, C.orange);
+  penLine(ctx, 72, 412, 404, 410, 20, 31, C.ink);
+  penLine(ctx, 72, 456, 290, 457, 20, 32, C.ink);
+  ctx.restore();
+
+  // Claws over the edge of the note, with a soft contact shadow.
+  ctx.save();
+  ctx.shadowColor = 'rgba(40,20,10,0.35)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 8;
+  clawdCells(ox, oy, cell, true);
+  ctx.restore();
+  clawdCells(ox, oy, cell, true);
+  ctx.restore();
+  ctx.restore();
+
+  // A hairline of light round the tile, brightest along the top.
+  ctx.save();
+  const rim = ctx.createLinearGradient(0, 100, 0, 924);
+  rim.addColorStop(0, 'rgba(255,255,255,0.16)');
+  rim.addColorStop(0.35, 'rgba(255,255,255,0.03)');
+  rim.addColorStop(1, 'rgba(255,255,255,0.06)');
+  ctx.strokeStyle = rim; ctx.lineWidth = 3;
+  ctx.stroke(squircle(101.5, 101.5, 821, 821, 184.5));
+  ctx.restore();
+}
+
+// The menu bar template, shown at 19 points: Clawd whole, carrying a note with
+// a play button over his head, as he does in the App.  Only alpha counts;
+// macOS supplies the colour.
+function drawMenuBarIcon(ctx, Path2D) {
+  const cell = 52, gap = 44, noteW = 9.6 * cell, noteH = 6.4 * cell, fold = noteH * 0.32, r = cell * 0.9;
+  const top = (1024 - (noteH + gap + 9 * cell)) / 2 + 6, ox = 512 - 9 * cell, oy = top + noteH + gap;
+
+  const shell = new Path2D();
+  const add = (column, row, height = 1) => shell.rect(ox + column * cell, oy + row * 2 * cell, cell, 2 * cell * height);
+  for (let column = 3; column <= 14; column++) {
+    add(column, 0);
+    if (column !== 5 && column !== 12) add(column, 1);
+    add(column, 2);
+    add(column, 3);
+  }
+  for (const column of [1, 2, 15, 16]) add(column, 2);
+  for (const column of [4, 6, 11, 13]) add(column, 4, 0.5);
+  ctx.fillStyle = '#000';
+  ctx.fill(shell);
+
+  ctx.save();
+  ctx.translate(522, top + noteH / 2); ctx.rotate(-7 * Math.PI / 180); ctx.translate(-noteW / 2, -noteH / 2);
+  const note = new Path2D();
+  note.moveTo(r, 0); note.lineTo(noteW - fold, 0); note.lineTo(noteW, fold);
+  note.lineTo(noteW, noteH - r); note.quadraticCurveTo(noteW, noteH, noteW - r, noteH);
+  note.lineTo(r, noteH); note.quadraticCurveTo(0, noteH, 0, noteH - r);
+  note.lineTo(0, r); note.quadraticCurveTo(0, 0, r, 0); note.closePath();
+  // A gap round the note where it tips towards him.
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.lineWidth = gap; ctx.stroke(note);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fill(note);
+
+  // Cut out a rounded play button and the crease of the folded corner.
+  ctx.globalCompositeOperation = 'destination-out';
+  const h = noteH * 0.5, w = h * 0.9, cx = noteW / 2 + 8, cy = noteH / 2, round = cell * 0.55;
+  const corners = [[cx - w / 3, cy - h / 2], [cx + 2 * w / 3, cy], [cx - w / 3, cy + h / 2]];
+  const play = new Path2D();
+  corners.forEach((p, i) => {
+    const a = corners[(i + 2) % 3], b = corners[(i + 1) % 3];
+    const da = Math.hypot(a[0] - p[0], a[1] - p[1]), db = Math.hypot(b[0] - p[0], b[1] - p[1]);
+    const from = [p[0] + (a[0] - p[0]) * round / da, p[1] + (a[1] - p[1]) * round / da];
+    if (i === 0) play.moveTo(...from); else play.lineTo(...from);
+    play.quadraticCurveTo(p[0], p[1], p[0] + (b[0] - p[0]) * round / db, p[1] + (b[1] - p[1]) * round / db);
+  });
+  play.closePath();
+  ctx.fill(play);
+  ctx.lineWidth = gap * 0.6;
+  ctx.beginPath();
+  ctx.moveTo(noteW - fold - 6, -6); ctx.lineTo(noteW - fold + 8, fold - 8); ctx.lineTo(noteW + 6, fold + 6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// The launch screen mark, shown at 46 points above Clawd running along his pen
+// line: the note from the App icon, drawn in pen.  Only alpha counts; the
+// launch screen tints it with the label colour.
+function drawLaunchIcon(ctx) {
+  const k = 1.7, w = 560 * k, h = 520 * k, curl = 88 * k, pen = 46, ink = '#000';
+  ctx.save();
+  ctx.translate(627, 627); ctx.rotate(-3 * Math.PI / 180); ctx.translate(-w / 2, -h / 2);
+  // The sheet, edge by edge, then the crease of its turned-up corner.
+  const corners = [[0, 0], [w, 0], [w, h - curl], [w - curl, h], [0, h], [0, 0]];
+  for (let i = 1; i < corners.length; i++) penLine(ctx, ...corners[i - 1], ...corners[i], pen, 40 + i, ink, 3);
+  penLine(ctx, w - curl, h, w - curl + 14, h - curl + 14, pen * 0.7, 47, ink, 1);
+  penLine(ctx, w - curl + 14, h - curl + 14, w, h - curl, pen * 0.7, 48, ink, 1);
+  // What is written on it, as on the App icon.
+  const cx = (560 / 2 - 4) * k, cy = 206 * k;
+  playLines(ctx, cx, cy, 200 * k, 5, 44, 11, ink);
+  markerLoop(ctx, cx, cy, 150 * k, 142 * k, 42, 5, ink);
+  penLine(ctx, 72 * k, 412 * k, 404 * k, 410 * k, 44, 31, ink, 3);
+  penLine(ctx, 72 * k, 456 * k, 290 * k, 457 * k, 44, 32, ink, 3);
+  ctx.restore();
+}
+</script>
+<script>
+const canvas = document.getElementById('icon');
+drawAppIcon(canvas.getContext('2d'), Path2D);
+for (const size of [128, 64, 32, 16]) {
+  const small = document.createElement('img');
+  small.src = canvas.toDataURL('image/png');
+  small.width = small.height = size;
+  document.getElementById('sizes').append(small);
+}
+document.getElementById('save').href = canvas.toDataURL('image/png');
+
+const menuBar = document.getElementById('menubar');
+drawMenuBarIcon(menuBar.getContext('2d'), Path2D);
+document.getElementById('menubar19').src = document.getElementById('saveMenuBar').href = menuBar.toDataURL('image/png');
+
+const launch = document.getElementById('launch');
+drawLaunchIcon(launch.getContext('2d'));
+document.getElementById('launch46').src = document.getElementById('saveLaunch').href = launch.toDataURL('image/png');
+</script>

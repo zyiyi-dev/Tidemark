@@ -1,0 +1,660 @@
+import AppKit
+import CryptoKit
+import Darwin
+import Foundation
+import SwiftUI
+
+@MainActor
+func testDraftPreviewRendersInBothAppearances() throws {
+    let markdown = """
+    # 复利为什么需要时间
+
+    > [!abstract] 核心摘要
+    > 复利的效果集中在后期。
+    > - 前几年增长很慢
+    > - 时间越长差距越大
+
+    ## 复利是怎么滚起来的
+
+    作者认为前 5 年的收益几乎看不出来。
+
+    > [!tip] 补充
+    > 复利曲线前段平缓、后段陡峭，“72 法则”可以粗算翻倍时间。
+
+    | 年限 | 本金 | 年化 | 期末 |
+    |---|---|---|---|
+    | 5 年 | 10 万 | 8% | 14.7 万 |
+    | 20 年 | 10 万 | 8% | **46.6 万** |
+
+    ```mermaid
+    flowchart LR
+      A["本金"] --> B["产生收益"] --> C["收益再投入"] --> A
+    ```
+
+    作者说每天定投能让收益翻三倍。
+
+    > [!warning] 未核实
+    > “每天定投能让收益翻三倍”暂未找到可靠来源证实，引用或照做前请自行核对。
+
+    ## 示例代码
+
+    ```python
+    limit = 12
+    print(limit)
+    ```
+
+    ## 总结
+
+    越早开始越好。
+    """
+    let capture = ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1"
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-preview-\(UUID().uuidString)")
+    if capture { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+    for scheme in [ColorScheme.light, .dark] {
+        let content = DraftMarkdownPreview(markdown: markdown)
+            .padding(24)
+            .frame(width: 700)
+            .background(.background)
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .preferredColorScheme(scheme)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        guard let picture = renderer.nsImage, let tiff = picture.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw ContractFailure.failed("草稿预览必须能离线渲染")
+        }
+        try expect(picture.size.width == 700 && picture.size.height > 300 && png.count > 1000, "草稿预览尺寸和内容异常")
+        if capture {
+            let path = root.appending(path: scheme == .light ? "light.png" : "dark.png")
+            try png.write(to: path)
+            print("草稿预览检查图：\(path.path)")
+        }
+    }
+}
+
+func testDraftPreviewTurnsListMarkersIntoBullets() throws {
+    let cases: [(String, String)] = [
+        ("- 保留数字", "• 保留数字"),
+        ("  * 嵌套项", "  • 嵌套项"),
+        ("+ 另一项", "• 另一项"),
+        ("**加粗**", "**加粗**"),
+        ("---", "---"),
+        ("-不是列表", "-不是列表"),
+        ("1. 有序项", "1. 有序项"),
+    ]
+    for (line, expected) in cases {
+        let actual = DraftMarkdownPreview.bulletLine(line)
+        try expect(actual == expected, "列表标记转换错误：\(line) → \(actual)")
+    }
+}
+
+func testDraftPreviewParsesPipeTables() throws {
+    let table = DraftMarkdownPreview.table("""
+    | 年限 | 本金 | 年化 |
+    |:---|:---:|---:|
+    | 5 年 | 10 万 | **8%** |
+    | 20 年 | a \\| b |
+    """)
+    try expect(table?.header == ["年限", "本金", "年化"], "表头解析错误：\(String(describing: table))")
+    try expect(table?.alignments == [.leading, .center, .trailing], "表格对齐解析错误")
+    try expect(
+        table?.rows == [["5 年", "10 万", "**8%**"], ["20 年", "a | b", ""]],
+        "表格行必须丢掉分隔行、保留行内 Markdown、按表头补齐：\(String(describing: table?.rows))"
+    )
+    let bare = DraftMarkdownPreview.table("a | b\n--- | ---\n1 | 2 | 3")
+    try expect(bare?.rows == [["1", "2"]], "无外侧竖线的表格也要解析，多余单元格截掉")
+    try expect(DraftMarkdownPreview.table("| a | b |\n| 1 | 2 |") == nil, "缺少分隔行时不是表格")
+    try expect(DraftMarkdownPreview.table("| a | b |\n|---|") == nil, "分隔行列数必须与表头一致")
+}
+
+func testDraftPreviewNamesMermaidKinds() throws {
+    let cases: [(String, DraftMarkdownPreview.MermaidKind)] = [
+        ("flowchart LR\n  A --> B", .flowchart),
+        ("graph TD\n  A --> B", .flowchart),
+        ("%%{init: {}}%%\n\nmindmap\n  root", .mindmap),
+        ("sequenceDiagram\n  A->>B: hi", .sequence),
+        ("timeline\n  2020 : 开始", .timeline),
+        ("pie\n  \"a\" : 1", .other),
+        ("", .other),
+    ]
+    for (source, expected) in cases {
+        let actual = DraftMarkdownPreview.mermaidKind(source)
+        try expect(actual == expected, "Mermaid 类型识别错误：\(source) → \(actual)")
+    }
+}
+
+func testDraftPreviewSetsUnverifiedCalloutsApart() throws {
+    let tip = DraftMarkdownPreview.parsedCallout("> [!tip] 补充\n> 复利曲线前段平缓。")
+    try expect(
+        tip == .init(kind: "tip", title: "补充", body: "复利曲线前段平缓。"),
+        "补充块要用块里写的标题：\(tip)"
+    )
+    let warning = DraftMarkdownPreview.parsedCallout("> [!warning] 未核实\n> 以下说法暂未找到可靠来源证实：\n> - 甲")
+    try expect(warning.kind == "warning" && warning.title == "未核实", "未核实块解析错误：\(warning)")
+    let untitled = DraftMarkdownPreview.parsedCallout("> [!note]\n> 正文")
+    try expect(untitled.title.isEmpty && untitled.body == "正文", "无标题 Callout 由界面补默认标题")
+    for kind in ["warning", "Caution"] {
+        try expect(DraftMarkdownPreview.calloutTone(kind) == .warning, "\(kind) 必须用警示色")
+    }
+    for kind in ["tip", "abstract", "note", ""] {
+        try expect(DraftMarkdownPreview.calloutTone(kind) == .ink, "\(kind) 保持墨色")
+    }
+}
+
+/// Offline renders of the settings pages and first-launch setup. Runs only
+/// while capturing baselines; the pixels are compared outside this process.
+///
+/// `ImageRenderer` leaves `Form` empty, so these pages use the same hosted
+/// window snapshot as the workbench. Onboarding hides its form scroll
+/// background, so the snapshot root paints an opaque window background;
+/// otherwise light text is drawn on a clear backing and disappears.
+@MainActor
+func testSettingsAndOnboardingRenderInBothAppearances() throws {
+    guard ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1" else { return }
+    _ = NSApplication.shared
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-chrome-\(UUID().uuidString)")
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    // @AppStorage reads the standard defaults, so the pinned values go into its
+    // in-memory argument domain, which outranks the persistent one and is never
+    // written to ~/Library/Preferences.
+    let previousArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    var pinned: [String: Any] = [
+        AppLanguage.storageKey: AppLanguage.chinese.rawValue,
+        WindowAppearance.solidnessKey: WindowAppearance.defaultSolidness,
+        WindowAppearance.blurKey: WindowAppearance.defaultBlur,
+        WindowDarkTone.storageKey: WindowDarkTone.gray.rawValue,
+        DownloadMethod.storageKey: DownloadMethod.ytDlp.rawValue,
+        DownloadFallback.storageKey: true,
+        NoteEvidenceOutput.storageKey: true,
+    ]
+    func pin() {
+        UserDefaults.standard.setVolatileDomain(previousArguments.merging(pinned) { $1 }, forName: UserDefaults.argumentDomain)
+    }
+    let previousAppearance = NSApp.appearance
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 600, height: 900),
+        styleMask: [.titled],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    defer {
+        NSApp.appearance = previousAppearance
+        window.close()
+        UserDefaults.standard.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
+    }
+    pin()
+
+    let state = isolatedAppState(root: root.appending(path: "state"))
+    let profileID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    let profile = sampleProfile(id: profileID, name: "知识库", vaultPath: "/Vaults/Knowledge")
+    try state.workspaceStore.save(profile)
+    state.activeWorkspace = profile
+    state.dependencies = readyDependencies()
+    state.credentialConfigured = true
+    state.health = readyHealthStatus()
+
+    func settle(_ view: NSView) {
+        view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+    }
+    func capture<V: View>(_ content: V, name: String, scheme: ColorScheme, size: NSSize) throws {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        window.appearance = appearance
+        window.setContentSize(size)
+        let host = NSHostingView(rootView: content
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .preferredColorScheme(scheme)
+            .transaction { $0.disablesAnimations = true }
+            .background(Color(nsColor: .windowBackgroundColor))
+        )
+        host.appearance = appearance
+        host.frame = NSRect(origin: .zero, size: size)
+        window.isOpaque = true
+        window.backgroundColor = .windowBackgroundColor
+        window.contentView = host
+        settle(host)
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ContractFailure.failed("\(name) 必须能离线渲染")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw ContractFailure.failed("\(name) 预览导出失败")
+        }
+        try expect(png.count > 1000, "\(name) 内容异常")
+        let path = root.appending(path: "\(name).png")
+        try png.write(to: path)
+        print("界面检查图：\(path.path)")
+    }
+
+    let pages: [(SettingsPage, String)] = [(.api, "api"), (.general, "general"), (.workspace, "workspace"), (.dependencies, "dependencies")]
+    for scheme in [ColorScheme.light, .dark] {
+        pinned[AppAppearance.storageKey] = scheme == .dark ? AppAppearance.dark.rawValue : AppAppearance.light.rawValue
+        pin()
+        let schemeName = scheme == .dark ? "dark" : "light"
+        for (page, pageName) in pages {
+            try capture(
+                SettingsView(initialPage: page).environmentObject(state),
+                name: "settings-\(pageName)-\(schemeName)",
+                scheme: scheme,
+                // The card's width; taller than the card so a whole page exports.
+                size: NSSize(width: Theme.settingsCardWidth, height: 1360)
+            )
+        }
+        state.activeWorkspace = nil
+        state.credentialConfigured = false
+        state.vaultInspection = VaultInspection(
+            status: .confirmed,
+            selectedURL: URL(filePath: "/Vaults/Knowledge"),
+            vaultURL: URL(filePath: "/Vaults/Knowledge"),
+            suggestedVaultURL: nil,
+            fallbackExists: true,
+            candidateCategories: [
+                WorkspaceCategory(path: "技术", parentPath: "", description: ""),
+                WorkspaceCategory(path: "待归类", parentPath: "", description: "低置信度"),
+            ],
+            message: "已识别可复用的现有目录"
+        )
+        try capture(
+            OnboardingView().environmentObject(state),
+            name: "onboarding-\(schemeName)",
+            scheme: scheme,
+            size: NSSize(width: 720, height: 1080)
+        )
+        state.activeWorkspace = profile
+        state.credentialConfigured = true
+        state.vaultInspection = nil
+    }
+}
+
+/// Settings is a card laid over the glass workbench, so it brings its own
+/// solid paper: in a clear, non-opaque window (the workbench out of full
+/// screen) every corner and edge of the card must be fully opaque, or the
+/// workbench and desktop show through as a second pane of glass.
+@MainActor
+func testSettingsPagePaintsAnOpaqueBackground() throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-settings-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = isolatedAppState(root: root)
+    let size = NSSize(width: Theme.settingsCardWidth, height: Theme.settingsCardHeight)
+    let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.titled, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.titlebarAppearsTransparent = true
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    defer { window.close() }
+    for scheme in [ColorScheme.light, .dark] {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.appearance = appearance
+        let host = NSHostingView(rootView: SettingsView(initialPage: .general)
+            .environmentObject(state)
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .transaction { $0.disablesAnimations = true }
+        )
+        host.appearance = appearance
+        host.frame = NSRect(origin: .zero, size: size)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ContractFailure.failed("设置页必须能离线渲染")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let (w, h) = (bitmap.pixelsWide, bitmap.pixelsHigh)
+        let points = [
+            (1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2),
+            (w / 2, 1), (w / 2, h - 2), (1, h / 2), (w - 2, h / 2),
+        ]
+        for (x, y) in points {
+            let alpha = bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
+            try expect(alpha == 1, "设置页背景必须不透明（\(scheme) 像素 \(x),\(y) alpha=\(alpha)）")
+        }
+    }
+}
+
+/// Hidden settings pages stay alive for their scroll position, but their
+/// fields must leave the Tab focus chain.
+@MainActor
+func testHiddenSettingsPagesLeaveTheFocusChain() throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-settings-focus-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = isolatedAppState(root: root)
+    let size = NSSize(width: Theme.settingsCardWidth, height: Theme.settingsCardHeight)
+    let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.titled],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    func enabledTextFields(showing page: SettingsPage) -> Int {
+        let host = NSHostingView(rootView: SettingsView(initialPage: page)
+            .environmentObject(state)
+            .environment(\.appLanguage, .chinese)
+            .transaction { $0.disablesAnimations = true }
+        )
+        host.frame = NSRect(origin: .zero, size: size)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        func fields(in view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields)
+        }
+        return fields(in: host).filter { $0.isEditable && $0.isEnabled }.count
+    }
+    try expect(enabledTextFields(showing: .api) > 0, "API 页自身的输入框必须可编辑，检测才有意义")
+    try expect(enabledTextFields(showing: .general) == 0, "隐藏的 API 页输入框不得留在键盘焦点链")
+}
+
+/// Selectable text is hosted in its own AppKit view; the text part of a
+/// failed job's error was once shown upside down while its icon stayed
+/// upright. SwiftUI transitions must never write a transform onto that
+/// view's backing layer. While capturing, also exports the failed-job detail
+/// with its error text in both appearances (printed apart from the 18
+/// baseline shots).
+@MainActor
+func testFailedJobErrorTextStaysUntransformed() throws {
+    _ = NSApplication.shared
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-failed-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let error = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
+    let running = Job(id: "failed", title: "一条视频", status: .analyzing, progress: 58, stage: "分析字幕与核实需求")
+    let failed = Job(id: "failed", title: "一条视频", status: .failed, progress: 58, stage: "分析字幕与核实需求", error: error)
+    let state = isolatedAppState(root: root)
+    state.jobs = [running]
+    state.selectedJobID = "failed"
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let previousAppearance = NSApp.appearance
+    defer {
+        NSApp.appearance = previousAppearance
+        window.close()
+    }
+    func selectableTextViews(_ view: NSView) -> [NSView] {
+        (String(describing: type(of: view)).contains("TextInteraction") ? [view] : [])
+            + view.subviews.flatMap(selectableTextViews)
+    }
+    func install(_ scheme: ColorScheme) -> NSView {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        window.appearance = appearance
+        let host = NSHostingView(rootView: WorkbenchView()
+            .environmentObject(state)
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .background(Theme.surface))
+        host.appearance = appearance
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        return host
+    }
+
+    let host = install(.dark)
+    withAnimation(.linear(duration: 0.4)) { state.jobs = [failed] }
+    var sampled = 0
+    for _ in 0..<6 {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+        for view in selectableTextViews(host) {
+            sampled += 1
+            let transform = view.layer?.presentation()?.transform ?? view.layer?.transform ?? CATransform3DIdentity
+            try expect(CATransform3DIsIdentity(transform), "可选中的错误文字入场时不得给 AppKit 图层写入变换")
+        }
+    }
+    try expect(sampled > 0, "失败任务详情必须把错误文字渲染为可选中文本")
+
+    guard ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1" else { return }
+    let directory = manager.temporaryDirectory.appending(path: "tidemark-failed-shots-\(UUID().uuidString)")
+    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+    for scheme in [ColorScheme.dark, .light] {
+        let host = install(scheme)
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ContractFailure.failed("失败任务详情必须能离线渲染")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw ContractFailure.failed("失败任务详情预览导出失败")
+        }
+        let path = directory.appending(path: "failed-error-\(scheme == .dark ? "dark" : "light").png")
+        try png.write(to: path)
+        print("失败任务截图：\(path.path)")
+    }
+}
+
+/// The "Move to…" map hugs a short tree and scrolls a long one instead of
+/// growing past the screen.  While capturing, exports both appearances.
+@MainActor
+func testCategoryMapPickerRendersInBothAppearances() throws {
+    _ = NSApplication.shared
+    let capture = ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1"
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-move-map-\(UUID().uuidString)")
+    if capture { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+    let long = [
+        "AI 工具实战", "AI 工具实战/AI 写作", "AI 工具实战/MCP 与部署", "AI 工具实战/PPT 制作", "AI 工具实战/数据与爬虫",
+        "AI 知识与原理", "AI 知识与原理/基础概念", "AI 知识与原理/学习路线", "Claude Code", "Git 与版本管理", "Java",
+        "生活技能", "生活技能/个人成长与搞钱", "生活技能/大学规划", "生活技能/心智成长", "生活技能/求职与实习",
+        "计算机网络", "计算机网络/SSE 与 WebSocket", "计算机网络/内网穿透与远程访问", "软件工程", "软件工程/CI 与 CD 与 DevOps",
+    ]
+    // Ink draws itself in on appear, which needs a window.
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    func hosted(_ paths: [String], scheme: ColorScheme) -> NSHostingView<some View> {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: CategoryMapPicker(
+            paths: paths,
+            suggestion: "软件工程/交付",
+            current: "生活技能/大学规划",
+            onMove: { _, _ in },
+            onCancel: {}
+        )
+        .environment(\.appLanguage, .chinese)
+        .environment(\.colorScheme, scheme)
+        .transaction { $0.disablesAnimations = true }
+        .background(Color(nsColor: .windowBackgroundColor)))
+        host.appearance = appearance
+        window.appearance = appearance
+        window.setContentSize(host.fittingSize)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        // Long enough for the last branch to finish drawing in.
+        RunLoop.current.run(until: Date().addingTimeInterval(capture ? 1.5 : 0.1))
+        return host
+    }
+    let cases: [(String, [String], ColorScheme)] = [
+        ("short", ["Java", "生活技能/大学规划", "软件工程"], .light),
+        ("light", long, .light),
+        ("dark", long, .dark),
+    ]
+    for (name, paths, scheme) in cases {
+        let host = hosted(paths, scheme: scheme)
+        let size = host.fittingSize
+        if name == "short" {
+            try expect(size.width == 360 && size.height < 360, "目录少时地图应贴合内容：\(size)")
+        } else {
+            try expect(size.height < 640, "目录多时地图应滚动而不是无限变高：\(size)")
+        }
+        guard capture else { continue }
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ContractFailure.failed("移动目录地图必须能离线渲染")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let path = root.appending(path: "\(name).png")
+        try bitmap.representation(using: .png, properties: [:])?.write(to: path)
+        print("移动目录地图检查图：\(path.path)")
+    }
+}
+
+/// The journey log follows the road in the status card: done stages carry
+/// their own time and a line about them, the current one says what the
+/// worker is doing, and stages ahead stay blank.
+@MainActor
+func testJourneyLogFollowsTheRoad() throws {
+    var job = Job(id: "journey", title: "一条视频", status: .verifying, progress: 80, stage: "联网核实 某个问题")
+    job.asrSeconds = 192
+    job.inputTokens = 80_000
+    job.outputTokens = 6_839
+    job.details = JobDetails(stageTimings: ["download": 12, "transcribe": 40])
+    let entries = JourneyLog.entries(for: job, snapshot: job.knowledgeFlow, language: .chinese)
+    try expect(entries.map(\.kind) == [.complete, .complete, .complete, .current, .pending], "手记各站状态应与进度路一致")
+    try expect(entries[0].seconds == 12 && entries[1].seconds == 40 && entries[2].seconds == nil, "各站只显示自己阶段的耗时")
+    try expect(entries[1].note == "转写了 3 分 12 秒 的音频", "转写站应写出音频时长：\(entries[1].note)")
+    try expect(entries[2].note == "读写了 86.8k tokens", "理解站应写出 token 数：\(entries[2].note)")
+    try expect(entries[3].note == "联网核实 某个问题", "当前站应说明 worker 正在做什么")
+    try expect(entries[4].note.isEmpty, "还没走到的站不写说明")
+    let english = JourneyLog.entries(for: job, snapshot: job.knowledgeFlow, language: .english)
+    try expect(english[1].note == "Transcribed 3 min 12 sec of audio", "英文转写说明错误：\(english[1].note)")
+    try expect(english[3].note == "Web verification: 某个问题", "英文当前站应翻译 worker 阶段：\(english[3].note)")
+
+    job.status = .failed
+    job.error = "检索失败"
+    let failed = JourneyLog.entries(for: job, snapshot: job.knowledgeFlow, language: .chinese)
+    try expect(failed[3].kind == .warning && failed[3].note == "在这一步停下了", "失败任务应停在出错的那一站")
+    let queued = Job(id: "queued", status: .queued)
+    let waiting = JourneyLog.entries(for: queued, snapshot: queued.knowledgeFlow, language: .chinese)
+    try expect(waiting[0].kind == .current && waiting[0].note == "排队等待", "排队任务应在第一站等待")
+
+    var stored = Job(id: "stored", status: .succeeded)
+    stored.details = JobDetails(category: "AI 工具实战")
+    let filed = JourneyLog.entries(for: stored, snapshot: stored.knowledgeFlow, language: .chinese)
+    try expect(filed.allSatisfy { $0.kind == .complete } && filed[4].note == "放进了「AI 工具实战」", "入库站应写出归档目录")
+}
+
+/// Capture only: the welcome storyboard, a job mid-way with Clawd talking
+/// and the journey log, and a stored job, in both appearances.
+@MainActor
+func testLivelyScenesRenderInBothAppearances() throws {
+    guard ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1" else { return }
+    _ = NSApplication.shared
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-scenes-\(UUID().uuidString)")
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    let state = isolatedAppState(root: root.appending(path: "state"))
+
+    var research = ResearchState.empty
+    research.provider = "bailian"
+    research.status = "searching"
+    research.searchCount = 4
+    research.readCount = 2
+    research.currentQuery = "Claude Code 子代理"
+    var verifying = Job(id: "verifying", title: "三分钟看懂 Claude Code 子代理", status: .verifying, progress: 78, stage: "联网核实 Claude Code 子代理")
+    verifying.asrSeconds = 192
+    verifying.inputTokens = 42_000
+    verifying.outputTokens = 3_100
+    verifying.details = JobDetails(category: "Claude Code", stageTimings: ["download": 12, "transcribe": 41], researchState: research)
+    let transcribing = Job(id: "transcribing", title: "Git 分支到底怎么用", status: .transcribing, progress: 40, stage: "上传并转写音频")
+    let queued = Job(id: "queued", title: "大学四年怎么规划", status: .queued)
+    var stored = Job(id: "stored", title: "SSE 和 WebSocket 的区别", status: .succeeded, progress: 100)
+    stored.completedAt = ISO8601DateFormatter().string(from: Date())
+    stored.finalPath = "计算机网络/SSE 与 WebSocket/SSE 和 WebSocket 的区别.md"
+    stored.asrSeconds = 263
+    stored.searchCount = 6
+    stored.inputTokens = 80_000
+    stored.outputTokens = 6_839
+    stored.details = JobDetails(
+        reviewUsed: true, reviewStatus: "pass", category: "计算机网络/SSE 与 WebSocket",
+        stageTimings: ["download": 9, "transcribe": 52, "analysis": 64, "search": 38, "write": 2, "total": 171]
+    )
+
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 860),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let previousAppearance = NSApp.appearance
+    defer {
+        NSApp.appearance = previousAppearance
+        window.close()
+    }
+    func capture(_ name: String, scheme: ColorScheme) throws {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        window.appearance = appearance
+        let host = NSHostingView(rootView: WorkbenchView()
+            .environmentObject(state)
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .background(Theme.surface))
+        host.appearance = appearance
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        // Long enough for every panel and stop to finish drawing itself in.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ContractFailure.failed("\(name) 必须能离线渲染")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw ContractFailure.failed("\(name) 预览导出失败")
+        }
+        let path = root.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png")
+        try png.write(to: path)
+        print("场景检查图：\(path.path)")
+    }
+    window.setContentSize(NSSize(width: 1000, height: 580))
+    state.jobs = []
+    try capture("welcome-short", scheme: .dark)
+    window.setContentSize(NSSize(width: 1200, height: 860))
+    for scheme in [ColorScheme.light, .dark] {
+        state.jobs = []
+        state.selectedJobID = nil
+        try capture("welcome", scheme: scheme)
+        state.feed("https://v.douyin.com/iAbC123/ https://v.douyin.com/iXyZ789/")
+        state.feed("看看这个 https://v.douyin.com/iQwE456/ 复制打开")
+        try capture("fed", scheme: scheme)
+        state.input = ""
+        state.jobs = [verifying, transcribing, queued, stored]
+        state.selectedJobID = "verifying"
+        try capture("verifying", scheme: scheme)
+        state.selectedJobID = "stored"
+        try capture("stored", scheme: scheme)
+    }
+}
+
+/// The welcome page must never outgrow a short window, or the Clawd at its foot
+/// under it goes with the bottom.  Its minimum height
+/// once forced the window taller than asked: past the bottom of the screen
+/// when windowed, and clipped at the bottom in full screen, where the window
+/// cannot grow.
+@MainActor
+func testWelcomePageFitsShortWindows() throws {
+    _ = NSApplication.shared
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-short-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let state = isolatedAppState(root: root)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 420),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    // 560 is the window minimum; the toolbar takes about 52 of it.
+    for height in [500.0, 560.0] {
+        window.setContentSize(NSSize(width: 900, height: height))
+        let host = NSHostingView(rootView: WorkbenchView()
+            .environmentObject(state)
+            .environment(\.appLanguage, .english)
+            .background(Theme.surface))
+        window.contentView = host
+        let asked = window.frame.height
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        try expect(
+            window.frame.height <= asked + 1,
+            "欢迎页不得把窗口撑高：要求 \(Int(asked))，实际 \(Int(window.frame.height))。全屏时底部会被裁掉，窗口时会超出屏幕"
+        )
+    }
+}

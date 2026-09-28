@@ -1,0 +1,806 @@
+from __future__ import annotations
+
+import asyncio
+import time
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from app.async_utils import await_cancellation_safe, to_thread_cancellation_safe
+from app.categories import CategoryError, CategoryRegistry, validate_category_path
+from app.checkpoints import JobCheckpointStore
+from app.config import settings
+from app.dashscope_client import client_from_credentials
+from app.database import Database
+from app.models import (
+    ACTIVE_STATUSES,
+    RESEARCH_UI_KEYS,
+    Analysis,
+    Evidence,
+    OrganizedNote,
+    TranscriptionResult,
+    Usage,
+    VideoMetadata,
+)
+from app.redaction import redact
+from app.note_format import NoteFormatter
+from app.organizer import AnalysisParseError, QualityGateError
+from app.organizer_category_policy import registered_category_path
+from app.vault import VaultWriteError, VaultWriter, content_sha256
+from app.workspace import load_author_categories
+
+
+UpdateCallback = Callable[..., Awaitable[dict[str, Any]]]
+FailCallback = Callable[[str, str], Awaitable[None]]
+CleanupCallback = Callable[[Path], None]
+
+
+def safe_error(exc: Exception) -> str:
+    message = redact(exc).strip()
+    return (message or exc.__class__.__name__)[:500]
+
+
+async def cleanup_to_completion(
+    cleanup: CleanupCallback,
+    work_dir: Path,
+    *,
+    on_cancelled: Callable[[str], Awaitable[Any]],
+) -> str:
+    """Run `cleanup` in a thread and return "" or its redacted error.
+
+    Cancellation still waits for the thread, records its outcome through
+    `on_cancelled`, and only then propagates, so a claimed cleanup is never
+    left unrecorded.
+    """
+    task = asyncio.create_task(asyncio.to_thread(cleanup, work_dir))
+    try:
+        await await_cancellation_safe(task)
+    except asyncio.CancelledError:
+        try:
+            task.result()
+        except Exception as exc:
+            await on_cancelled(safe_error(exc))
+        else:
+            await on_cancelled("")
+        raise
+    except Exception as exc:
+        return safe_error(exc)
+    return ""
+
+
+def stamp_recorded_note(
+    note: OrganizedNote, metadata: VideoMetadata, completed_at: str
+) -> str:
+    """Return the note markdown stamped with its source video and recording time."""
+    return NoteFormatter.stamp_note_metadata(
+        note.markdown,
+        original_video_url=metadata.canonical_url or metadata.source_url,
+        completed_at=completed_at,
+        original_title=metadata.title,
+        allowed_external_urls=note.source_urls,
+    ).rstrip() + "\n"
+
+
+class JobProcessor:
+    """Runs one queued job through download, ASR and organizing into a draft."""
+
+    def __init__(
+        self,
+        *,
+        database: Database,
+        jobs_root: Path,
+        downloader: Any,
+        writer: VaultWriter,
+        category_registry: CategoryRegistry,
+        credential_store: Any,
+        client_factory: Callable[..., Any],
+        organizer_factory: Callable[..., Any],
+        update: UpdateCallback,
+        fail: FailCallback,
+        cleanup: CleanupCallback,
+        stage_limiter: Any,
+        research_control: Any = None,
+    ) -> None:
+        self.db = database
+        self.jobs_root = jobs_root
+        self.downloader = downloader
+        self.writer = writer
+        self.category_registry = category_registry
+        self.credential_store = credential_store
+        self.client_factory = client_factory
+        self.organizer_factory = organizer_factory
+        self.update = update
+        self.fail = fail
+        self.cleanup = cleanup
+        self.research_control = research_control
+        self.stage_limiter = stage_limiter
+        # Stages run one after another, so a job holds at most one stage slot.
+        self._held_stage: str | None = None
+        # details_json being built for this job; stage_timings aliases _timings.
+        self._details: dict[str, Any] = {}
+        self._timings: dict[str, Any] = {}
+        self._search_high_water = 0
+
+    async def _enter_stage(self, stage: str, job_id: str, *, waiting_stage: str) -> None:
+        async def notify() -> None:
+            await self.update(job_id, stage=waiting_stage)
+
+        await self.stage_limiter.acquire(stage, notify=notify)
+        self._held_stage = stage
+
+    def _leave_stage(self) -> None:
+        if self._held_stage is not None:
+            self.stage_limiter.release(self._held_stage)
+            self._held_stage = None
+
+    def _load_job_state(self, job: dict[str, Any]) -> None:
+        self._details = dict(job.get("details") or {})
+        self._timings = dict(self._details.get("stage_timings") or {})
+        self._details["stage_timings"] = self._timings
+        self._search_high_water = int(job.get("search_count") or 0)
+
+    def _details_json(self, **changes: Any) -> dict[str, Any]:
+        """Merge `changes` into the job details and return a copy to persist."""
+        self._details.update(changes)
+        return dict(self._details)
+
+    async def _write_stage_elapsed(self, job_id: str, key: str, started: float) -> None:
+        """Replace this stage with the attempt that just ran. A skipped stage is left as it was."""
+        self._timings[key] = round(time.monotonic() - started, 3)
+        try:
+            await self.update(job_id, details_json=self._details_json())
+        except Exception:
+            return
+
+    async def _apply_download_checkpoint(
+        self,
+        checkpoints: JobCheckpointStore,
+        source_url: str,
+        metadata: VideoMetadata,
+    ) -> VideoMetadata | None:
+        recovered = await to_thread_cancellation_safe(
+            checkpoints.load_download, source_url
+        )
+        if recovered is None:
+            return None
+        checkpoints.clear_download_started()
+        if metadata.video_id and metadata.video_id != recovered.video_id:
+            raise RuntimeError("下载检查点与数据库的视频 ID 冲突，已停止恢复")
+        return recovered
+
+    async def _needs_download_slot(
+        self,
+        checkpoints: JobCheckpointStore,
+        restored: tuple[OrganizedNote, Usage, Analysis] | None,
+        transcription: TranscriptionResult | None,
+        source_url: str,
+        metadata: VideoMetadata,
+    ) -> bool:
+        if restored is not None or transcription is not None:
+            return False
+        # Same test `_ensure_audio` applies, so every real download holds a slot.
+        if not checkpoints.has_audio():
+            return True
+        if await to_thread_cancellation_safe(checkpoints.load_download, source_url) is not None:
+            return False
+        return not self._unrecorded_audio_reusable(checkpoints, metadata)
+
+    @staticmethod
+    def _unrecorded_audio_reusable(checkpoints: JobCheckpointStore, metadata: VideoMetadata) -> bool:
+        """Audio without any download checkpoint is reused once the video id is known."""
+        return (
+            not checkpoints.download_result_path.exists()
+            and not checkpoints.has_download_in_progress()
+            and bool(metadata.video_id)
+        )
+
+    async def _cancel_duplicate(self, job_id: str, work_dir: Path) -> None:
+        def finish_claim(error: str) -> dict[str, Any] | None:
+            self._details["temp_cleaned"] = not error
+            return self.db.finish_job_cleanup_claim(
+                job_id,
+                "cancelled",
+                cleanup_pending=int(bool(error)),
+                cleanup_error=error,
+                stage="已跳过同一视频的重复链接",
+                details=self._details_json(),
+            )
+
+        async def finish_claim_after_cancel(error: str) -> None:
+            finish_claim(error)
+
+        error = await cleanup_to_completion(
+            self.cleanup, work_dir, on_cancelled=finish_claim_after_cancel
+        )
+        if finish_claim(error) is not None:
+            await self.update(job_id, details_json=self._details_json())
+
+    async def _register_or_cancel_duplicate(
+        self,
+        job_id: str,
+        work_dir: Path,
+        metadata: VideoMetadata,
+    ) -> bool:
+        _, duplicate = self.db.register_video_metadata(job_id, metadata)
+        changes = {"duplicate_of": duplicate["id"]} if duplicate else {}
+        await self.update(job_id, details_json=self._details_json(**changes))
+        if duplicate:
+            await self._cancel_duplicate(job_id, work_dir)
+            return True
+        return False
+
+    def _category_detail_fields(
+        self, analysis: Analysis, *, note: Any = None
+    ) -> dict[str, Any]:
+        category_decision = analysis.category_decision
+        return {
+            "category_candidate": (
+                self._confirmable_candidate(category_decision.candidate_path)
+                if category_decision
+                else analysis.category
+            ),
+            "category": note.category if note is not None else analysis.category,
+            "category_confidence": (
+                category_decision.confidence if category_decision else ""
+            ),
+            "new_category_reason": (
+                category_decision.reason
+                if category_decision and category_decision.create_new
+                else ""
+            ),
+        }
+
+    async def _resume_download_metadata(
+        self,
+        job_id: str,
+        work_dir: Path,
+        checkpoints: JobCheckpointStore,
+        source_url: str,
+        metadata: VideoMetadata,
+        restored: tuple[OrganizedNote, Usage, Analysis] | None,
+        transcription: TranscriptionResult | None,
+    ) -> VideoMetadata | None:
+        defer_registered_video_check = False
+        if restored is None and transcription is None:
+            if checkpoints.has_audio() and checkpoints.download_result_path.exists():
+                recovered_metadata = await self._apply_download_checkpoint(
+                    checkpoints, source_url, metadata
+                )
+                if recovered_metadata is None:
+                    defer_registered_video_check = True
+                else:
+                    metadata = recovered_metadata
+            elif checkpoints.has_download_in_progress():
+                defer_registered_video_check = True
+        if (
+            metadata.video_id
+            and not defer_registered_video_check
+            and await self._register_or_cancel_duplicate(job_id, work_dir, metadata)
+        ):
+            return None
+        return metadata
+
+    async def _ensure_audio(
+        self,
+        job_id: str,
+        work_dir: Path,
+        checkpoints: JobCheckpointStore,
+        source_url: str,
+        metadata: VideoMetadata,
+    ) -> tuple[VideoMetadata, Path] | None:
+        audio_path = checkpoints.audio_path
+        audio_ready = False
+        if checkpoints.has_audio():
+            recovered_metadata = await self._apply_download_checkpoint(
+                checkpoints, source_url, metadata
+            )
+            if recovered_metadata is not None:
+                metadata = recovered_metadata
+                audio_ready = True
+            elif self._unrecorded_audio_reusable(checkpoints, metadata):
+                audio_ready = True
+        if not audio_ready:
+            self._details.pop("asr_task_id", None)
+            await self.update(
+                job_id,
+                status="downloading",
+                stage="下载抖音音频",
+                progress=8,
+                details_json=self._details_json(),
+            )
+            started = time.monotonic()
+            try:
+                checkpoints.mark_download_started(source_url)
+                metadata, audio_path = await self.downloader.download(
+                    source_url, work_dir
+                )
+                if audio_path.resolve() != checkpoints.audio_path.resolve():
+                    raise RuntimeError("下载器返回了未知音频路径")
+                await to_thread_cancellation_safe(
+                    checkpoints.save_download, source_url, metadata
+                )
+            finally:
+                await self._write_stage_elapsed(job_id, "download", started)
+        if await self._register_or_cancel_duplicate(job_id, work_dir, metadata):
+            return None
+        return metadata, audio_path
+
+    async def _transcribe_audio(
+        self,
+        job_id: str,
+        checkpoints: JobCheckpointStore,
+        audio_path: Path,
+    ) -> tuple[TranscriptionResult, Any] | None:
+        client = await self._new_client(job_id)
+        if client is None:
+            return None
+        await self.update(
+            job_id,
+            status="transcribing",
+            stage="上传并转写音频",
+            progress=32,
+        )
+        started = time.monotonic()
+
+        async def asr_progress(elapsed: int, _status: str, task_id: str) -> None:
+            minutes, seconds = divmod(elapsed, 60)
+            if task_id:
+                self._details["asr_task_id"] = task_id
+            else:
+                self._details.pop("asr_task_id", None)
+            await self.update(
+                job_id,
+                stage=f"云端转写中（已等待 {minutes}:{seconds:02d}）",
+                details_json=self._details_json(asr_wait_seconds=elapsed),
+            )
+
+        try:
+            transcription, asr_usage = await client.transcribe(
+                audio_path,
+                progress=asr_progress,
+                existing_task_id=str(self._details.get("asr_task_id") or "") or None,
+            )
+            checkpoints.save_transcription(transcription)
+            self._details.pop("asr_task_id", None)
+            self._timings["transcribe"] = round(time.monotonic() - started, 3)
+            await self.update(
+                job_id,
+                asr_seconds=asr_usage.asr_seconds,
+                details_json=self._details_json(
+                    asr_wait_seconds=int(self._timings["transcribe"])
+                ),
+            )
+            return transcription, client
+        finally:
+            await self._write_stage_elapsed(job_id, "transcribe", started)
+
+    async def _organize_note(
+        self,
+        job_id: str,
+        checkpoints: JobCheckpointStore,
+        metadata: VideoMetadata,
+        transcription: TranscriptionResult,
+        client: Any | None,
+    ) -> tuple[OrganizedNote, Usage, Analysis, str] | None:
+        timings = self._timings
+        await self.update(
+            job_id,
+            status="analyzing",
+            stage="分析字幕",
+            progress=54,
+            details_json=self._details_json(
+                transcript_chars=len(transcription.text),
+                transcript_segments=len(transcription.segments),
+            ),
+        )
+
+        phase_state: dict[str, Any] = {
+            "name": "",
+            "started": time.monotonic(),
+        }
+
+        async def progress(stage: str, value: int, extra: dict[str, Any]) -> None:
+            now = time.monotonic()
+            previous = phase_state["name"]
+            if previous:
+                timings[previous] = round(
+                    float(timings.get(previous) or 0)
+                    + now
+                    - phase_state["started"],
+                    3,
+                )
+            phase_state["name"] = (
+                "search"
+                if "联网" in stage
+                else "analysis"
+                if "分析" in stage
+                else "render"
+            )
+            phase_state["started"] = now
+            research_state = extra.get("research_state")
+            if "联网" in stage or isinstance(research_state, dict):
+                status = "verifying"
+            elif "分析" in stage:
+                status = "analyzing"
+            else:
+                status = "organizing"
+            fields: dict[str, Any] = {
+                "status": status,
+                "stage": stage,
+                "progress": value,
+            }
+            fields.update(
+                {key: val for key, val in extra.items() if key in {"search_count", "input_tokens", "output_tokens"}}
+            )
+            if isinstance(research_state, dict):
+                fields["details_json"] = self._details_json(
+                    research_state=self._research_summary(research_state)
+                )
+            if "search_count" in fields:
+                self._search_high_water = max(
+                    self._search_high_water,
+                    int(fields["search_count"] or 0),
+                )
+                fields["search_count"] = self._search_high_water
+            await self.update(job_id, **fields)
+
+        if client is None:
+            client = await self._new_client(job_id)
+            if client is None:
+                return None
+        organizer_options: dict[str, Any] = {"category_registry": self.category_registry}
+        if self.research_control is not None:
+            organizer_options["research_control"] = self.research_control
+        organizer = self.organizer_factory(client, **organizer_options)
+        started = time.monotonic()
+        restored_research = checkpoints.load_research(transcription.text)
+        if restored_research:
+            research_analysis, research_evidence, research_usage = restored_research
+            self._search_high_water = max(
+                self._search_high_water,
+                research_usage.search_rounds,
+            )
+        else:
+            research_analysis, research_evidence, research_usage = None, [], None
+        restored_draft = checkpoints.load_draft()
+
+        async def save_research(
+            saved_analysis: Analysis,
+            saved_evidence: list[Evidence],
+            saved_usage: Usage,
+        ) -> None:
+            checkpoints.save_research(
+                transcription.text,
+                saved_analysis,
+                saved_evidence,
+                saved_usage,
+            )
+            self._details_json(
+                research_checkpoint=True,
+                **self._category_detail_fields(saved_analysis),
+                review_status=saved_usage.review_status,
+                review_reasons=saved_usage.review_reasons,
+                research_state=self._research_summary(saved_usage.research_state),
+                research_findings=self._research_findings(saved_evidence),
+            )
+            self._search_high_water = max(
+                self._search_high_water,
+                saved_usage.search_rounds,
+            )
+            await self.update(
+                job_id,
+                search_count=self._search_high_water,
+                input_tokens=saved_usage.input_tokens,
+                output_tokens=saved_usage.output_tokens,
+                details_json=self._details_json(),
+            )
+
+        async def save_draft(markdown: str) -> None:
+            checkpoints.save_draft(markdown)
+
+        preferred_category = self._preferred_category(metadata.author)
+        try:
+            note, usage, analysis, _evidence = await organizer.organize(
+                metadata,
+                transcription,
+                progress,
+                initial_search_attempts=self._search_high_water,
+                initial_analysis=research_analysis,
+                initial_evidence=research_evidence,
+                initial_usage=research_usage,
+                checkpoint=save_research,
+                initial_markdown=restored_draft,
+                draft_checkpoint=save_draft,
+                preferred_category=preferred_category,
+            )
+        finally:
+            if phase_state["name"]:
+                timings[phase_state["name"]] = round(
+                    float(timings.get(phase_state["name"]) or 0)
+                    + time.monotonic()
+                    - phase_state["started"],
+                    3,
+                )
+            timings["organize"] = round(time.monotonic() - started, 3)
+            await self.update(job_id, details_json=self._details_json())
+        checkpoints.save_organized(note, usage, analysis)
+        return note, usage, analysis, preferred_category
+
+    async def process(self, job_id: str) -> None:
+        peek = self.db.get_job(job_id)
+        if str(peek.get("status") or "") != "queued":
+            return
+        work_dir = Path(peek["temp_dir"])
+        self._load_job_state(peek)
+        process_started = time.monotonic()
+        checkpoints: JobCheckpointStore | None = None
+        try:
+            checkpoints = JobCheckpointStore(
+                self.jobs_root,
+                work_dir,
+                expected_job_id=job_id,
+            )
+            restored = checkpoints.load_organized()
+            transcription = (
+                checkpoints.load_transcription() if restored is None else None
+            )
+            if await self._needs_download_slot(
+                checkpoints,
+                restored,
+                transcription,
+                peek["source_url"],
+                self._metadata_from_job(peek),
+            ):
+                # Claim the job only once it can actually start downloading.
+                await self._enter_stage("download", job_id, waiting_stage="等待下载")
+            job = self.db.claim_queued_job(job_id)
+            if job is None:
+                return
+            self._load_job_state(job)
+            metadata = await self._resume_download_metadata(
+                job_id,
+                work_dir,
+                checkpoints,
+                job["source_url"],
+                self._metadata_from_job(job),
+                restored,
+                transcription,
+            )
+            if metadata is None:
+                return
+            if restored is None:
+                produced = await self._run_stages(
+                    job_id, work_dir, checkpoints, job["source_url"], metadata, transcription
+                )
+                if produced is None:
+                    return
+                metadata, note, usage, analysis, preferred_category = produced
+                author_preference_provided = bool(preferred_category)
+            else:
+                note, usage, analysis = restored
+                author_preference_provided = bool(
+                    self._details.get("author_preference_provided")
+                )
+            await self._park_organized_draft(
+                job_id,
+                job,
+                checkpoints,
+                metadata,
+                note,
+                usage,
+                analysis,
+                author_preference_provided=author_preference_provided,
+                process_started=process_started,
+            )
+        except Exception as exc:
+            await self._record_failure(job_id, exc, checkpoints)
+        finally:
+            self._leave_stage()
+
+    async def _run_stages(
+        self,
+        job_id: str,
+        work_dir: Path,
+        checkpoints: JobCheckpointStore,
+        source_url: str,
+        metadata: VideoMetadata,
+        transcription: TranscriptionResult | None,
+    ) -> tuple[VideoMetadata, OrganizedNote, Usage, Analysis, str] | None:
+        """Download, transcribe and organize from the latest checkpoint.
+
+        Each stage slot is released as soon as its stage finishes.
+        """
+        client: Any | None = None
+        if transcription is None:
+            audio = await self._ensure_audio(
+                job_id, work_dir, checkpoints, source_url, metadata
+            )
+            self._leave_stage()
+            if audio is None:
+                return None
+            metadata, audio_path = audio
+            await self._enter_stage("asr", job_id, waiting_stage="等待转写")
+            transcribed = await self._transcribe_audio(job_id, checkpoints, audio_path)
+            self._leave_stage()
+            if transcribed is None:
+                return None
+            transcription, client = transcribed
+        await self._enter_stage("organize", job_id, waiting_stage="等待整理")
+        organized = await self._organize_note(
+            job_id, checkpoints, metadata, transcription, client
+        )
+        self._leave_stage()
+        if organized is None:
+            return None
+        note, usage, analysis, preferred_category = organized
+        return metadata, note, usage, analysis, preferred_category
+
+    async def _park_organized_draft(
+        self,
+        job_id: str,
+        job: dict[str, Any],
+        checkpoints: JobCheckpointStore,
+        metadata: VideoMetadata,
+        note: OrganizedNote,
+        usage: Usage,
+        analysis: Analysis,
+        *,
+        author_preference_provided: bool,
+        process_started: float,
+    ) -> None:
+        transcription = checkpoints.load_transcription()
+        transcript_chars = (
+            len(transcription.text)
+            if transcription is not None
+            else int(self._details.get("transcript_chars") or 0)
+        )
+        category_decision = analysis.category_decision
+        self._details_json(
+            transcript_chars=transcript_chars,
+            content_type=analysis.content_type,
+            **self._category_detail_fields(analysis, note=note),
+            category_reason=category_decision.reason if category_decision else "",
+            category_reviewed_by=(
+                category_decision.reviewed_by if category_decision else ""
+            ),
+            category_created=bool(category_decision and category_decision.create_new),
+            verification_queries=len(analysis.verification_queries),
+            sources=len(note.sources),
+            unresolved=note.unresolved,
+            search_attempts=max(self._search_high_water, usage.search_rounds),
+            repair_used=usage.repair_used,
+            repair_reasons=usage.repair_reasons,
+            review_used=usage.review_used,
+            review_model=usage.review_model,
+            review_status=usage.review_status,
+            review_reasons=usage.review_reasons,
+            research_state=self._research_summary(usage.research_state),
+            vault_metadata_matches=usage.vault_metadata_matches,
+            vault_excerpt_matches=usage.vault_excerpt_matches,
+            vault_excerpt_chars=usage.vault_excerpt_chars,
+            author_preference_provided=author_preference_provided,
+            temp_cleaned=False,
+        )
+        recorded_at = str(
+            job.get("completed_at") or datetime.now().astimezone().isoformat()
+        )
+        note.markdown = stamp_recorded_note(note, metadata, recorded_at)
+        repaired_title = NoteFormatter.usable_note_title(
+            NoteFormatter.extract_title(note.markdown)
+        )
+        if repaired_title:
+            note.title = repaired_title
+        checkpoints.save_organized(note, usage, analysis)
+        digest = content_sha256(note.markdown)
+        try:
+            target_value = str(self.writer.target_for(note))
+            park_error = ""
+        except (VaultWriteError, CategoryError) as exc:
+            target_value = ""
+            park_error = str(exc)
+        self._timings["total"] = round(time.monotonic() - process_started, 3)
+        await self.update(
+            job_id,
+            status="awaiting_confirmation",
+            stage="确认写入草稿",
+            progress=96,
+            search_count=max(self._search_high_water, usage.search_rounds),
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            target_path=target_value,
+            content_sha256=digest,
+            completed_at=recorded_at,
+            error=park_error,
+            details_json=self._details_json(draft_title=note.title),
+        )
+
+    async def _record_failure(
+        self,
+        job_id: str,
+        exc: Exception,
+        checkpoints: JobCheckpointStore | None,
+    ) -> None:
+        from app.organizer_research import ResearchPaused
+
+        if isinstance(exc, QualityGateError):
+            updated = self.db.update_job_if_status(
+                job_id,
+                tuple(sorted(ACTIVE_STATUSES)),
+                status="needs_action",
+                stage="质量门阻止写入",
+                error=str(exc),
+            )
+            if updated is not None:
+                await self.update(
+                    job_id,
+                    error=str(exc),
+                    stage="质量门阻止写入",
+                )
+        elif isinstance(exc, AnalysisParseError):
+            if checkpoints is not None:
+                checkpoints.save_analysis_response(exc.raw_response)
+            await self.fail(job_id, safe_error(exc))
+        elif isinstance(exc, ResearchPaused):
+            await self.update(
+                job_id,
+                status="needs_action",
+                stage="联网检索已暂停",
+                error=safe_error(exc),
+                details_json=self._details_json(
+                    research_state=self._research_summary(exc.state)
+                ),
+            )
+        else:
+            await self.fail(job_id, safe_error(exc))
+
+    def _confirmable_candidate(self, candidate: str) -> str:
+        """Offer only a suggestion confirming could accept: an existing category,
+        or a new path within the creation rules; otherwise offer none."""
+        try:
+            validate_category_path(candidate)
+        except CategoryError:
+            active = self.category_registry.list_active() if candidate else []
+            if not registered_category_path(candidate, active):
+                return ""
+        return candidate
+
+    @staticmethod
+    def _research_summary(state: dict[str, Any]) -> dict[str, Any]:
+        return {key: state[key] for key in RESEARCH_UI_KEYS if key in state}
+
+    @staticmethod
+    def _research_findings(evidence: list[Evidence]) -> list[dict[str, Any]]:
+        return [
+            {
+                "query": item.query, "status": item.status, "summary": item.summary,
+                "sources": [{"title": source.title, "url": source.url} for source in item.sources],
+            }
+            for item in evidence
+        ]
+
+    async def _new_client(self, job_id: str) -> Any | None:
+        if not await asyncio.to_thread(self.credential_store.get):
+            await self.fail(job_id, "未找到阿里云百炼 API Key")
+            return None
+        return client_from_credentials(self.credential_store, self.client_factory)
+
+    @staticmethod
+    def _preferred_category(author: str) -> str:
+        name = unicodedata.normalize("NFKC", str(author or "")).strip()
+        if not name:
+            return ""
+        mapping = load_author_categories(settings.category_manifest_path)
+        return str(mapping.get(name) or "").strip().strip("/")
+
+    @staticmethod
+    def _metadata_from_job(job: dict[str, Any]) -> VideoMetadata:
+        return VideoMetadata(
+            source_url=job["source_url"],
+            canonical_url=job.get("canonical_url") or job["source_url"],
+            title=job.get("title") or "",
+            description=job.get("description") or "",
+            author=job.get("author") or "",
+            published_at=job.get("published_at") or "",
+            video_id=job.get("video_id") or "",
+        )

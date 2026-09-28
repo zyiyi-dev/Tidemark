@@ -1,0 +1,453 @@
+import AppKit
+import Foundation
+
+/// Jobs, drafts, confirmations, and the live event stream.
+extension AppState {
+    func refresh() async {
+        await refreshJobs(includeHealth: false)
+    }
+
+    func selectHistoryDay(_ day: Date) {
+        guard view == .history else { return }
+        let start = Calendar.autoupdatingCurrent.startOfDay(for: day)
+        guard historyBuckets.contains(where: { $0.day == start && $0.count > 0 }) else { return }
+        selectedHistoryDay = start
+        selectedJobID = HistoryArchive.latestJobID(on: start, jobs: jobs)
+    }
+
+    func submit() async {
+        guard !isSubmitting else { return }
+        guard canSubmit else { show("工作台尚未就绪，请先解决上方提示。"); return }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        let urls = DouyinInput.urls(in: input)
+        guard !urls.isEmpty else { show("没有检测到有效的抖音链接。"); return }
+        guard urls.count <= 20 else { show("一次最多提交 20 条链接。"); return }
+        guard input.count <= 30_000 else { show("提交内容过长，最多 30000 个字符。"); return }
+        let submittedInput = input
+        let epoch = sessionEpoch
+        do {
+            guard let response = try await inCurrentSession({ try await api.createJobs(text: submittedInput) }) else { return }
+            submissionFailures = response.submissionFailures
+            if input == submittedInput {
+                input = submissionFailures.map(\.url).joined(separator: "\n")
+            }
+            if view == .history {
+                view = .current
+                filter = .all
+                selectedHistoryDay = nil
+                await refreshJobs(includeHealth: false)
+                guard epoch == sessionEpoch else { return }
+            }
+            response.jobs.forEach { upsertActionResult($0, revision: response.revision) }
+            if !response.jobs.isEmpty {
+                if response.jobs.contains(where: { !filter.matches($0, view: .current) }) {
+                    filter = .all
+                }
+                selectedJobID = response.jobs.sorted(by: JobOrdering.before).first?.id
+            }
+            let banner = response.summaryBanner
+            show(banner.message, kind: banner.kind)
+            if backend.ownership == .owned {
+                Task { _ = await self.reconcileActiveWorkspace() }
+            }
+        } catch let error as APIClientError {
+            if case .submissionsRejected(let response) = error {
+                submissionFailures = response.submissionFailures
+                if response.detail.isEmpty {
+                    let banner = response.summaryBanner
+                    show(banner.message, kind: banner.kind)
+                } else {
+                    show(response.detail)
+                }
+                return
+            }
+            handleRequestFailure(error)
+        } catch {
+            handleRequestFailure(error)
+        }
+    }
+
+    /// The links Clawd is holding, one per line of `input`, in the order
+    /// they were fed.  `submit()` sends them all.
+    var fedLinks: [String] {
+        input.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Feeds Clawd whatever text was pasted, dropped or copied: its Douyin
+    /// links join the ones he holds, one per line, skipping any already
+    /// there.  Text with no new link, or one that would take him past 20, is refused
+    /// with a banner saying why.  Nothing is submitted until `submit()`.
+    @discardableResult
+    func feed(_ text: String) -> Bool {
+        guard !clawdLaunching else {
+            show("Clawd 正在送这一批，送完再喂。")
+            return false
+        }
+        let existing = fedLinks
+        let fresh = DouyinInput.urls(in: text).map(\.absoluteString).filter { !existing.contains($0) }
+        guard !fresh.isEmpty else {
+            show(DouyinInput.urls(in: text).isEmpty ? "没有检测到有效的抖音链接。" : "这些链接已经喂给 Clawd 了。")
+            feedRefusals &+= 1
+            return false
+        }
+        guard existing.count + fresh.count <= 20 else {
+            show("一次最多提交 20 条链接。")
+            feedRefusals &+= 1
+            return false
+        }
+        input = (existing + fresh).joined(separator: "\n")
+        feedings &+= 1
+        return true
+    }
+
+    func removeFedLink(_ link: String) {
+        input = fedLinks.filter { $0 != link }.joined(separator: "\n")
+        submissionFailures.removeAll { $0.url == link }
+    }
+
+    func retry(_ job: Job) async { await mutate(job) { try await api.retry(job.id) } }
+    func move(_ job: Job, category: String, createNew: Bool) async {
+        guard canChangeJobs, job.canMove, committingJobIDs.insert(job.id).inserted else { return }
+        defer { committingJobIDs.remove(job.id) }
+        let epoch = sessionEpoch
+        await waitForReconciliation()
+        // A switch or a worker exit meanwhile leaves this move to the old session.
+        guard epoch == sessionEpoch, canChangeJobs else { return }
+        vaultMutationGeneration &+= 1
+        do {
+            guard let moved = try await inCurrentSession({
+                try await api.move(job.id, category: category, createNew: createNew)
+            }) else { return }
+            upsert(moved.job)
+            recordOwnedVaultMutation(
+                moved.job, removingAbsolutePath: job.finalPath,
+                addingCategory: createNew ? moved.job.category : nil
+            )
+            showFeedback(
+                for: job.id,
+                message: moved.indexSyncNeeded ? "已移动，索引稍后同步" : "笔记已移动，内容保持不变",
+                isError: false
+            )
+            _ = await reconcileActiveWorkspace()
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+    func cancel(_ job: Job) async { await mutate(job) { try await api.cancel(job.id) } }
+
+    /// The job has a draft on screen: ready to commit, or already being edited.
+    func hasDraft(for job: Job) -> Bool {
+        job.canCommit || draftEdits[job.id] != nil
+    }
+
+    func loadDraft(_ job: Job) async {
+        guard job.canCommit else { return }
+        do {
+            guard let draft = try await inCurrentSession({ try await api.draft(job.id) }) else { return }
+            jobDrafts[job.id] = draft
+            // Refresh/re-verify updates evidence metadata only; keep in-session body edits.
+            if draftEdits[job.id] == nil {
+                draftEdits[job.id] = DraftEdits(draft)
+            }
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    func commitDraft(_ job: Job, title: String, category: String) async {
+        await finishDraftCommit(job, title: title, category: category, confirmSuggested: false)
+    }
+
+    func commitDraftWithSuggestedCategory(_ job: Job, title: String) async {
+        guard job.hasSuggestedCategory else { return }
+        await finishDraftCommit(job, title: title, category: "", confirmSuggested: true)
+    }
+
+    private func finishDraftCommit(
+        _ job: Job,
+        title: String,
+        category: String,
+        confirmSuggested: Bool
+    ) async {
+        guard canChangeJobs, job.canCommit, committingJobIDs.insert(job.id).inserted else { return }
+        defer { committingJobIDs.remove(job.id) }
+        if let body = draftEdits[job.id]?.body, body.unicodeScalars.count > RequestLimits.draftBodyMaxCharacters {
+            showFeedback(for: job.id, message: RequestLimits.draftBodyTooLongMessage, isError: true)
+            return
+        }
+        let epoch = sessionEpoch
+        await waitForReconciliation()
+        guard epoch == sessionEpoch, canChangeJobs else { return }
+        vaultMutationGeneration &+= 1
+        do {
+            guard let updated = try await inCurrentSession({ try await api.commit(
+                job.id,
+                title: title,
+                category: confirmSuggested ? nil : category,
+                confirmSuggestedCategory: confirmSuggested,
+                draftBody: draftEdits[job.id]?.body
+            ) }) else { return }
+            jobDrafts[job.id] = nil
+            draftEdits[job.id] = nil
+            upsert(updated)
+            recordOwnedVaultMutation(
+                updated,
+                addingCategory: confirmSuggested ? updated.category : nil
+            )
+            if confirmSuggested {
+                show("已创建分类并写入 Vault", kind: .success)
+            }
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    func discardDraft(_ job: Job) async {
+        guard canChangeJobs, job.canDiscard else { return }
+        guard committingJobIDs.insert(job.id).inserted else {
+            showFeedback(for: job.id, message: "正在保存，请稍后再放弃", isError: true)
+            return
+        }
+        defer { committingJobIDs.remove(job.id) }
+        do {
+            guard let updated = try await inCurrentSession({ try await api.discard(job.id) }) else { return }
+            jobDrafts[job.id] = nil
+            draftEdits[job.id] = nil
+            upsert(updated)
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    func reveal(_ job: Job) async {
+        do {
+            guard let locator = try await inCurrentSession({ try await api.reveal(job.id) }) else { return }
+            guard let url = locator.obsidianURL, NSWorkspace.shared.open(url) else {
+                throw MessageError.message("无法打开 Obsidian")
+            }
+            showFeedback(for: job.id, message: "已在 Obsidian 中打开", isError: false)
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    func confirmClean(_ job: Job) { pendingConfirmation = .clean(job) }
+    func confirmDelete(_ job: Job) { pendingConfirmation = .delete(job) }
+
+    func acknowledgeWarnings(_ job: Job) async {
+        guard canChangeJobs else { return }
+        do {
+            guard let updated = try await inCurrentSession({ try await api.acknowledgeWarnings(job.id) }) else { return }
+            upsert(updated)
+            showFeedback(for: job.id, message: "已记录人工核对状态，笔记保持不变", isError: false)
+        } catch {
+            reportJobFailure(job, error)
+        }
+    }
+
+    func performConfirmation(_ confirmation: Confirmation) async {
+        pendingConfirmation = nil
+        switch confirmation {
+        case .clean(let job): await mutate(job) { try await api.clean(job.id) }
+        case .delete(let job):
+            guard canChangeJobs else { return }
+            do {
+                guard try await inCurrentSession({ try await api.delete(job.id) }) != nil else { return }
+                let removedSelectedJob = selectedJobID == job.id
+                let visibleBefore = filteredJobs
+                jobs.removeAll { $0.id == job.id }
+                if view == .history {
+                    reconcileHistorySelection()
+                } else if composingNewTask {
+                    // Deleting from the list leaves the new-task page up.
+                } else if removedSelectedJob || selectedJobID == nil || !filteredJobs.contains(where: { $0.id == selectedJobID }) {
+                    selectedJobID = JobOrdering.nextID(after: job.id, in: visibleBefore)
+                }
+            } catch {
+                reportJobFailure(job, error, hiddenDelete: true)
+            }
+        }
+    }
+
+    func controlResearch(_ job: Job, action: ResearchAction, provider: SearchProvider? = nil) async {
+        guard canChangeJobs, researchingJobIDs.insert(job.id).inserted else { return }
+        defer { researchingJobIDs.remove(job.id) }
+        do {
+            guard let updated = try await inCurrentSession({
+                try await api.controlResearch(job.id, action: action, provider: provider)
+            }) else { return }
+            upsertActionResult(updated.job, revision: updated.revision)
+        } catch {
+            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    private func mutate(_ job: Job, _ operation: () async throws -> JobActionResponse) async {
+        guard canChangeJobs else { return }
+        do {
+            guard let updated = try await inCurrentSession(operation) else { return }
+            upsertActionResult(updated.job, revision: updated.revision)
+        } catch {
+            reportJobFailure(job, error)
+        }
+    }
+
+    private func reportJobFailure(_ job: Job, _ error: Error, hiddenDelete: Bool = false) {
+        if let apiError = error as? APIClientError, apiError == .identityMismatch {
+            health = nil
+        }
+        if hiddenDelete, !filteredJobs.contains(where: { $0.id == job.id }) {
+            show("无法删除「\(job.displayTitle)」：\(error.localizedDescription)")
+            return
+        }
+        showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+    }
+
+    func refreshJobs(includeHealth: Bool) async {
+        guard !isSwitchingView else { return }
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let requestedView = view
+        do {
+            guard let response = try await inCurrentSession({ try await api.jobs(view: requestedView) }) else { return }
+            guard generation == refreshGeneration, requestedView == view else { return }
+            if requestedView == .history {
+                reconcileHistory(with: response.jobs)
+            } else {
+                jobs = currentJobs(from: response)
+            }
+            if includeHealth {
+                await refreshHealth()
+            }
+        } catch {
+            handleRequestFailure(error)
+        }
+    }
+
+    private func refreshHealth() async {
+        do {
+            guard let status = try await inCurrentSession({ try await api.health() }) else { return }
+            health = status
+        } catch let error as APIClientError where error == .identityMismatch {
+            health = nil
+        } catch {
+            return
+        }
+    }
+
+    func applyStreamEvent(_ envelope: JobEventEnvelope) async {
+        if envelope.malformed { return }
+        switch envelope.type {
+        case "ready":
+            return
+        case "snapshot":
+            guard view == .current, let snapshot = envelope.jobs else { return }
+            jobs = snapshot
+            appliedEventRevision = envelope.revision ?? appliedEventRevision
+            streamedJobs = streamedJobs.filter { $0.value.revision > appliedEventRevision }
+        case "reset":
+            await refreshJobs(includeHealth: true)
+        case "workspace_sync":
+            if let sync = envelope.vaultSync, let current = health {
+                health = current.applyingVaultSync(sync)
+            }
+        default:
+            if let revision = envelope.revision, revision <= appliedEventRevision { return }
+            if let job = envelope.job {
+                // Recorded in history too, so returning to current cannot miss it.
+                if let revision = envelope.revision { streamedJobs[job.id] = (revision, job) }
+                if view == .current { upsert(job) }
+            }
+            if let revision = envelope.revision {
+                appliedEventRevision = max(appliedEventRevision, revision)
+            }
+        }
+    }
+
+    /// An HTTP list can be read before events that were already applied, and
+    /// arrive after them. Jobs streamed after its revision keep their newer
+    /// state, so a late reply never rolls the list back.
+    func currentJobs(from response: JobListResponse) -> [Job] {
+        let revision = response.revision
+        let newer = streamedJobs.values.filter { $0.revision > revision }.sorted { $0.revision < $1.revision }
+        let merged = newer.reduce(response.jobs) { JobCollection.upserting($1.job, into: $0) }
+        streamedJobs = streamedJobs.filter { $0.value.revision > revision }
+        appliedEventRevision = max(appliedEventRevision, revision)
+        return merged
+    }
+
+    private func upsert(_ job: Job) {
+        jobs = JobCollection.upserting(job, into: jobs)
+    }
+
+    /// An action's reply can arrive after events the job published later; like
+    /// `currentJobs(from:)`, the streamed state newer than its revision wins.
+    /// Without the stream, the reply still applies.
+    private func upsertActionResult(_ job: Job, revision: Int?) {
+        if let revision, let streamed = streamedJobs[job.id], streamed.revision > revision { return }
+        upsert(job)
+    }
+
+    func presentHistory(_ response: [Job]) {
+        composingNewTask = false
+        let buckets = HistoryArchive.buckets(jobs: response)
+        let day = HistoryArchive.defaultDay(in: buckets)
+        view = .history
+        filter = .all
+        jobs = response
+        selectedHistoryDay = day
+        selectedJobID = day.flatMap { HistoryArchive.latestJobID(on: $0, jobs: response) }
+    }
+
+    func presentCurrent(_ response: [Job]) {
+        composingNewTask = false
+        view = .current
+        filter = .all
+        jobs = response
+        selectedHistoryDay = nil
+        selectedJobID = response.sorted(by: JobOrdering.before).first?.id
+    }
+
+    private func reconcileHistory(with response: [Job]) {
+        jobs = response
+        reconcileHistorySelection()
+    }
+
+    /// A job the list no longer shows is never kept selected, so a deleted
+    /// selection always moves on.
+    private func reconcileHistorySelection() {
+        let selection = HistoryArchive.reconciledSelection(
+            day: selectedHistoryDay,
+            jobID: selectedJobID,
+            in: jobs
+        )
+        selectedHistoryDay = selection.day
+        if selectedJobID != selection.jobID { selectedJobID = selection.jobID }
+    }
+
+    func listenForEvents() {
+        eventTask?.cancel()
+        eventTask = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled {
+                do {
+                    guard let self else { return }
+                    let stream = await self.api.events()
+                    for try await envelope in stream {
+                        if Task.isCancelled { return }
+                        await self.applyStreamEvent(envelope)
+                    }
+                    delay = 1
+                } catch {
+                    if Task.isCancelled { return }
+                }
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 5)
+            }
+        }
+    }
+}

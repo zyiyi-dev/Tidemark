@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+from contextlib import suppress
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from app.async_utils import to_thread_cancellation_safe
+from app.checkpoints import CheckpointPathError, validate_work_dir
+from app.database import (
+    Database,
+    is_stale_duplicate,
+    local_date_bounds,
+    local_today_start,
+    seconds_until_next_local_midnight,
+)
+from app.job_processor import cleanup_to_completion, safe_error
+from app.models import ACTIVE_STATUSES
+
+if TYPE_CHECKING:
+    from app.pipeline import EventBroker
+
+# Cleanup messages log under the pipeline logger name.
+logger = logging.getLogger("app.pipeline")
+
+
+def raise_if_cleanup_busy(job: dict[str, Any], *, stale: bool = True) -> None:
+    if job["cleanup_pending"] == 2:
+        raise ValueError("任务临时文件正在清理，请稍后重试")
+    if job["cleanup_pending"] == 3:
+        raise ValueError("任务正在准备重试，请稍后刷新")
+    if stale:
+        raise ValueError("任务状态已变化，请刷新后重试")
+
+
+def work_dir_for_job(jobs_root: Path, job: dict[str, Any]) -> Path:
+    try:
+        return validate_work_dir(
+            jobs_root,
+            Path(job["temp_dir"]),
+            expected_job_id=str(job["id"]),
+        )
+    except CheckpointPathError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+class JobCleanup:
+    """Temporary-file cleanup, record deletion and history retention."""
+
+    def __init__(
+        self,
+        database: Database,
+        broker: EventBroker,
+        jobs_root: Path,
+        lifecycle_lock: asyncio.Lock,
+    ) -> None:
+        self.db = database
+        self.broker = broker
+        self.jobs_root = jobs_root
+        self._lifecycle_lock = lifecycle_lock
+
+    def remove_work_dir(self, work_dir: Path) -> None:
+        resolved = validate_work_dir(self.jobs_root, work_dir)
+        if not resolved.exists():
+            return
+        shutil.rmtree(resolved)
+
+    async def cleanup_failed(self, job_id: str) -> dict[str, Any]:
+        async with self._lifecycle_lock:
+            job = self.db.get_job(job_id)
+            raise_if_cleanup_busy(job, stale=False)
+            if job["status"] not in {"failed", "needs_action", "cancelled"}:
+                raise ValueError("只能清理失败、需要处理或已取消任务的临时文件")
+            work_dir = work_dir_for_job(self.jobs_root, job)
+            claimed = self.db.claim_job_cleanup(job_id)
+            if claimed is None:
+                raise_if_cleanup_busy(self.db.get_job(job_id))
+            error = await cleanup_to_completion(
+                self.remove_work_dir,
+                work_dir,
+                on_cancelled=lambda error: self._finish_manual_cleanup(claimed, error=error),
+            )
+            updated = await self._finish_manual_cleanup(claimed, error=error)
+            return self._manual_cleanup_result(updated, error)
+
+    @staticmethod
+    def _manual_cleanup_result(updated: dict[str, Any] | None, error: str) -> dict[str, Any]:
+        if updated is None:
+            raise ValueError("任务状态已变化，请刷新后重试")
+        if error:
+            raise ValueError(f"临时文件清理失败：{error}")
+        return updated
+
+    async def delete(self, job_id: str) -> dict[str, Any]:
+        async with self._lifecycle_lock:
+            return await self._delete_locked(job_id)
+
+    async def _delete_locked(self, job_id: str) -> dict[str, Any]:
+        job = self.db.get_job(job_id)
+        if str(job.get("deleted_at") or ""):
+            if job["status"] in {"succeeded", "cancelled", "failed"}:
+                return job
+            raise ValueError(self._delete_rejected_message(str(job["status"])))
+        if job["status"] == "succeeded":
+            return self.db.mark_job_deleted(job_id)
+        if job["status"] not in {"cancelled", "failed"}:
+            raise ValueError(self._delete_rejected_message(str(job["status"])))
+        raise_if_cleanup_busy(job, stale=False)
+        work_dir = work_dir_for_job(self.jobs_root, job)
+        claimed = self.db.claim_job_cleanup(job_id)
+        if claimed is None:
+            latest = self.db.get_job(job_id)
+            if self._is_deleted_record(latest):
+                return latest
+            raise_if_cleanup_busy(latest)
+
+        async def record_cancelled_cleanup(error: str) -> None:
+            if error:
+                await self._finish_manual_cleanup(claimed, error=error)
+            else:
+                with suppress(ValueError):
+                    await self._hide_cleaned_job(claimed)
+
+        error = await cleanup_to_completion(
+            self.remove_work_dir, work_dir, on_cancelled=record_cancelled_cleanup
+        )
+        if error:
+            updated = await self._finish_manual_cleanup(claimed, error=error)
+            self._manual_cleanup_result(updated, error)
+        return await self._hide_cleaned_job(claimed)
+
+    async def _hide_cleaned_job(self, claimed: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(claimed["id"])
+        details = dict(claimed.get("details") or {})
+        details["temp_cleaned"] = True
+        hidden = self.db.finish_cancelled_job_delete(job_id, details=details)
+        if hidden is not None:
+            await self.broker.publish({"type": "reset"})
+            return hidden
+        released = await self._finish_manual_cleanup(claimed, error="")
+        latest = released or self.db.get_job(job_id)
+        if self._is_deleted_record(latest):
+            await self.broker.publish({"type": "reset"})
+            return latest
+        raise ValueError("任务状态已变化，请刷新后重试")
+
+    @staticmethod
+    def _is_deleted_record(job: dict[str, Any]) -> bool:
+        return job["status"] in {"cancelled", "failed"} and bool(str(job.get("deleted_at") or ""))
+
+    @staticmethod
+    def _delete_rejected_message(status: str) -> str:
+        if status == "queued":
+            return "任务还在排队，请先取消再删除"
+        if status in ACTIVE_STATUSES:
+            return "任务正在处理，无法删除"
+        if status == "awaiting_confirmation":
+            return "待确认草稿请使用放弃草稿"
+        if status == "needs_action":
+            return "需处理的任务请清理临时文件，不能从工作台删除"
+        return "只能删除已取消、失败的任务或已成功录入的历史记录"
+
+    async def _finish_manual_cleanup(
+        self,
+        claimed: dict[str, Any],
+        *,
+        error: str,
+    ) -> dict[str, Any] | None:
+        details = dict(claimed.get("details") or {})
+        details["temp_cleaned"] = not error
+        suffix = "（临时文件已清理）"
+        original_stage = str(claimed["stage"])
+        stage = original_stage if error or original_stage.endswith(suffix) else original_stage + suffix
+        updated = self.db.finish_job_cleanup_claim(
+            str(claimed["id"]),
+            str(claimed["status"]),
+            cleanup_pending=int(bool(error)),
+            cleanup_error=error,
+            stage=stage,
+            details=details,
+        )
+        if updated is not None:
+            await self.broker.publish({"type": "job", "job": updated})
+        return updated
+
+    def _record_cleanup_error(self, job_id: str, exc: Exception) -> None:
+        self.db.update_job(job_id, cleanup_pending=1, cleanup_error=safe_error(exc))
+
+    async def _remove_job_work_dir(self, job: dict[str, Any], temp_dir: str) -> bool:
+        """Remove the job's work dir; on failure record the cleanup error and return False."""
+        try:
+            work_dir = validate_work_dir(
+                self.jobs_root,
+                Path(temp_dir),
+                expected_job_id=str(job["id"]),
+            )
+        except CheckpointPathError as exc:
+            self._record_cleanup_error(job["id"], exc)
+            return False
+        if work_dir.exists():
+            try:
+                await to_thread_cancellation_safe(self.remove_work_dir, work_dir)
+            except Exception as exc:
+                self._record_cleanup_error(job["id"], exc)
+                return False
+        return True
+
+    async def _cleanup_one_residual(
+        self,
+        job: dict[str, Any],
+        *,
+        extra_details: dict[str, Any] | None = None,
+    ) -> None:
+        if not await self._remove_job_work_dir(job, job["temp_dir"]):
+            return
+        fields: dict[str, Any] = {"cleanup_pending": 0, "cleanup_error": ""}
+        if extra_details is not None:
+            fields["details_json"] = {**dict(job.get("details") or {}), **extra_details}
+        self.db.update_job(job["id"], **fields)
+
+    async def cleanup_succeeded_residuals(self) -> None:
+        for job in self.db.succeeded_jobs_with_residuals():
+            await self._cleanup_one_residual(job)
+
+    async def cleanup_stale_duplicate_residuals(self) -> None:
+        boundary = local_today_start()
+        for job in self.db.cancelled_duplicate_jobs_with_residuals():
+            if not is_stale_duplicate(job, boundary):
+                continue
+            await self._cleanup_one_residual(job, extra_details={"temp_cleaned": True})
+
+    async def retention_loop(self) -> None:
+        while True:
+            delay = seconds_until_next_local_midnight()
+            await asyncio.sleep(delay if delay > 0 else 1)
+            await self.purge_expired_succeeded_jobs()
+            await self.broker.publish({"type": "reset"})
+
+    async def purge_expired_succeeded_jobs(self, now=None) -> None:
+        try:
+            _today, history_start, _tomorrow = local_date_bounds(now)
+            for job in self.db.expired_succeeded_jobs(history_start=history_start):
+                try:
+                    await self._purge_one_expired_job(job, history_start)
+                except Exception as exc:
+                    with suppress(Exception):
+                        if job["status"] == "failed":
+                            self.db.release_expired_failed_job_cleanup(
+                                job["id"], error=safe_error(exc)
+                            )
+                        else:
+                            self._record_cleanup_error(job["id"], exc)
+        except Exception as exc:
+            logger.warning("过期任务记录清理失败：%s", safe_error(exc))
+            return
+
+    async def _purge_one_expired_job(self, job: dict[str, Any], history_start: str) -> None:
+        if job["status"] == "failed":
+            claimed = self.db.claim_expired_failed_job_cleanup(
+                job["id"], history_start=history_start
+            )
+            if claimed is None:
+                return
+            error = "过期记录清理中断"
+            try:
+                work_dir = work_dir_for_job(self.jobs_root, claimed)
+                await to_thread_cancellation_safe(self.remove_work_dir, work_dir)
+                self.db.permanently_delete_expired_job(
+                    job["id"], history_start=history_start
+                )
+                error = ""
+            except Exception as exc:
+                error = safe_error(exc)
+            finally:
+                self.db.release_expired_failed_job_cleanup(job["id"], error=error)
+            return
+        await self._purge_expired_job_files(job, history_start)
+
+    async def _purge_expired_job_files(self, job: dict[str, Any], history_start: str) -> None:
+        temp = str(job.get("temp_dir") or "").strip()
+        if temp and not await self._remove_job_work_dir(job, temp):
+            return
+        self.db.permanently_delete_expired_job(job["id"], history_start=history_start)

@@ -1,0 +1,7 @@
+fastapi==0.139.2
+httpx==0.28.1
+pydantic==2.13.4
+PyYAML==6.0.3
+uvicorn==0.51.0
+websockets==16.1.1
+yt-dlp==2026.7.4

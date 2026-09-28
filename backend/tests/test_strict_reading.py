@@ -1,0 +1,497 @@
+"""Strict reads of everything Python loads from disk or from the App's bootstrap.
+
+There is no migration: a missing required field fails the read (or, for a
+checkpoint, voids it so the stage reruns). Nothing is filled in with a default.
+A field that is optional by design says why next to its test.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.fakes import bootstrap_fields
+
+
+BOOTSTRAP_FIELDS = tuple(bootstrap_fields(Path("/unused")))
+
+
+def _parent_bootstrap(payload: object):
+    import run as launcher
+
+    return launcher._parent_bootstrap(payload)
+
+
+def test_bootstrap_fixture_matches_every_field_the_app_sends() -> None:
+    swift = (
+        Path(__file__).resolve().parents[2] / "macos/Sources/TidemarkApp/BackendService.swift"
+    ).read_text(encoding="utf-8")
+    coding_keys = swift.split("private struct BackendBootstrapPayload", 1)[1]
+    coding_keys = coding_keys.split("enum CodingKeys", 1)[1].split("}", 1)[0]
+    sent = set()
+    for line in coding_keys.splitlines():
+        line = line.strip()
+        if not line.startswith("case "):
+            continue
+        name = line.removeprefix("case ")
+        sent.add(name.split('"')[1] if '"' in name else name)
+    assert sent == set(BOOTSTRAP_FIELDS)
+
+
+def test_complete_bootstrap_is_accepted_with_empty_optional_values(tmp_path: Path) -> None:
+    # "No custom model" is {} and "no Firecrawl key" is "": the field is
+    # present, its value is empty.
+    bootstrap = _parent_bootstrap(bootstrap_fields(tmp_path))
+    assert bootstrap.model_configs == {}
+    assert bootstrap.firecrawl_api_key == ""
+    assert bootstrap.category_manifest == str(tmp_path / "data" / "workspace.json")
+
+
+@pytest.mark.parametrize("field", BOOTSTRAP_FIELDS)
+def test_bootstrap_missing_any_field_fails(tmp_path: Path, field: str) -> None:
+    payload = bootstrap_fields(tmp_path)
+    del payload[field]
+    with pytest.raises(SystemExit, match="启动配置无效"):
+        _parent_bootstrap(payload)
+
+
+@pytest.mark.parametrize("field", BOOTSTRAP_FIELDS)
+def test_bootstrap_null_field_fails(tmp_path: Path, field: str) -> None:
+    with pytest.raises(SystemExit, match="启动配置无效"):
+        _parent_bootstrap(bootstrap_fields(tmp_path, **{field: None}))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("port", "54321"),
+        ("port", True),
+        ("data_dir", 1),
+        ("vault_index_enabled", 1),
+        ("vault_context_enabled", "false"),
+        ("download_fallback_enabled", "false"),
+        ("note_evidence_enabled", 0),
+        ("model_configs", []),
+        ("firecrawl_api_key", 0),
+    ],
+)
+def test_bootstrap_field_of_wrong_type_fails(tmp_path: Path, field: str, value: object) -> None:
+    with pytest.raises(SystemExit, match="启动配置无效"):
+        _parent_bootstrap(bootstrap_fields(tmp_path, **{field: value}))
+
+
+@pytest.mark.parametrize(
+    "field", ["data_dir", "vault_path", "category_manifest", "fallback_path"]
+)
+def test_bootstrap_empty_path_fails(tmp_path: Path, field: str) -> None:
+    with pytest.raises(SystemExit, match="启动配置无效"):
+        _parent_bootstrap(bootstrap_fields(tmp_path, **{field: ""}))
+
+
+def test_bootstrap_that_is_not_an_object_fails() -> None:
+    with pytest.raises(SystemExit, match="启动配置无效"):
+        _parent_bootstrap([])
+
+
+MODEL_FIELDS = ("base_url", "api_key", "request_format", "model")
+
+
+def _configure_models(model_configs: dict) -> dict:
+    from app.runtime_credentials import RuntimeCredentialStore
+
+    store = RuntimeCredentialStore()
+    store.configure(
+        api_key="sk-test-abcdefghijklmnopqrstuvwxyz",
+        session_token="s" * 64,
+        startup_proof_secret="p" * 64,
+        model_configs=model_configs,
+    )
+    return store.get_model_configs()
+
+
+def test_custom_model_is_optional_as_a_whole() -> None:
+    # The App leaves out "ingestion" when no custom model is configured.
+    assert _configure_models({}) == {}
+    model = {
+        "base_url": "https://models.example/v1",
+        "api_key": "sk-test-model-key",
+        "request_format": "openai_chat_completions",
+        "model": "m",
+    }
+    assert _configure_models({"ingestion": model})["ingestion"].model == "m"
+
+
+@pytest.mark.parametrize("field", MODEL_FIELDS)
+def test_custom_model_missing_any_field_fails(field: str) -> None:
+    from app.runtime_credentials import CredentialFormatError
+
+    model = {
+        "base_url": "https://models.example/v1",
+        "api_key": "sk-test-model-key",
+        "request_format": "openai_chat_completions",
+        "model": "m",
+    }
+    del model[field]
+    with pytest.raises(CredentialFormatError):
+        _configure_models({"ingestion": model})
+
+
+@pytest.mark.parametrize("ingestion", [None, {}])
+def test_custom_model_null_or_empty_fails(ingestion: object) -> None:
+    from app.runtime_credentials import CredentialFormatError
+
+    with pytest.raises(CredentialFormatError):
+        _configure_models({"ingestion": ingestion})
+
+
+# --- Checkpoints: a missing field voids the checkpoint and the stage reruns. ---
+
+# Free-form bags whose keys vary by design, so no key inside them is required:
+# research_state is the research loop's own resumable state, fetched_excerpts
+# holds whatever a page read returned, and verification_queries are model
+# reply items that Analysis.from_dict normalises again on every load.
+FREE_FORM_KEYS = {"research_state", "fetched_excerpts", "verification_queries"}
+
+
+def _field_paths(value: object, prefix: tuple = ()) -> list[tuple]:
+    """Every key path in a saved checkpoint, through dicts and each list's first dict."""
+    paths: list[tuple] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            paths.append((*prefix, key))
+            if key not in FREE_FORM_KEYS:
+                paths.extend(_field_paths(item, (*prefix, key)))
+    elif isinstance(value, list) and value and isinstance(value[0], dict):
+        paths.extend(_field_paths(value[0], (*prefix, 0)))
+    return paths
+
+
+def _without(payload: dict, path: tuple) -> dict:
+    import copy
+
+    trimmed = copy.deepcopy(payload)
+    target = trimmed
+    for key in path[:-1]:
+        target = target[key]
+    del target[path[-1]]
+    return trimmed
+
+
+def _assert_each_missing_field_voids(path: Path, load) -> list[tuple]:
+    import json
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert load() is not None
+    fields = _field_paths(saved)
+    kept = [field for field in fields if _rewrite_and_load(path, saved, field, load) is not None]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert kept == []
+    return fields
+
+
+def _rewrite_and_load(path: Path, saved: dict, field: tuple, load):
+    import json
+
+    path.write_text(json.dumps(_without(saved, field)), encoding="utf-8")
+    return load()
+
+
+def _store(tmp_path: Path):
+    from app.checkpoints import JobCheckpointStore
+
+    work = tmp_path / "jobs" / "job-1"
+    work.mkdir(parents=True)
+    return JobCheckpointStore(tmp_path / "jobs", work, expected_job_id="job-1")
+
+
+def _analysis():
+    from app.models import Analysis, CategoryDecision, ContentUnit
+
+    return Analysis(
+        "标题",
+        "Java",
+        "知识讲解",
+        verification_queries=[{"query": "q", "unit_ids": ["u1"]}],
+        tags=["并发"],
+        content_units=[ContentUnit("u1", "claim", "主张", source_segment_ids=["s1"])],
+        category_decision=CategoryDecision("Java", "high", "主题明确"),
+    )
+
+
+def _usage():
+    from app.models import Usage
+
+    return Usage(input_tokens=1, repair_reasons=["r"], research_state={"provider": "bailian"})
+
+
+def test_organized_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> None:
+    from app.models import OrganizedNote, SearchSource
+
+    store = _store(tmp_path)
+    note = OrganizedNote(
+        "标题", "Java", "# 标题\n", unresolved=["待查"], sources=[SearchSource("来源", "https://a.example/")]
+    )
+    store.save_organized(note, _usage(), _analysis())
+    fields = _assert_each_missing_field_voids(store.organized_result_path, store.load_organized)
+    assert ("analysis", "category_decision", "reviewed_by") in fields
+    assert ("note", "sources", 0, "url") in fields
+    assert ("usage", "review_status") in fields
+
+
+def test_research_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> None:
+    from app.models import Evidence, SearchSource
+
+    store = _store(tmp_path)
+    evidence = Evidence("查询", "原因", "摘要", sources=[SearchSource("来源", "https://a.example/")], unit_ids=["u1"])
+    store.save_research("转写", _analysis(), [evidence], _usage())
+    fields = _assert_each_missing_field_voids(store.research_path, lambda: store.load_research("转写"))
+    assert ("evidence", 0, "attempts") in fields
+    assert ("analysis", "content_units", 0, "claim_type") in fields
+
+
+def test_download_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> None:
+    from app.models import VideoMetadata
+
+    store = _store(tmp_path)
+    store.audio_path.write_bytes(b"audio")
+    url = "https://v.douyin.com/a/"
+    store.save_download(url, VideoMetadata(url, url, "标题", "简介", "作者", "20260101", "v1"))
+    fields = _assert_each_missing_field_voids(store.download_result_path, lambda: store.load_download(url))
+    assert ("metadata", "canonical_url") in fields
+
+
+def test_structured_transcript_missing_any_field_is_ignored(tmp_path: Path) -> None:
+    from app.models import TranscriptSegment, TranscriptWord, TranscriptionResult
+
+    store = _store(tmp_path)
+    segment = TranscriptSegment("s1", 0, 900, "你好", words=[TranscriptWord("你好", 0, 900, 0.9)])
+    store.save_transcription(TranscriptionResult("你好", [segment]))
+    fields = _assert_each_missing_field_voids(store.transcript_json_path, store.load_transcription)
+    assert ("schema_version",) in fields
+    assert ("segments", 0, "words", 0, "confidence") in fields
+
+
+@pytest.mark.parametrize("version", [None, 0, 2, "1"])
+def test_structured_transcript_of_other_version_is_ignored(tmp_path: Path, version: object) -> None:
+    import json
+
+    from app.models import TranscriptionResult
+
+    store = _store(tmp_path)
+    store.save_transcription(TranscriptionResult("你好"))
+    payload = json.loads(store.transcript_json_path.read_text(encoding="utf-8"))
+    payload["schema_version"] = version
+    store.transcript_json_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert store.load_transcription() is None
+
+
+def test_plain_text_transcript_is_not_a_checkpoint(tmp_path: Path) -> None:
+    # Only transcript.json is the transcription checkpoint; a text file next to
+    # it, from older data or not, is never read back.
+    from app.models import TranscriptionResult
+
+    store = _store(tmp_path)
+    store.save_transcription(TranscriptionResult("你好"))
+    assert not (store.work_dir / "transcript.txt").exists()
+    store.transcript_json_path.write_text("{损坏", encoding="utf-8")
+    (store.work_dir / "transcript.txt").write_text("纯文本转写", encoding="utf-8")
+    assert store.load_transcription() is None
+
+
+# --- Task database: other versions and other table layouts refuse to open. ---
+
+
+def test_database_with_current_version_but_other_columns_refuses_to_open(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, SCHEMA_VERSION, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA.replace("    final_relative_path TEXT NOT NULL DEFAULT ''\n", "    unused TEXT\n"))
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    conn.close()
+    with pytest.raises(RuntimeError, match="任务数据库"):
+        Database(path).initialize()
+
+
+@pytest.mark.parametrize(
+    ("current", "other"),
+    [
+        ("id TEXT PRIMARY KEY,", "id TEXT,"),
+        ("normalized_path TEXT NOT NULL UNIQUE,", "normalized_path TEXT NOT NULL,"),
+        ("progress INTEGER NOT NULL DEFAULT 0,", "progress TEXT NOT NULL DEFAULT 0,"),
+        ("status TEXT NOT NULL,\n    stage", "status TEXT,\n    stage"),
+        ("search_count INTEGER NOT NULL DEFAULT 0,", "search_count INTEGER NOT NULL DEFAULT 1,"),
+    ],
+)
+@pytest.mark.parametrize("version", ["zero", "current"])
+def test_database_with_same_column_names_but_other_constraints_refuses_to_open(
+    tmp_path: Path, current: str, other: str, version: str
+) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, SCHEMA_VERSION, Database
+
+    assert current in SCHEMA
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA.replace(current, other, 1))
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION if version == 'current' else 0}")
+    conn.close()
+    with pytest.raises(RuntimeError, match="任务数据库"):
+        Database(path).initialize()
+
+
+@pytest.mark.parametrize("table", ["jobs", "categories"])
+def test_database_with_current_version_but_missing_table_refuses_to_open(tmp_path: Path, table: str) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, SCHEMA_VERSION, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    conn.close()
+    with pytest.raises(RuntimeError, match="任务数据库"):
+        Database(path).initialize()
+
+
+def test_database_with_version_zero_and_some_current_tables_is_completed(tmp_path: Path) -> None:
+    # A first start that stopped after creating only some tables or indexes.
+    import sqlite3
+
+    from app.database import SCHEMA, SCHEMA_VERSION, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA.split("CREATE INDEX", 1)[0])
+    conn.close()
+    Database(path).initialize()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='categories'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_database_with_version_zero_and_older_tables_refuses_to_open(tmp_path: Path) -> None:
+    # Version 0 with tables means a first start stopped before stamping the
+    # version (see AGENTS.md); it is completed only if the tables are current.
+    import sqlite3
+
+    from app.database import Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, source_url TEXT NOT NULL)")
+    conn.close()
+    with pytest.raises(RuntimeError, match="任务数据库"):
+        Database(path).initialize()
+
+
+def test_database_with_version_zero_and_current_tables_is_completed(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, SCHEMA_VERSION, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+    conn.close()
+    Database(path).initialize()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    conn.close()
+
+
+# --- workspace.json: the fields Python reads are required. ---
+
+# Python reads schema_version, categories (path, description), author_categories
+# and excluded_category_paths. The App always writes them; the rest of the file
+# is the App's own and is decoded strictly by Swift.
+WORKSPACE_FIELDS = ("schema_version", "categories", "author_categories", "excluded_category_paths")
+
+
+def _workspace(tmp_path: Path) -> tuple[Path, Path]:
+    import json
+
+    vault = tmp_path / "vault"
+    (vault / "待归类").mkdir(parents=True)
+    (vault / "Java").mkdir()
+    manifest = tmp_path / "workspace.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "categories": [
+                    {"path": "待归类", "parent_path": "", "description": "低置信度"},
+                    {"path": "Java", "parent_path": "", "description": "Java 笔记"},
+                ],
+                "author_categories": {"作者": "Java"},
+                "excluded_category_paths": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return manifest, vault
+
+
+def _drop_manifest_field(manifest: Path, *path: object) -> None:
+    import json
+
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(json.dumps(_without(payload, path), ensure_ascii=False), encoding="utf-8")
+
+
+def _workspace_readers(manifest: Path, vault: Path):
+    from app import workspace
+
+    category = workspace.WorkspaceCategory("Java", "", "确认")
+    return {
+        "load_workspace_categories": lambda: workspace.load_workspace_categories(manifest, vault),
+        "reconcile_workspace_manifest": lambda: workspace.reconcile_workspace_manifest(manifest, vault),
+        "append_confirmed_categories": lambda: workspace.append_confirmed_categories(manifest, [category]),
+        "save_author_category": lambda: workspace.save_author_category(manifest, "作者", "Java"),
+        "load_author_categories": lambda: workspace.load_author_categories(manifest),
+    }
+
+
+def test_complete_workspace_manifest_is_read_by_every_reader(tmp_path: Path) -> None:
+    manifest, vault = _workspace(tmp_path)
+    for read in _workspace_readers(manifest, vault).values():
+        read()
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "load_workspace_categories",
+        "reconcile_workspace_manifest",
+        "append_confirmed_categories",
+        "save_author_category",
+        "load_author_categories",
+    ],
+)
+@pytest.mark.parametrize("field", WORKSPACE_FIELDS)
+def test_workspace_manifest_missing_any_field_fails(tmp_path: Path, reader: str, field: str) -> None:
+    manifest, vault = _workspace(tmp_path)
+    _drop_manifest_field(manifest, field)
+    before = manifest.read_bytes()
+    with pytest.raises(ValueError, match="工作区配置"):
+        _workspace_readers(manifest, vault)[reader]()
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("field", ["path", "description"])
+def test_workspace_category_missing_field_fails(tmp_path: Path, field: str) -> None:
+    from app import workspace
+
+    manifest, vault = _workspace(tmp_path)
+    _drop_manifest_field(manifest, "categories", 1, field)
+    with pytest.raises(ValueError, match="工作区"):
+        workspace.load_workspace_categories(manifest, vault)
+    with pytest.raises(ValueError, match="工作区"):
+        workspace.reconcile_workspace_manifest(manifest, vault)

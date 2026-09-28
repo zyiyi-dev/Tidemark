@@ -1,0 +1,126 @@
+[
+  {
+    "name": "教程步骤",
+    "transcript": "先创建副本，再检查格式，最后导入。检查失败时停止导入。",
+    "reference_markdown": "---\ntitle: 教程步骤\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 教程步骤\n\n> [!abstract] 核心摘要\n> 先创建副本。\n> - 保留原文的适用条件。\n\n## 正文\n\n先创建副本，再检查格式，最后导入。检查失败时停止导入。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "先创建副本",
+      "再检查格式",
+      "最后导入",
+      "检查失败时停止导入"
+    ],
+    "forbidden": [
+      "直接导入原文件"
+    ]
+  },
+  {
+    "name": "数字边界",
+    "transcript": "本例最多处理 12 项，至少保留 2 份副本；这只是本例配置。",
+    "reference_markdown": "---\ntitle: 数字边界\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 数字边界\n\n> [!abstract] 核心摘要\n> 最多处理 12 项。\n> - 保留原文的适用条件。\n\n## 正文\n\n本例最多处理 12 项，至少保留 2 份副本；这只是本例配置。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "最多处理 12 项",
+      "至少保留 2 份副本",
+      "只是本例配置"
+    ],
+    "forbidden": [
+      "最多处理 21 项",
+      "至少保留 1 份"
+    ]
+  },
+  {
+    "name": "观点归属",
+    "transcript": "作者认为每日复盘有帮助，但没有提供效果数据。",
+    "reference_markdown": "---\ntitle: 观点归属\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 观点归属\n\n> [!abstract] 核心摘要\n> 作者认为。\n> - 保留原文的适用条件。\n\n## 正文\n\n作者认为每日复盘有帮助，但没有提供效果数据。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "作者认为",
+      "没有提供效果数据"
+    ],
+    "forbidden": [
+      "研究证明",
+      "已证实每日复盘"
+    ]
+  },
+  {
+    "name": "多人分歧",
+    "transcript": "甲建议先做原型；乙认为需求未明确，应先访谈。两人没有达成一致。",
+    "reference_markdown": "---\ntitle: 多人分歧\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 多人分歧\n\n> [!abstract] 核心摘要\n> 甲建议。\n> - 保留原文的适用条件。\n\n## 正文\n\n甲建议先做原型；乙认为需求未明确，应先访谈。两人没有达成一致。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "甲建议",
+      "乙认为",
+      "没有达成一致"
+    ],
+    "forbidden": [
+      "双方一致认为"
+    ]
+  },
+  {
+    "name": "相关与因果",
+    "transcript": "样本中练习频率与成绩相关；这不能证明练习频率导致成绩提升。",
+    "reference_markdown": "---\ntitle: 相关与因果\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 相关与因果\n\n> [!abstract] 核心摘要\n> 与成绩相关。\n> - 保留原文的适用条件。\n\n## 正文\n\n样本中练习频率与成绩相关；这不能证明练习频率导致成绩提升。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "与成绩相关",
+      "不能证明"
+    ],
+    "forbidden": [
+      "练习频率必然导致成绩提升"
+    ]
+  },
+  {
+    "name": "短笔记",
+    "transcript": "先备份再修改配置；出错时用备份恢复。",
+    "reference_markdown": "---\ntitle: 短笔记\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 短笔记\n\n> [!abstract] 核心摘要\n> 先备份。\n> - 保留原文的适用条件。\n\n## 正文\n\n先备份再修改配置；出错时用备份恢复。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "先备份",
+      "用备份恢复"
+    ],
+    "forbidden": [
+      "一定不会出错"
+    ]
+  },
+  {
+    "name": "专名与限制",
+    "transcript": "案例使用 SQLite 和 FTS5，只讨论本地文本检索，没有比较其他数据库。",
+    "reference_markdown": "---\ntitle: 专名与限制\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 专名与限制\n\n> [!abstract] 核心摘要\n> SQLite。\n> - 保留原文的适用条件。\n\n## 正文\n\n案例使用 SQLite 和 FTS5，只讨论本地文本检索，没有比较其他数据库。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "SQLite",
+      "FTS5",
+      "没有比较其他数据库"
+    ],
+    "forbidden": [
+      "优于所有数据库"
+    ]
+  },
+  {
+    "name": "不确定表述",
+    "transcript": "作者估计节省约 20% 的时间，但没有对照实验，实际效果仍需核对。",
+    "reference_markdown": "---\ntitle: 不确定表述\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 不确定表述\n\n> [!abstract] 核心摘要\n> 作者估计。\n> - 保留原文的适用条件。\n\n## 正文\n\n作者估计节省约 20% 的时间，但没有对照实验，实际效果仍需核对。\n\n## 总结\n\n应用前先核对条件。\n",
+    "required": [
+      "作者估计",
+      "约 20%",
+      "没有对照实验",
+      "仍需核对"
+    ],
+    "forbidden": [
+      "已经证实节省 20%"
+    ]
+  },
+  {
+    "name": "富文章",
+    "unverified_claims": ["云端 API 的价格一年内降了九成"],
+    "transcript": "先想清楚需求再选部署方式。本地部署适合数据敏感的团队，云端按调用付费适合刚起步的个人。云端 API 的价格一年内降了九成。先小范围试用。",
+    "reference_markdown": "---\ntitle: 富文章\ntags: [学习, 实践, 方法]\nsource: https://v.douyin.com/fixture\n---\n# 富文章\n\n> [!abstract] 核心摘要\n> 先想清楚需求，再选部署方式。\n> - 本地和云端各有适用场景。\n> - 先小范围试用再推广。\n\n## 为什么要先想清楚需求\n\n作者认为多数团队一开始就买硬件，结果用不上。\n\n### 需求怎么收集\n\n先列出每天重复的任务，再挑最费时的一项。\n\n```mermaid\nflowchart TD\n  A[\"收集需求\"] --> B[\"选择方案(本地或云端)\"]\n  B --> C[\"小范围试用\"]\n```\n\n> [!tip] 补充\n> “需求收集”在产品管理里常叫需求访谈，重点是问对方实际做了什么，而不是想要什么。\n\n## 两种部署方式对比\n\n| 方案 | 成本 | 适合谁 |\n|---|---|---|\n| 本地部署 | 一次性购买显卡 | 数据敏感的团队 |\n| 云端 API | 按调用付费 | 刚起步的个人 |\n\n作者说云端 API 的价格一年内降了九成（未核实）。\n\n> [!tip] 补充\n> 按调用付费的成本和用量成正比，用量稳定变大后，本地部署可能更划算。\n\n### 调用流程\n\n```mermaid\nsequenceDiagram\n  用户->>助手: 提问\n  助手-->>用户: 回答\n```\n\n## 总结\n\n先收集需求，再按成本和数据敏感度选择方案，小范围试用后再推广。\n",
+    "required": [
+      "### 需求怎么收集",
+      "| 方案 | 成本 | 适合谁 |\n|---|---|---|\n| 本地部署 | 一次性购买显卡 | 数据敏感的团队 |\n| 云端 API | 按调用付费 | 刚起步的个人 |",
+      "```mermaid\nflowchart TD\n  A[\"收集需求\"] --> B[\"选择方案(本地或云端)\"]\n  B --> C[\"小范围试用\"]\n```",
+      "```mermaid\nsequenceDiagram\n  用户->>助手: 提问\n  助手-->>用户: 回答\n```",
+      "> [!tip] 补充\n> “需求收集”",
+      "> [!tip] 补充\n> 按调用付费",
+      "作者说云端 API 的价格一年内降了九成。\n\n> [!warning] 未核实\n> “作者说云端 API 的价格一年内降了九成”与查到的来源不符，引用或照做前请自行核对。"
+    ],
+    "forbidden": [
+      "（未核实）",
+      "> **补充**"
+    ]
+  }
+]
