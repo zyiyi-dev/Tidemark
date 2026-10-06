@@ -68,10 +68,6 @@ func testCustomModelConfigurationsPersistAndRequireCompleteFields() throws {
         ],
         "请求格式必须完整覆盖五种规范化线协议"
     )
-    try expect(ModelRequestFormat.dashscope.label.contains("阿里云百炼"), "原生协议必须明确标注阿里云百炼")
-    try expect(ModelRequestFormat.anthropic.baseURLPlaceholder.contains("anthropic.com/v1"), "Anthropic URL 提示错误")
-    try expect(ModelRequestFormat.openAIChat.baseURLPlaceholder.contains("openai.com/v1"), "OpenAI URL 提示错误")
-    try expect(ModelRequestFormat.gemini.baseURLPlaceholder.contains("googleapis.com/v1beta"), "Gemini URL 提示错误")
 
     let configuration = try ModelConfigurationInput.resolve(
         baseURL: "https://models.example.com/v1",
@@ -88,63 +84,34 @@ func testCustomModelConfigurationsPersistAndRequireCompleteFields() throws {
     )
     let encoded = try JSONEncoder().encode(stored)
     let decoded = try JSONDecoder().decode(StoredCredentials.self, from: encoded)
-    try expect(decoded == stored, "自定义模型配置必须随本地凭证完整持久化")
-    let encodedText = String(decoding: encoded, as: UTF8.self)
-    try expect(encodedText.contains("firecrawl_api_key"), "Firecrawl Key 字段必须进入本地凭证协议")
-    try expect(decoded.firecrawlAPIKey == "fc-test-0123456789abcdef", "Firecrawl Key 读写必须保持原值")
+    try expect(decoded == stored, "自定义模型配置与 Firecrawl Key 必须随本地凭证完整持久化")
     let unsupportedFormat = Data(#"{"api_key":"sk-test-existing-000000000000","model_configs":{"ingestion":{"base_url":"https://models.example.com/v1","api_key":"provider-key-123","request_format":"openai_compatible","model":"sample-model"}},"firecrawl_api_key":""}"#.utf8)
     try expect(
         (try? JSONDecoder().decode(StoredCredentials.self, from: unsupportedFormat)) == nil,
         "不支持的请求格式必须拒绝，不得静默改写"
     )
 
-    do {
-        _ = try ModelConfigurationInput.resolve(
-            baseURL: "https://models.example.com/v1",
-            apiKey: "",
-            requestFormat: .dashscope,
-            model: "custom-review"
-        )
-        throw ContractFailure.failed("自定义模型部分填写时必须阻止保存")
-    } catch CredentialError.incompleteModelConfiguration {}
-
-    do {
-        _ = try ModelConfigurationInput.resolve(
-            baseURL: "https://models.example.com/v1?token=unexpected",
-            apiKey: "provider-key-123",
-            requestFormat: .openAIChat,
-            model: "custom-review"
-        )
-        throw ContractFailure.failed("自定义模型 URL 不得包含查询参数")
-    } catch CredentialError.invalidModelURL {}
-
-    do {
-        _ = try ModelConfigurationInput.resolve(
-            baseURL: "http://models.example.com/v1",
-            apiKey: "provider-key-123",
-            requestFormat: .openAIChat,
-            model: "custom-review"
-        )
-        throw ContractFailure.failed("远程自定义模型 URL 不得使用明文 HTTP")
-    } catch CredentialError.insecureModelURL {}
-
-    let loopback = try ModelConfigurationInput.resolve(
-        baseURL: "http://127.0.0.1:8080/v1",
-        apiKey: "provider-key-123",
-        requestFormat: .openAIChat,
-        model: "custom-review"
-    )
-    try expect(loopback != nil, "本机回环模型应允许使用 HTTP")
-
-    do {
-        _ = try ModelConfigurationInput.resolve(
-            baseURL: "https://models.example.com/v1",
-            apiKey: "short",
-            requestFormat: .openAIChat,
-            model: "custom-review"
-        )
-        throw ContractFailure.failed("过短的自定义模型 API Key 必须被拒绝")
-    } catch CredentialError.invalidModelAPIKey {}
+    // URL acceptance itself is compared with the worker in test_cross_language_contracts.
+    func rejection(baseURL: String = "https://models.example.com/v1", apiKey: String = "provider-key-123") -> String? {
+        do {
+            _ = try ModelConfigurationInput.resolve(
+                baseURL: baseURL, apiKey: apiKey, requestFormat: .openAIChat, model: "custom-review"
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+    let cases: [(String?, CredentialError, String)] = [
+        (rejection(apiKey: ""), .incompleteModelConfiguration, "自定义模型部分填写时必须阻止保存"),
+        (rejection(baseURL: "https://models.example.com/v1?token=unexpected"), .invalidModelURL, "自定义模型 URL 不得包含查询参数"),
+        (rejection(baseURL: "http://models.example.com/v1"), .insecureModelURL, "远程自定义模型 URL 不得使用明文 HTTP"),
+        (rejection(apiKey: "short"), .invalidModelAPIKey, "过短的自定义模型 API Key 必须被拒绝"),
+    ]
+    for (actual, expected, message) in cases {
+        try expect(actual == expected.localizedDescription, message)
+    }
+    try expect(rejection(baseURL: "http://127.0.0.1:8080/v1") == nil, "本机回环模型应允许使用 HTTP")
 
     let defaultConfiguration = try ModelConfigurationInput.resolve(
         baseURL: "", apiKey: "", requestFormat: .openAIChat, model: ""
@@ -152,6 +119,8 @@ func testCustomModelConfigurationsPersistAndRequireCompleteFields() throws {
     try expect(defaultConfiguration == nil, "自定义模型全部留空时应回退到阿里云百炼默认模型")
 }
 
+/// Which keys pass is compared with the worker in test_cross_language_contracts;
+/// this covers the message, clearing, a stored short key and the file store.
 func testFirecrawlKeyMatchesWorkerLengthRule() throws {
     let apiKey = "sk-test-existing-000000000000"
     do {
@@ -164,12 +133,6 @@ func testFirecrawlKeyMatchesWorkerLengthRule() throws {
             "过短 Firecrawl Key 的提示应说明至少 8 个字符：\(error.localizedDescription)"
         )
     }
-    let accepted = try CredentialUpdate.resolve(apiKey: apiKey, firecrawlAPIKey: "12345678", current: nil)
-    try expect(accepted.firecrawlAPIKey == "12345678", "8 个字符的 Firecrawl Key 应允许保存")
-    do {
-        _ = try CredentialUpdate.resolve(apiKey: apiKey, firecrawlAPIKey: "1234 6789", current: nil)
-        throw ContractFailure.failed("含空白的 Firecrawl Key 必须被拒绝")
-    } catch CredentialError.invalidFirecrawlAPIKey {}
     let stored = StoredCredentials(apiKey: apiKey, firecrawlAPIKey: "1234567")
     let cleared = try CredentialUpdate.resolve(
         apiKey: "",

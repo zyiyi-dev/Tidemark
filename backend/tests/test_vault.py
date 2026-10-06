@@ -71,9 +71,10 @@ def test_prepared_target_and_digest_make_crash_recovery_idempotent(tmp_path: Pat
     inode = target.stat().st_ino
 
     assert writer.write(
-        note, expected_target=target, expected_sha256=digest, claim=claims[0]
+        note, expected_target=target, expected_sha256=digest, disambiguators=["Alice"], claim=claims[0]
     ) == target
     assert target.stat().st_ino == inode
+    assert not (tmp_path / "Java" / "恢复 Alice.md").exists()
 
 
 def test_claim_is_recorded_before_the_link(tmp_path: Path) -> None:
@@ -128,31 +129,19 @@ def test_claim_is_not_honoured_after_the_file_is_replaced(tmp_path: Path) -> Non
     assert path.stat().st_ino == inode
 
 
-def test_missing_category_never_falls_back_to_clippings(tmp_path: Path) -> None:
-    (tmp_path / "Clippings").mkdir()
-    writer = VaultWriter(tmp_path, allowed_paths={"Java"})
-    note = OrganizedNote(title="回退", category="不存在", markdown="# 回退\n")
-    with pytest.raises(VaultWriteError, match="目标分类未登记"):
-        writer.write(note)
-
-
-def test_clippings_is_reserved_even_if_listed(tmp_path: Path) -> None:
-    (tmp_path / "Clippings").mkdir()
-    writer = VaultWriter(tmp_path, allowed_paths={"Clippings"})
-    note = OrganizedNote(title="禁止", category="Clippings", markdown="# 禁止\n")
-    with pytest.raises(VaultWriteError, match="禁止写入"):
-        writer.write(note)
-
-
-@pytest.mark.parametrize("category", [".obsidian", "Clippings"])
-def test_writer_never_writes_to_hidden_or_reserved_category(tmp_path: Path, category: str) -> None:
-    (tmp_path / category).mkdir()
-    writer = VaultWriter(tmp_path, allowed_paths={category})
-    note = OrganizedNote(title="禁止", category=category, markdown="# 禁止\n")
-
-    with pytest.raises(VaultWriteError):
-        writer.write(note)
-    assert not (tmp_path / category / "禁止.md").exists()
+@pytest.mark.parametrize(
+    ("category", "allowed", "message"),
+    [("不存在", "Java", "目标分类未登记"), ("Clippings", "Clippings", "禁止写入"), (".obsidian", ".obsidian", None)],
+)
+def test_writer_never_writes_to_unknown_hidden_or_reserved_category(
+    tmp_path: Path, category: str, allowed: str, message: str | None
+) -> None:
+    for name in ("Clippings", ".obsidian"):
+        (tmp_path / name).mkdir()
+    writer = VaultWriter(tmp_path, allowed_paths={allowed})
+    with pytest.raises(VaultWriteError, match=message):
+        writer.write(OrganizedNote(title="禁止", category=category, markdown="# 禁止\n"))
+    assert not list(tmp_path.rglob("禁止.md"))
 
 
 def test_write_does_not_adopt_outside_symlink_even_when_digest_matches(
@@ -178,8 +167,6 @@ def test_write_does_not_adopt_outside_symlink_even_when_digest_matches(
     assert planted.is_symlink()
     with pytest.raises(VaultWriteError, match="符号链接"):
         writer.require_written_note(planted, content_sha256(payload))
-
-
 
 
 def test_writer_rejects_a_symbolic_linked_category_before_writing(tmp_path: Path) -> None:
@@ -218,17 +205,6 @@ def test_write_disambiguates_author_then_video_id_and_leaves_other_notes(
     assert original_path.read_text(encoding="utf-8") == "# 原有\n"
     assert (category / "测试 Alice.md").read_text(encoding="utf-8") == "# 别人的作者文\n"
     assert other.read_text(encoding="utf-8") == "# 旁注\n"
-
-
-def test_write_same_content_stays_idempotent_without_suffix(tmp_path: Path) -> None:
-    (tmp_path / "Java").mkdir()
-    writer = VaultWriter(tmp_path, allowed_paths={"Java"})
-    note = OrganizedNote(title="测试", category="Java", markdown="# 测试\n")
-    claims: list[NoteWriteClaim] = []
-    path = writer.write(note, record_claim=claims.append)
-
-    assert writer.write(note, disambiguators=["Alice"], claim=claims[0]) == path
-    assert not (tmp_path / "Java" / "测试 Alice.md").exists()
 
 
 def test_write_raises_when_every_disambiguated_name_collides(tmp_path: Path) -> None:

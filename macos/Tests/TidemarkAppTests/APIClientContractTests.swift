@@ -304,64 +304,69 @@ private func startupProof(challenge: String, secret: String) -> String {
     return code.map { String(format: "%02x", $0) }.joined()
 }
 
-func testTrustedReadyProof() async throws {
+/// Replies to a status probe, proving the challenge with `proofSecret` (no
+/// proof when nil). `check` inspects the request first.
+private func statusReply(
+    proofSecret: String?,
+    appID: String = AppIdentity.bundleID,
+    apiVersion: Int = SettingsStatus.expectedAPIVersion,
+    check: @escaping @Sendable (URLRequest) throws -> Void = { _ in }
+) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
+    { request in
+        try check(request)
+        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "challenge" })?.value,
+              challenge.count >= 32 else {
+            throw ContractFailure.failed("状态探测必须携带启动证明 challenge")
+        }
+        let proof = proofSecret.map { startupProof(challenge: challenge, secret: $0) }
+        return (response(for: request), [settingsStatusJSON(appID: appID, apiVersion: apiVersion, startupProof: proof)])
+    }
+}
+
+func testReadyAndHealthRequireTheStartupProof() async throws {
     let client = makeClient()
     let secret = String(repeating: "p", count: 64)
+    let token = String(repeating: "t", count: 64)
     await client.configure(
         baseURL: URL(string: "http://127.0.0.1:50000")!,
-        sessionToken: String(repeating: "t", count: 64),
+        sessionToken: token,
         startupProofSecret: secret
     )
-    MockURLProtocol.handler = { request in
-        try expect(request.value(forHTTPHeaderField: "Authorization") == nil, "已存储启动证明密钥后，ready 探测仍不得发送 Bearer")
+    MockURLProtocol.handler = statusReply(proofSecret: secret) { request in
+        try expect(request.value(forHTTPHeaderField: "Authorization") == nil, "ready 探测不得发送 Bearer")
         try expect(request.timeoutInterval == 1.5, "ready 探测必须使用短超时")
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("ready 探测必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(startupProof: startupProof(challenge: challenge, secret: secret))
-        return (response(for: request), [payload])
     }
     _ = try await client.ready(startupProofSecret: secret)
-
-    MockURLProtocol.handler = { request in
-        (response(for: request), [settingsStatusJSON()])
+    MockURLProtocol.handler = statusReply(proofSecret: secret) { request in
+        try expect(
+            request.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)",
+            "已接管后的 health 必须带上本次启动的 Bearer"
+        )
     }
-    do {
-        _ = try await client.ready(startupProofSecret: secret)
-        throw ContractFailure.failed("只有静态身份的响应不得被标记为自有服务")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "缺少启动证明应拒绝连接")
-    }
+    let status = try await client.health()
+    try expect(status.identityMatches, "正确 HMAC 的 health 应被接受")
 
-    MockURLProtocol.handler = { request in
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("ready 探测必须携带 challenge")
+    let probes: [(String, () async throws -> SettingsStatus)] = [
+        ("ready", { try await client.ready(startupProofSecret: secret) }),
+        ("health", { try await client.health() }),
+    ]
+    let foreign: [(String, @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]))] = [
+        ("缺少启动证明", statusReply(proofSecret: nil)),
+        ("错误 HMAC", statusReply(proofSecret: String(repeating: "q", count: 64))),
+        ("错误 app_id", statusReply(proofSecret: secret, appID: "io.github.other.app")),
+        ("错误 api_version", statusReply(proofSecret: secret, apiVersion: SettingsStatus.expectedAPIVersion + 1)),
+    ]
+    for (reason, handler) in foreign {
+        MockURLProtocol.handler = handler
+        for (name, probe) in probes {
+            do {
+                _ = try await probe()
+                throw ContractFailure.failed("\(reason)的 \(name) 回包不得被当成自有服务")
+            } catch let error as APIClientError {
+                try expect(error == .identityMismatch, "\(reason)的 \(name) 回包应以身份不匹配拒绝")
+            }
         }
-        let payload = settingsStatusJSON(startupProof: startupProof(challenge: challenge, secret: String(repeating: "q", count: 64)))
-        return (response(for: request), [payload])
-    }
-    do {
-        _ = try await client.ready(startupProofSecret: secret)
-        throw ContractFailure.failed("错误 HMAC 不得被当成自有服务")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "错误启动证明应拒绝连接")
-    }
-
-    MockURLProtocol.handler = { request in
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("ready 探测必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(appID: "io.github.other.app", startupProof: startupProof(challenge: challenge, secret: secret))
-        return (response(for: request), [payload])
-    }
-    do {
-        _ = try await client.ready(startupProofSecret: secret)
-        throw ContractFailure.failed("身份不匹配的服务即使 HMAC 正确也不得采用")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "错误 app_id 应拒绝连接")
     }
 
     MockURLProtocol.handler = { request in
@@ -373,96 +378,16 @@ func testTrustedReadyProof() async throws {
     } catch let error as APIClientError {
         try expect(error == .invalidResponse, "未就绪的外来端口必须立刻拒绝，而不是继续轮询")
     }
-}
 
-func testHealthReprovesStartupHMAC() async throws {
-    let client = makeClient()
-    let secret = String(repeating: "p", count: 64)
-    let token = String(repeating: "t", count: 64)
-    await client.configure(
-        baseURL: URL(string: "http://127.0.0.1:50003")!,
-        sessionToken: token,
-        startupProofSecret: secret
-    )
-
-    MockURLProtocol.handler = { request in
-        try expect(
-            request.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)",
-            "已接管后的 health 必须带上本次启动的 Bearer"
-        )
-        try expect(request.value(forHTTPHeaderField: "Authorization") != nil, "health 不得退化成无认证探测")
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value,
-              challenge.count >= 32 else {
-            throw ContractFailure.failed("health 必须携带启动证明 challenge")
-        }
-        let payload = settingsStatusJSON(startupProof: startupProof(challenge: challenge, secret: secret))
-        return (response(for: request), [payload])
-    }
-    let status = try await client.health()
-    try expect(status.identityMatches, "正确 HMAC 的 health 应被接受")
-
-    MockURLProtocol.handler = { request in
-        (response(for: request), [settingsStatusJSON()])
-    }
-    do {
-        _ = try await client.health()
-        throw ContractFailure.failed("缺少启动证明的 health 不得当成健康")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "缺少启动证明应拒绝连接")
-    }
-
-    MockURLProtocol.handler = { request in
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("health 必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(startupProof: startupProof(challenge: challenge, secret: String(repeating: "q", count: 64)))
-        return (response(for: request), [payload])
-    }
-    do {
-        _ = try await client.health()
-        throw ContractFailure.failed("错误 HMAC 不得把外来监听当成自有服务")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "错误启动证明应拒绝连接")
-    }
-
-    MockURLProtocol.handler = { request in
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("health 必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(appID: "io.github.other.app", startupProof: startupProof(challenge: challenge, secret: secret))
-        return (response(for: request), [payload])
-    }
-    do {
-        _ = try await client.health()
-        throw ContractFailure.failed("身份不匹配即使 HMAC 正确也不得采用")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "错误 app_id 应拒绝连接")
-    }
-
-    let unconfigured = makeClient()
     MockURLProtocol.handler = { _ in
         throw ContractFailure.failed("没有启动证明密钥时不得向端口发送 Bearer")
     }
     do {
-        _ = try await unconfigured.health()
+        _ = try await makeClient().health()
         throw ContractFailure.failed("未配置启动证明密钥时 health 必须失败")
     } catch let error as APIClientError {
         try expect(error == .identityMismatch, "没有启动证明密钥不得把端口当成健康")
     }
-
-    MockURLProtocol.handler = { request in
-        try expect(request.value(forHTTPHeaderField: "Authorization") == nil, "已存储启动证明密钥后，ready 探测仍不得发送 Bearer")
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("ready 探测必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(startupProof: startupProof(challenge: challenge, secret: secret))
-        return (response(for: request), [payload])
-    }
-    _ = try await client.ready(startupProofSecret: secret)
 }
 
 func testAPIEventStream() async throws {
@@ -541,17 +466,6 @@ func testSSEParserDropsUnboundedLineWithoutNewline() throws {
     try expect(events == [SSEEvent(name: "job", data: "{\"type\":\"job\"}")], "丢弃后仍应能解析后续完整事件")
 }
 
-func testBundleIdentityMatchesPythonWorker() throws {
-    let testsDir = URL(filePath: #filePath).deletingLastPathComponent()
-    let repo = testsDir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let config = repo.appending(path: "backend/app/config.py")
-    let text = try String(contentsOf: config, encoding: .utf8)
-    try expect(
-        text.contains("APP_IDENTIFIER = \"\(AppIdentity.bundleID)\""),
-        "AppIdentity.bundleID 必须与 backend/app/config.py 的 APP_IDENTIFIER 一致"
-    )
-}
-
 func testJobEventEnvelopeDecodesWorkspaceSync() throws {
     let payload = Data(#"{"type":"workspace_sync","vault_sync":{"state":"idle","note_count":2,"last_sync_at":"now","last_error":"","changes":1}}"#.utf8)
     let envelope = try JSONDecoder().decode(JobEventEnvelope.self, from: payload)
@@ -622,47 +536,6 @@ func testNoteLocatorDecodesAbsolutePath() throws {
         from: Data(#"{"vault_name":"知识库","relative_path":"a.md"}"#.utf8)
     )
     try expect(withoutPath == nil, "缺少 absolute_path 的揭示回包必须解码失败")
-}
-
-func testHealthRejectsMismatchedServiceIdentity() async throws {
-    let client = makeClient()
-    let token = String(repeating: "t", count: 64)
-    let secret = String(repeating: "p", count: 64)
-    await client.configure(
-        baseURL: URL(string: "http://127.0.0.1:50002")!,
-        sessionToken: token,
-        startupProofSecret: secret
-    )
-
-    MockURLProtocol.handler = { request in
-        try expect(
-            request.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)",
-            "已配置的业务请求必须带上本次启动的 session token"
-        )
-        try expect(
-            URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-                .queryItems?.contains(where: { $0.name == "challenge" }) == true,
-            "health 必须携带 challenge 以便再次 HMAC 证明"
-        )
-        return (response(for: request), [settingsStatusJSON(appID: "io.github.example.other")])
-    }
-    do {
-        _ = try await client.health()
-        throw ContractFailure.failed("其他 Bundle ID 的 worker 不得被当成自有服务")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "身份字段必须与 AppIdentity.bundleID 一致")
-    }
-
-    MockURLProtocol.handler = { request in
-        let payload = settingsStatusJSON(apiVersion: SettingsStatus.expectedAPIVersion + 1)
-        return (response(for: request), [payload])
-    }
-    do {
-        _ = try await client.health()
-        throw ContractFailure.failed("错误的 api_version 不得被接受")
-    } catch let error as APIClientError {
-        try expect(error == .identityMismatch, "api_version 必须等于 expectedAPIVersion")
-    }
 }
 
 func testSSEByteFeedMatchesChunkFeedForLongUnicode() throws {

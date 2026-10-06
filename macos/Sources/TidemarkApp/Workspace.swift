@@ -258,7 +258,7 @@ enum VaultInspector {
         case markdown(path: String, snapshot: WorkspaceFileSnapshot)
     }
 
-    private static let walkKeys: [URLResourceKey] = [
+    private static let walkKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isSymbolicLinkKey,
         .fileSizeKey, .contentModificationDateKey,
     ]
@@ -279,7 +279,7 @@ enum VaultInspector {
             do {
                 urls = try manager.contentsOfDirectory(
                     at: directory,
-                    includingPropertiesForKeys: walkKeys,
+                    includingPropertiesForKeys: Array(walkKeys),
                     options: [.skipsHiddenFiles]
                 )
             } catch {
@@ -290,7 +290,7 @@ enum VaultInspector {
                 let name = url.lastPathComponent
                 guard visibleComponent(name) else { continue }
                 let values: URLResourceValues?
-                do { values = try url.resourceValues(forKeys: Set(walkKeys)) }
+                do { values = try url.resourceValues(forKeys: walkKeys) }
                 catch {
                     if strict { throw error }
                     values = nil

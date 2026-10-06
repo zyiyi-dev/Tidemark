@@ -78,9 +78,7 @@ def _spawn_worker(
         session_token=TEST_TOKEN,
         startup_proof_secret=TEST_PROOF,
     )
-    stdout = stdout_path.open("w", encoding="utf-8")
-    stderr = stderr_path.open("w", encoding="utf-8")
-    try:
+    with stdout_path.open("w", encoding="utf-8") as stdout, stderr_path.open("w", encoding="utf-8") as stderr:
         proc = subprocess.Popen(
             [sys.executable, str(BACKEND / "run.py")],
             cwd=str(BACKEND),
@@ -90,12 +88,6 @@ def _spawn_worker(
             text=True,
             env=_worker_env(tmp_path, data, vault, managed=managed),
         )
-    except Exception:
-        stdout.close()
-        stderr.close()
-        raise
-    stdout.close()
-    stderr.close()
     assert proc.stdin is not None
     proc.stdin.write(json.dumps(payload) + "\n")
     proc.stdin.close()
@@ -203,56 +195,36 @@ def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path) -> None:
     finally:
         _stop(proc, managed=True)
     assert proc.poll() is not None
+
+
+def _startup_failure_log(tmp_path: Path, port: int) -> str:
+    proc, _, stderr_path = _spawn_worker(tmp_path, port=port)
     try:
-        os.kill(proc.pid, 0)
-        still_alive = True
-    except OSError:
-        still_alive = False
-    assert not still_alive
+        proc.wait(timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(stderr_path.read_text(encoding="utf-8")) from exc
+    finally:
+        _stop(proc, managed=False)
+    assert proc.returncode not in (0, None)
+    return stderr_path.read_text(encoding="utf-8")
 
 
 def test_spawned_worker_exits_when_instance_lock_is_held(tmp_path: Path) -> None:
     data, _vault = _prepare_root(tmp_path)
     lock = ServiceInstanceLock(data / "service.lock")
     lock.acquire()
-    proc = None
     try:
-        port = _free_port()
-        proc, _, stderr_path = _spawn_worker(tmp_path, port=port, managed=False)
-        try:
-            proc.wait(timeout=20)
-        except subprocess.TimeoutExpired as exc:
-            _stop(proc, managed=False)
-            raise AssertionError(stderr_path.read_text(encoding="utf-8")) from exc
-        assert proc.returncode not in (0, None)
-        log = stderr_path.read_text(encoding="utf-8")
-        assert "另一个 Tidemark 服务实例" in log
+        assert "另一个 Tidemark 服务实例" in _startup_failure_log(tmp_path, _free_port())
     finally:
-        if proc is not None:
-            _stop(proc, managed=False)
         lock.release()
 
 
 def test_spawned_worker_exits_when_port_already_bound(tmp_path: Path) -> None:
-    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    holder.bind(("127.0.0.1", 0))
-    holder.listen(1)
-    port = int(holder.getsockname()[1])
-    proc = None
-    try:
-        proc, _, stderr_path = _spawn_worker(tmp_path, port=port, managed=False)
-        try:
-            proc.wait(timeout=20)
-        except subprocess.TimeoutExpired as exc:
-            _stop(proc, managed=False)
-            raise AssertionError(stderr_path.read_text(encoding="utf-8")) from exc
-        assert proc.returncode not in (0, None)
-        log = stderr_path.read_text(encoding="utf-8")
-        assert "Address already in use" in log or "address already in use" in log.lower()
-    finally:
-        if proc is not None:
-            _stop(proc, managed=False)
-        holder.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        log = _startup_failure_log(tmp_path, int(holder.getsockname()[1]))
+    assert "address already in use" in log.lower()
 
 
 def test_managed_worker_exits_when_parent_already_gone(monkeypatch) -> None:

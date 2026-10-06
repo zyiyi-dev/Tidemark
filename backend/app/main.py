@@ -171,7 +171,7 @@ async def _workspace_sync(
         try:
             yield
         except errors as exc:
-            await _set_sync_status(state="failed", last_error=str(exc))
+            await _set_sync_status(state="failed", last_error=_http_detail(exc))
             raise HTTPException(status_code=status_code, detail=_http_detail(exc)) from exc
         except BaseException as exc:
             await _set_sync_status(state="failed", last_error=_http_detail(exc))

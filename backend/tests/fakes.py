@@ -232,6 +232,18 @@ def bootstrap_payload(tmp_path: Path, **overrides: object) -> str:
     return json.dumps(bootstrap_fields(tmp_path, **overrides)) + "\n"
 
 
+def seed_download(work: Path, source_url: str, video_id: str, audio: bytes = b"audio") -> None:
+    """Write the audio and download checkpoint the way the pipeline does."""
+    from app.checkpoints import JobCheckpointStore
+
+    store = JobCheckpointStore(work.parent, work)
+    store.audio_path.write_bytes(audio)
+    store.save_download(
+        source_url,
+        VideoMetadata(source_url, f"https://www.douyin.com/video/{video_id}", title="标题", video_id=video_id),
+    )
+
+
 def seed_transcript(work: Path, text: str) -> None:
     """Write the transcription checkpoint the way the pipeline does."""
     from app.checkpoints import JobCheckpointStore
@@ -256,8 +268,24 @@ def workspace_manifest(*categories: str | dict, **fields: object) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def restore_bootstrap_env(monkeypatch, keys: tuple[str, ...]) -> None:
-    for key in keys:
+# Every environment key run._bootstrap_from_parent writes.
+BOOTSTRAP_ENV_KEYS = (
+    "TIDEMARK_PORT",
+    "TIDEMARK_DATA_DIR",
+    "TIDEMARK_VAULT_PATH",
+    "TIDEMARK_CATEGORY_MANIFEST",
+    "TIDEMARK_FALLBACK_PATH",
+    "TIDEMARK_VAULT_INDEX_ENABLED",
+    "TIDEMARK_VAULT_METADATA_CONTEXT_ENABLED",
+    "TIDEMARK_VAULT_CONTEXT_ENABLED",
+    "TIDEMARK_DOWNLOAD_METHOD",
+    "TIDEMARK_DOWNLOAD_FALLBACK_ENABLED",
+    "TIDEMARK_NOTE_EVIDENCE_ENABLED",
+)
+
+
+def restore_bootstrap_env(monkeypatch) -> None:
+    for key in BOOTSTRAP_ENV_KEYS:
         if key in os.environ:
             monkeypatch.setenv(key, os.environ[key])
         else:
@@ -296,6 +324,7 @@ def anonymous_chrome(media: Path):
             pass
 
         def download(self, url: str, _work_dir: Path):
+            media.write_bytes(b"x" * 2048)
             return VideoMetadata(url, "https://www.douyin.com/video/123", video_id="123"), media
 
     return FakeBrowser
@@ -303,3 +332,112 @@ def anonymous_chrome(media: Path):
 
 def cleanup_raises_busy(_path: Path) -> None:
     raise OSError("目录正被占用")
+
+
+VALID_NOTE = """---
+title: 测试文章
+tags: [人工智能, 工作流, 知识管理]
+source: https://v.douyin.com/a/
+---
+# 测试文章
+
+> [!abstract] 核心摘要
+> 一句话结论。
+> - 要点一
+> - 要点二
+> - 要点三
+
+## 正文
+
+正文内容。
+
+## 总结
+
+总结内容。
+"""
+
+_STAGE_MARKERS = (
+    ("analysis", "工作台的分析器"),
+    ("render", "工作台的最终编辑器"),
+    ("planner", "你是视频字幕核实器"),
+    ("review", "知识笔记审校员"),
+)
+
+
+class StageClient:
+    """Model double that answers by stage, told apart by the system prompt.
+
+    Each keyword names a stage (analysis, render, planner, review, search) and
+    gives one reply or a list of replies; the last reply repeats. A reply is
+    a str or dict (returned as text), a (text, sources, usage) tuple, an
+    exception (raised) or a callable taking (messages, **kwargs).
+    """
+
+    def __init__(self, **replies) -> None:
+        self.replies = {stage: list(value) if isinstance(value, list) else [value] for stage, value in replies.items()}
+        self.calls: list[str] = []
+        self.requests: list[tuple[str, list[dict[str, str]], dict]] = []
+
+    @staticmethod
+    def model_name_for_role(_role: str) -> str:
+        return "deepseek-v4-flash"
+
+    @staticmethod
+    def stage_of(messages, kwargs) -> str:
+        if kwargs.get("enable_search"):
+            return "search"
+        system = messages[0]["content"]
+        return next((stage for stage, marker in _STAGE_MARKERS if marker in system), "other")
+
+    async def generate(self, messages, **kwargs):
+        stage = self.stage_of(messages, kwargs)
+        self.calls.append(stage)
+        self.requests.append((stage, messages, kwargs))
+        queue = self.replies.get(stage)
+        if not queue:
+            raise AssertionError(f"不应调用 {stage} 阶段")
+        reply = queue.pop(0) if len(queue) > 1 else queue[0]
+        if callable(reply):
+            reply = reply(messages, **kwargs)
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, dict):
+            reply = json.dumps(reply, ensure_ascii=False)
+        if isinstance(reply, str):
+            return reply, [], Usage()
+        return reply
+
+
+def analysis_reply(*units: dict, queries: list[dict] | None = None, category: str = "Java", **fields) -> dict:
+    """An analysis JSON reply; each unit defaults to a core author claim on segment s1."""
+    return {
+        "proposed_title": "测试文章",
+        "content_type": "观点型",
+        "tags": ["人工智能", "工作流", "知识管理"],
+        "content_units": [
+            {
+                "unit_id": f"u{index + 1}", "kind": "claim", "source_segment_ids": ["s1"],
+                "importance": "core", "attribution": "author", "confidence": "high", **unit,
+            }
+            for index, unit in enumerate(units)
+        ],
+        "category_decision": {"path": category, "confidence": "high", "reason": "主题明确", "create_new": False},
+        "verification_queries": queries or [],
+        **fields,
+    }
+
+
+def review_reply(status: str = "pass", reasons: list[str] | None = None, corrected: str = "", category: str = "Java") -> dict:
+    return {"status": status, "reasons": reasons or [], "corrected_markdown": corrected, "category_path": category}
+
+
+def write_skill(tmp_path: Path) -> Path:
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("# 视频字幕深度整理\n规则", encoding="utf-8")
+    return skill
+
+
+def video_metadata(**fields) -> VideoMetadata:
+    return VideoMetadata(
+        **{"source_url": "https://v.douyin.com/a/", "canonical_url": "https://www.douyin.com/video/123", **fields}
+    )

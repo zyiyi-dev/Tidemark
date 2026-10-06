@@ -14,13 +14,15 @@ struct JobSidebar: View {
     ]
 
     var body: some View {
+        // Filtered and sorted once per render, not once per use.
+        let jobs = state.filteredJobs
         // A sidebar List fills the whole column and ignores VStack siblings.
         // Never keep an empty List (or an overlay on one) or it eats clicks
         // on 处理中/需处理 after the filter has nothing to show.
         VStack(spacing: 0) {
             filterBar
             Group {
-                if state.filteredJobs.isEmpty {
+                if jobs.isEmpty {
                     emptyState
                 } else {
                     List(selection: Binding(get: { state.selectedJobID }, set: { state.selectJob($0) })) {
@@ -29,7 +31,7 @@ struct JobSidebar: View {
                                 .listRowBackground(Color.clear)
                                 .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.insertionOffset))
                         }
-                        ForEach(state.filteredJobs) { job in
+                        ForEach(jobs) { job in
                             JobRow(job: job)
                                 .tag(job.id)
                                 .listRowBackground(JobRowBackground(isSelected: state.selectedJobID == job.id))
@@ -45,7 +47,7 @@ struct JobSidebar: View {
                     .scrollContentBackground(fullScreen ? .hidden : .automatic)
                 }
             }
-            .animation(Theme.motion(reduceMotion), value: state.filteredJobs.map(\.id))
+            .animation(Theme.motion(reduceMotion), value: jobs.map(\.id))
             .animation(Theme.motion(reduceMotion), value: state.selectedHistoryDay)
             .animation(Theme.motion(reduceMotion), value: state.composingNewTask)
         }

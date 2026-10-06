@@ -132,6 +132,35 @@ def test_douyin_url_tokenization_matches_worker() -> None:
 # The worker is the final gate, so its result is the expected one. Swift's URL
 # percent-encodes what the worker keeps raw; both sides compare as bytes.
 _DOUYIN_URL_SAMPLES = (
+    # Trailing punctuation: Chinese and ASCII marks are stripped, the fullwidth ")" is not.
+    ("https://v.douyin.com/abc。", ["https://v.douyin.com/abc"]),
+    ("https://v.douyin.com/abc，", ["https://v.douyin.com/abc"]),
+    ("https://v.douyin.com/abc)", ["https://v.douyin.com/abc"]),
+    (
+        "https://v.douyin.com/a。 https://v.douyin.com/b https://v.douyin.com/a",
+        ["https://v.douyin.com/a", "https://v.douyin.com/b"],
+    ),
+    # Hosts: Douyin and its share domain, any case or subdomain; never a lookalike.
+    ("https://example.com/x 和 https://v.douyin.com/y", ["https://v.douyin.com/y"]),
+    ("http://www.douyin.com/video/1", ["http://www.douyin.com/video/1"]),
+    ("https://douyin.com/video/1", ["https://douyin.com/video/1"]),
+    ("HTTPS://V.DOUYIN.COM/video", ["HTTPS://V.DOUYIN.COM/video"]),
+    (
+        "https://www.iesdouyin.com/share/video/7000000000000000001/",
+        ["https://www.iesdouyin.com/share/video/7000000000000000001/"],
+    ),
+    ("https://douyin.com.evil.com/x", []),
+    ("https://douyin.com.cn/x", []),
+    ("https://iesdouyin.com.evil.com/share/video/1", []),
+    ("https://v%2edouyin.com/abc", []),
+    ("www.douyin.com/video", []),
+    # Credentials, other schemes and encoded line breaks never reach a job.
+    ("https://user:pass@v.douyin.com/abc", []),
+    ("https://v.douyin.com@evil.com/abc", []),
+    ("javascript:alert(1) file:///etc/passwd data:text/html,hi", []),
+    ("https://v.douyin.com/abc%0d%0aX:1", []),
+    ("https://v.douyin.com/abc?foo=bar&x=1", ["https://v.douyin.com/abc?foo=bar&x=1"]),
+    ("https://v.douyin.com/abc%20def", ["https://v.douyin.com/abc%20def"]),
     ("https://v.douyin.com:bad/a", []),
     ("https://v.douyin.com:65536/a", []),
     ("https://v.douyin.com:-1/a", []),
@@ -349,9 +378,7 @@ def _python_accepts_model_url(base_url: str) -> bool:
                 "model": "m",
             }
         )
-    except CredentialFormatError:
-        return False
-    except ValueError:
+    except ValueError:  # CredentialFormatError, or urlparse's own rejection
         return False
     return True
 
@@ -750,7 +777,6 @@ def test_explicit_swift_ui_text_has_an_english_translation() -> None:
         "工作台启动失败\n\nService exited\n\n完整日志：\n/tmp/worker.log",
         "没有找到 Python 环境：\n/tmp/python\n请先按 README 安装依赖。",
         "没有找到后端启动文件：\n/tmp/run.py",
-        "不支持的模型请求格式：unknown",
     ]
     english = _english_display(samples)
     missing = [

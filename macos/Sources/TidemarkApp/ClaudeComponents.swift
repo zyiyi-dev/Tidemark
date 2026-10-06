@@ -23,7 +23,7 @@ struct ThinkingSpark: View {
     var body: some View {
         Group {
             if Theme.loopingAllowed(reduceMotion, isLive: phase == .thinking) {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                     spark(at: context.date.timeIntervalSinceReferenceDate)
                 }
             } else {

@@ -167,58 +167,26 @@ async def test_reveal_returns_a_vault_relative_locator_without_opening_apps(tmp_
 
 
 @pytest.mark.asyncio
-async def test_reveal_duplicate_winner_not_succeeded_returns_409(monkeypatch) -> None:
-    jobs = {
-        "dup": {"status": "cancelled", "details": {"duplicate_of": "winner"}},
-        "winner": {"status": "failed", "final_path": ""},
-    }
-    monkeypatch.setattr(main.db, "get_job", lambda job_id: jobs[job_id])
-
-    with pytest.raises(HTTPException) as conflict:
-        await main.reveal_job_note("dup")
-    assert conflict.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_reveal_duplicate_winner_missing_returns_409(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("job", "winner"),
+    [
+        ({"status": "cancelled", "details": {"duplicate_of": "winner"}}, {"status": "failed", "final_path": ""}),
+        ({"status": "cancelled", "details": {"duplicate_of": "winner"}}, None),
+        ({"status": "cancelled", "details": {}}, None),
+        ({"status": "succeeded", "final_path": "/missing/gone.md"}, None),
+    ],
+)
+async def test_reveal_without_a_present_note_returns_409(monkeypatch, job, winner) -> None:
     def get_job(job_id: str):
-        if job_id == "dup":
-            return {"status": "cancelled", "details": {"duplicate_of": "winner"}}
-        raise KeyError(job_id)
+        if job_id == "job":
+            return job
+        if winner is None:
+            raise KeyError(job_id)
+        return winner
 
     monkeypatch.setattr(main.db, "get_job", get_job)
-
     with pytest.raises(HTTPException) as conflict:
-        await main.reveal_job_note("dup")
-    assert conflict.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_reveal_user_cancelled_without_duplicate_returns_409(monkeypatch) -> None:
-    monkeypatch.setattr(
-        main.db, "get_job", lambda _job_id: {"status": "cancelled", "details": {}}
-    )
-
-    with pytest.raises(HTTPException) as conflict:
-        await main.reveal_job_note("cancelled")
-    assert conflict.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_reveal_returns_409_without_scanning_when_recorded_note_is_missing(
-    tmp_path: Path, monkeypatch
-) -> None:
-    stale = tmp_path / "gone.md"
-    jobs = {
-        "done": {
-            "status": "succeeded",
-            "final_path": str(stale),
-            "canonical_url": "https://www.douyin.com/video/123",
-        },
-    }
-    monkeypatch.setattr(main.db, "get_job", lambda job_id: jobs[job_id])
-    with pytest.raises(HTTPException) as conflict:
-        await main.reveal_job_note("done")
+        await main.reveal_job_note("job")
     assert conflict.value.status_code == 409
 
 
@@ -248,47 +216,18 @@ async def test_cross_origin_post_is_rejected_but_local_origin_is_allowed() -> No
 
 
 @pytest.mark.asyncio
-async def test_category_creation_requires_explicit_confirmation_and_updates_manifest(tmp_path: Path, monkeypatch) -> None:
-    from app.categories import CategoryRegistry
-
-    vault = tmp_path / "vault"
-    (vault / ".obsidian").mkdir(parents=True)
-    (vault / "待归类").mkdir()
-    database = make_database(tmp_path)
-    registry = CategoryRegistry(database, vault)
-    registry.initialize()
-    manifest = tmp_path / "workspace.json"
-    manifest.write_text(workspace_manifest("待归类"), encoding="utf-8")
-    monkeypatch.setattr(main, "manager", SimpleNamespace(category_registry=registry))
-    monkeypatch.setattr(main, "settings", SimpleNamespace(category_manifest_path=manifest))
-
-    result = await main.confirm_category(main.CategoryConfirmationRequest(path="软件工程/交付"))
-
-    assert result["path"] == "软件工程/交付"
-    assert (vault / "软件工程/交付").is_dir()
-    saved_paths = {item["path"] for item in json.loads(manifest.read_text())["categories"]}
-    assert {"软件工程", "软件工程/交付"} <= saved_paths
-
-
-@pytest.mark.asyncio
-async def test_category_creation_allows_explicit_top_level_confirmation_and_updates_manifest(
-    tmp_path: Path, monkeypatch
-) -> None:
+@pytest.mark.parametrize(("path", "parent"), [("软件工程/交付", "软件工程"), ("软件工程", "")])
+async def test_confirmed_category_is_created_and_recorded_in_the_manifest(tmp_path: Path, monkeypatch, path, parent) -> None:
     database, vault, manifest = _confirmed_category_harness(tmp_path, monkeypatch)
 
-    result = await main.confirm_category(
-        main.CategoryConfirmationRequest(path="软件工程", reason="用户确认")
-    )
+    result = await main.confirm_category(main.CategoryConfirmationRequest(path=path, reason="用户确认"))
 
-    assert result["path"] == "软件工程"
-    assert result["parent_path"] == ""
-    assert (vault / "软件工程").is_dir()
-    categories = {
-        item["path"]: item
-        for item in json.loads(manifest.read_text(encoding="utf-8"))["categories"]
-    }
-    assert categories["软件工程"]["parent_path"] == ""
-    assert database.get_category("软件工程").status == "active"
+    assert (result["path"], result["parent_path"]) == (path, parent)
+    assert (vault / path).is_dir()
+    saved = {item["path"]: item for item in json.loads(manifest.read_text(encoding="utf-8"))["categories"]}
+    assert saved[path]["parent_path"] == parent
+    assert {path, parent} - {""} <= set(saved)
+    assert database.get_category(path).status == "active"
 
 
 @pytest.mark.asyncio
@@ -310,26 +249,11 @@ async def test_category_confirmation_rejects_dangerous_top_level_paths(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_category_confirmations_keep_database_and_manifest_in_sync(
-    tmp_path: Path, monkeypatch
-) -> None:
-    from app.categories import CategoryRegistry
-
-    vault = tmp_path / "vault"
-    (vault / ".obsidian").mkdir(parents=True)
-    (vault / "待归类").mkdir()
-    database = make_database(tmp_path)
-    registry = CategoryRegistry(database, vault)
-    registry.initialize()
-    manifest = tmp_path / "workspace.json"
-    manifest.write_text(workspace_manifest("待归类"), encoding="utf-8")
-    monkeypatch.setattr(main, "manager", SimpleNamespace(category_registry=registry))
-    monkeypatch.setattr(main, "settings", SimpleNamespace(category_manifest_path=manifest))
-
+async def test_concurrent_category_confirmations_keep_database_and_manifest_in_sync(tmp_path: Path, monkeypatch) -> None:
+    database, _vault, manifest = _confirmed_category_harness(tmp_path, monkeypatch)
     paths = {"工程/交付", "设计/交互"}
-    results = await asyncio.gather(
-        *(main.confirm_category(main.CategoryConfirmationRequest(path=path)) for path in paths)
-    )
+
+    results = await asyncio.gather(*(main.confirm_category(main.CategoryConfirmationRequest(path=path)) for path in paths))
 
     assert {result["path"] for result in results} == paths
     assert paths <= {item["path"] for item in json.loads(manifest.read_text())["categories"]}
@@ -546,57 +470,28 @@ async def test_confirm_category_rejects_unusable_job_before_moving(
 
 
 @pytest.mark.asyncio
-async def test_acknowledge_warnings_records_review_without_touching_note(
-    tmp_path: Path, monkeypatch
-) -> None:
+@pytest.mark.parametrize("warned", [True, False])
+async def test_acknowledge_warnings_records_review_without_touching_any_note(tmp_path: Path, monkeypatch, warned) -> None:
     from app.note_format import NoteFormatter
 
     database, vault, _manifest = _confirmed_category_harness(tmp_path, monkeypatch)
     warning = "公开来源与视频说法不一致：这项事实"
-    markdown = NoteFormatter.insert_quality_warning(
-        "# 标题\n\n> [!abstract] 核心摘要\n> 结论\n> - 一\n> - 二\n> - 三\n\n## 正文\n\n其余内容保持不变。\n",
-        [warning],
-    )
-    assert "[!warning] 质量提示" in markdown
+    markdown = "# 标题\n\n> [!abstract] 核心摘要\n> 结论\n> - 一\n\n## 正文\n\n其余内容保持不变。\n"
+    if warned:
+        markdown = NoteFormatter.insert_quality_warning(markdown, [warning])
     note = vault / "待归类" / "测试.md"
     note.write_text(markdown, encoding="utf-8")
     neighbor = vault / "待归类" / "旁注.md"
     neighbor.write_text("# 旁注不得改\n", encoding="utf-8")
-    _succeeded_job(
-        database,
-        "job-1",
-        note,
-        details={
-            "category": "待归类",
-            "unresolved": [warning],
-        },
-    )
+    unresolved = [warning] if warned else []
+    _succeeded_job(database, "job-1", note, details={"category": "待归类", "unresolved": unresolved})
 
     result = await main.acknowledge_job_warnings("job-1")
-    updated = note.read_text(encoding="utf-8")
 
     assert result["details"]["warnings_acknowledged"] is True
-    assert result["details"]["unresolved"] == [warning]
-    assert updated == markdown
-    assert "其余内容保持不变。" in updated
-    assert "[!warning]" in updated
+    assert result["details"]["unresolved"] == unresolved
+    assert note.read_text(encoding="utf-8") == markdown
     assert neighbor.read_text(encoding="utf-8") == "# 旁注不得改\n"
-
-
-@pytest.mark.asyncio
-async def test_acknowledge_warnings_is_ok_when_note_has_no_warning_block(
-    tmp_path: Path, monkeypatch
-) -> None:
-    database, vault, _manifest = _confirmed_category_harness(tmp_path, monkeypatch)
-    note = vault / "待归类" / "测试.md"
-    original = "# 标题\n\n没有质量提示。\n"
-    note.write_text(original, encoding="utf-8")
-    _succeeded_job(database, "job-1", note, details={"category": "待归类", "unresolved": []})
-
-    result = await main.acknowledge_job_warnings("job-1")
-
-    assert result["details"]["unresolved"] == []
-    assert note.read_text(encoding="utf-8") == original
 
 
 @pytest.mark.asyncio
@@ -790,119 +685,59 @@ async def test_events_published_during_snapshot_query_keep_newer_revision(
     assert broker.subscribers == set()
 
 
-@pytest.mark.asyncio
-async def test_create_jobs_overlong_text_returns_chinese_422(monkeypatch) -> None:
-    async def create_jobs(_urls):
-        raise AssertionError("超长文本应在校验阶段被拒绝")
-
-    monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/jobs", json={"text": "x" * 30001})
-
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert isinstance(detail, str)
-    assert detail == "提交内容过长，最多 30000 个字符"
-
-
-@pytest.mark.asyncio
-async def test_create_jobs_missing_or_blank_text_returns_chinese_422(monkeypatch) -> None:
-    async def create_jobs(_urls):
-        raise AssertionError("无有效链接时不应调用 manager")
-
-    monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        for body in ({}, {"text": "   "}):
-            response = await client.post("/api/jobs", json=body)
-            assert response.status_code == 422
-            assert response.json()["detail"] == "没有找到有效的抖音公开链接"
-
-
-@pytest.mark.asyncio
-async def test_create_jobs_skips_unparseable_urls(monkeypatch) -> None:
+async def post_jobs(monkeypatch, body: dict, result=([{"id": "a"}], [], [])):
     created: list[list[str]] = []
 
     async def create_jobs(urls):
         created.append(urls)
-        return [{"id": "a"}], [], []
+        return result
 
     monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        rejected = await client.post("/api/jobs", json={"text": "https://[douyin.com"})
-        mixed = await client.post(
-            "/api/jobs", json={"text": "https://[douyin.com https://v.douyin.com/abc"}
-        )
-
-    assert rejected.status_code == 422
-    assert rejected.json()["detail"] == "没有找到有效的抖音公开链接"
-    assert mixed.status_code == 202
-    assert created == [["https://v.douyin.com/abc"]]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        response = await client.post("/api/jobs", json=body)
+    return response, created
 
 
 @pytest.mark.asyncio
-async def test_create_jobs_accepts_30000_chars_and_returns_failed_key(monkeypatch) -> None:
-    async def create_jobs(_urls):
-        return [], [], []
+@pytest.mark.parametrize(
+    ("body", "status", "detail", "created"),
+    [
+        ({"text": "x" * 30001}, 422, "提交内容过长，最多 30000 个字符", []),
+        ({}, 422, "没有找到有效的抖音公开链接", []),
+        ({"text": "   "}, 422, "没有找到有效的抖音公开链接", []),
+        ({"text": "https://[douyin.com"}, 422, "没有找到有效的抖音公开链接", []),
+        ({"text": "https://[douyin.com https://v.douyin.com/abc" + " " * 29_950}, 202, None, [["https://v.douyin.com/abc"]]),
+    ],
+)
+async def test_create_jobs_validates_text_before_calling_the_manager(monkeypatch, body, status, detail, created) -> None:
+    response, calls = await post_jobs(monkeypatch, body)
 
-    monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    monkeypatch.setattr(main, "extract_douyin_urls", lambda text: ["https://v.douyin.com/abc"])
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/jobs", json={"text": "x" * 30000})
+    assert response.status_code == status
+    if detail:
+        assert response.json()["detail"] == detail
+    assert calls == created
 
+
+@pytest.mark.asyncio
+async def test_create_jobs_reports_skipped_and_failed_links(monkeypatch) -> None:
+    mixed = ([{"id": "a"}], [{"url": "u", "reason": "r"}], [{"url": "bad", "reason": "x"}])
+    response, _ = await post_jobs(monkeypatch, {"text": "https://v.douyin.com/abc"}, mixed)
     assert response.status_code == 202
-    assert "failed" in response.json()
+    assert {key: response.json()[key] for key in ("jobs", "skipped", "failed")} == dict(zip(("jobs", "skipped", "failed"), mixed))
 
-
-@pytest.mark.asyncio
-async def test_create_jobs_response_includes_jobs_skipped_failed(monkeypatch) -> None:
-    async def create_jobs(_urls):
-        return (
-            [{"id": "a"}],
-            [{"url": "u", "reason": "r"}],
-            [{"url": "bad", "reason": "x"}],
-        )
-
-    monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    monkeypatch.setattr(main, "extract_douyin_urls", lambda text: ["https://v.douyin.com/abc"])
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/jobs", json={"text": "https://v.douyin.com/abc"})
-
-    assert response.status_code == 202
-    body = response.json()
-    assert body["jobs"] == [{"id": "a"}]
-    assert body["skipped"] == [{"url": "u", "reason": "r"}]
-    assert body["failed"] == [{"url": "bad", "reason": "x"}]
-
-
-@pytest.mark.asyncio
-async def test_create_jobs_all_failed_is_visible_to_unchanged_frontend(monkeypatch) -> None:
-    async def create_jobs(_urls):
-        return [], [], [{"url": "bad", "reason": "database is locked"}]
-
-    monkeypatch.setattr(main, "manager", SimpleNamespace(create_jobs=create_jobs, broker=EventBroker()))
-    monkeypatch.setattr(main, "extract_douyin_urls", lambda text: ["https://v.douyin.com/bad"])
-    transport = httpx.ASGITransport(app=main.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/jobs", json={"text": "https://v.douyin.com/bad"})
-
+    response, _ = await post_jobs(monkeypatch, {"text": "https://v.douyin.com/bad"}, ([], [], [{"url": "bad", "reason": "database is locked"}]))
     assert response.status_code == 503
     assert response.json() == {
-        "detail": (
-            "1 条链接提交失败，未创建新任务；首个错误：database is locked。"
-            "输入内容已保留，可再次提交。"
-        ),
-        "jobs": [],
-        "skipped": [],
-        "failed": [{"url": "bad", "reason": "database is locked"}],
+        "detail": "1 条链接提交失败，未创建新任务；首个错误：database is locked。输入内容已保留，可再次提交。",
+        "jobs": [], "skipped": [], "failed": [{"url": "bad", "reason": "database is locked"}],
     }
 
 
-def _lifespan_manager(events: list[str]):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_lifespan_always_stops_the_manager(monkeypatch, fails: bool) -> None:
+    events: list[str] = []
+
     class LifespanManager:
         async def start(self) -> None:
             events.append("start")
@@ -910,27 +745,14 @@ def _lifespan_manager(events: list[str]):
         async def stop(self) -> None:
             events.append("stop")
 
-    return LifespanManager()
-
-
-@pytest.mark.asyncio
-async def test_lifespan_stops_manager_after_application_yields(monkeypatch) -> None:
-    events: list[str] = []
-
-    monkeypatch.setattr(main, "manager", _lifespan_manager(events))
-    async with main.lifespan(main.app):
-        assert events == ["start"]
-    assert events == ["start", "stop"]
-
-
-@pytest.mark.asyncio
-async def test_lifespan_stops_manager_when_application_body_raises(monkeypatch) -> None:
-    events: list[str] = []
-
-    monkeypatch.setattr(main, "manager", _lifespan_manager(events))
-    with pytest.raises(RuntimeError, match="application failed"):
+    monkeypatch.setattr(main, "manager", LifespanManager())
+    try:
         async with main.lifespan(main.app):
-            raise RuntimeError("application failed")
+            assert events == ["start"]
+            if fails:
+                raise RuntimeError("application failed")
+    except RuntimeError:
+        assert fails
     assert events == ["start", "stop"]
 
 

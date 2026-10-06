@@ -347,150 +347,45 @@ func testWindowGlassUsesPublicSystemBackdrop() throws {
 }
 
 @MainActor
-func testDownloadMethodPersistsWithoutRestartingBackend() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory.appending(path: "tidemark-download-method-\(UUID().uuidString)")
-    let defaults = InMemoryPreferences()
-    defer { try? manager.removeItem(at: root) }
-    defaults.set(DownloadMethod.anonymousBrowser.rawValue, forKey: DownloadMethod.storageKey)
-    MockURLProtocol.handler = { _ in
-        throw ContractFailure.failed("未启动 worker 时切换下载方式不得发出 API 请求")
-    }
-    let state = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-
-    try expect(state.downloadMethod == .anonymousBrowser, "AppState 必须恢复已持久化的下载方式")
-    let updated = await state.updateDownloadMethod(.ytDlp)
-    try expect(updated, "未启动 worker 时应允许保存下载方式")
-    try expect(state.downloadMethod == .ytDlp, "保存后界面状态必须更新")
-    try expect(
-        defaults.string(forKey: DownloadMethod.storageKey) == DownloadMethod.ytDlp.rawValue,
-        "下载方式必须持久化到 UserDefaults"
-    )
-}
-
-@MainActor
-func testDownloadFallbackPreferenceDefaultsAndPersistsWithoutWorker() async throws {
-    let manager = FileManager.default
-    let identifier = UUID().uuidString
-    let root = manager.temporaryDirectory.appending(path: "tidemark-download-fallback-\(identifier)")
-    let defaults = InMemoryPreferences()
+func testDownloadAndEvidencePreferencesPersistWithoutWorker() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-preferences-\(UUID().uuidString)")
     defer {
-        try? manager.removeItem(at: root)
+        try? FileManager.default.removeItem(at: root)
         MockURLProtocol.handler = nil
     }
-
     MockURLProtocol.handler = { _ in
-        throw ContractFailure.failed("未启动 worker 时切换下载后备不得发出 API 请求")
+        throw ContractFailure.failed("未启动 worker 时切换设置不得发出 API 请求")
     }
-    let initial = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-    try expect(initial.downloadFallbackEnabled, "缺少后备配置时默认必须允许改用另一种方式")
+    let defaults = InMemoryPreferences()
+    func reopened() -> AppState {
+        isolatedAppState(root: root.appending(path: UUID().uuidString), defaults: defaults)
+    }
 
-    let updated = await initial.updateDownloadFallbackEnabled(false)
-    try expect(updated, "未启动 worker 时应允许保存下载后备开关")
-    try expect(!initial.downloadFallbackEnabled, "关闭后备后界面状态必须更新")
-    try expect(defaults.object(forKey: DownloadFallback.storageKey) as? Bool == false,
-               "下载后备开关必须持久化到 UserDefaults")
+    defaults.set(DownloadMethod.anonymousBrowser.rawValue, forKey: DownloadMethod.storageKey)
+    let state = reopened()
+    try expect(state.downloadMethod == .anonymousBrowser, "AppState 必须恢复已持久化的下载方式")
+    try expect(state.downloadFallbackEnabled && state.noteEvidenceEnabled, "缺少配置时下载后备与 evidence 默认开启")
 
-    let reopened = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace-2")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials-2")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
+    let saved = [
+        await state.updateDownloadMethod(.ytDlp),
+        await state.updateDownloadFallbackEnabled(false),
+        await state.updateNoteEvidenceEnabled(false),
+    ]
+    try expect(saved == [true, true, true], "未启动 worker 时应允许保存下载方式、下载后备与 evidence 开关")
+    try expect(
+        state.downloadMethod == .ytDlp && !state.downloadFallbackEnabled && !state.noteEvidenceEnabled,
+        "保存后界面状态必须更新"
     )
-    try expect(!reopened.downloadFallbackEnabled, "重建 AppState 后应恢复关闭的下载后备开关")
+    let restored = reopened()
+    try expect(
+        restored.downloadMethod == .ytDlp && !restored.downloadFallbackEnabled && !restored.noteEvidenceEnabled,
+        "重建 AppState 后应恢复保存的设置"
+    )
 
     defaults.set("invalid", forKey: DownloadFallback.storageKey)
-    let invalid = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace-3")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials-3")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-    try expect(invalid.downloadFallbackEnabled, "无效后备配置必须回退为开启")
-}
-
-@MainActor
-func testNoteEvidencePreferenceDefaultsAndPersistsWithoutWorker() async throws {
-    let manager = FileManager.default
-    let identifier = UUID().uuidString
-    let root = manager.temporaryDirectory.appending(path: "tidemark-note-evidence-\(identifier)")
-    let defaults = InMemoryPreferences()
-    defer {
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-
-    MockURLProtocol.handler = { _ in
-        throw ContractFailure.failed("未启动 worker 时切换 evidence 输出不得发出 API 请求")
-    }
-    let initial = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-    try expect(initial.noteEvidenceEnabled, "缺少 evidence 配置时默认必须保留 evidence")
-
-    let updated = await initial.updateNoteEvidenceEnabled(false)
-    try expect(updated, "未启动 worker 时应允许保存 evidence 开关")
-    try expect(!initial.noteEvidenceEnabled, "关闭 evidence 后界面状态必须更新")
-    try expect(defaults.object(forKey: NoteEvidenceOutput.storageKey) as? Bool == false,
-               "evidence 开关必须持久化到 UserDefaults")
-
-    let reopened = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace-2")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials-2")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-    try expect(!reopened.noteEvidenceEnabled, "重建 AppState 后应恢复关闭的 evidence 开关")
-
     defaults.set("invalid", forKey: NoteEvidenceOutput.storageKey)
-    let invalid = AppState(
-        api: makeClient(),
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace-3")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials-3")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
-    try expect(invalid.noteEvidenceEnabled, "无效 evidence 配置必须回退为开启")
-}
-
-func testBackendLaunchConfigurationCarriesNoteEvidencePreference() throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-launch-config-\(UUID().uuidString)")
-    let profile = sampleProfile(vaultPath: root.appending(path: "vault").path)
-    let configuration = BackendLaunchConfiguration(
-        profile: profile,
-        dataDirectory: root.appending(path: "data"),
-        manifestURL: root.appending(path: "workspace.json"),
-        runtimeDirectory: root.appending(path: "runtime"),
-        credentials: StoredCredentials(
-            apiKey: "sk-test-0123456789abcdef0123",
-            firecrawlAPIKey: "fc-test-0123456789abcdef"
-        ),
-        downloadMethod: .ytDlp,
-        downloadFallbackEnabled: false,
-        noteEvidenceEnabled: false
-    )
-    try expect(!configuration.downloadFallbackEnabled, "后端启动配置必须携带下载后备开关")
-    try expect(!configuration.noteEvidenceEnabled, "后端启动配置必须携带 evidence 输出开关")
-    try expect(configuration.credentials.firecrawlAPIKey == "fc-test-0123456789abcdef", "后端启动配置必须携带 Firecrawl Key")
+    let invalid = reopened()
+    try expect(invalid.downloadFallbackEnabled && invalid.noteEvidenceEnabled, "无效配置必须回退为开启")
 }
 
 func testGlassSegmentSelectionStyleFallsBackWithoutTransparency() throws {

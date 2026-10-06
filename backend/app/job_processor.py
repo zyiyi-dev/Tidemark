@@ -153,48 +153,6 @@ class JobProcessor:
         except Exception:
             return
 
-    async def _apply_download_checkpoint(
-        self,
-        checkpoints: JobCheckpointStore,
-        source_url: str,
-        metadata: VideoMetadata,
-    ) -> VideoMetadata | None:
-        recovered = await to_thread_cancellation_safe(
-            checkpoints.load_download, source_url
-        )
-        if recovered is None:
-            return None
-        checkpoints.clear_download_started()
-        if metadata.video_id and metadata.video_id != recovered.video_id:
-            raise RuntimeError("下载检查点与数据库的视频 ID 冲突，已停止恢复")
-        return recovered
-
-    async def _needs_download_slot(
-        self,
-        checkpoints: JobCheckpointStore,
-        restored: tuple[OrganizedNote, Usage, Analysis] | None,
-        transcription: TranscriptionResult | None,
-        source_url: str,
-        metadata: VideoMetadata,
-    ) -> bool:
-        if restored is not None or transcription is not None:
-            return False
-        # Same test `_ensure_audio` applies, so every real download holds a slot.
-        if not checkpoints.has_audio():
-            return True
-        if await to_thread_cancellation_safe(checkpoints.load_download, source_url) is not None:
-            return False
-        return not self._unrecorded_audio_reusable(checkpoints, metadata)
-
-    @staticmethod
-    def _unrecorded_audio_reusable(checkpoints: JobCheckpointStore, metadata: VideoMetadata) -> bool:
-        """Audio without any download checkpoint is reused once the video id is known."""
-        return (
-            not checkpoints.download_result_path.exists()
-            and not checkpoints.has_download_in_progress()
-            and bool(metadata.video_id)
-        )
-
     async def _cancel_duplicate(self, job_id: str, work_dir: Path) -> None:
         def finish_claim(error: str) -> dict[str, Any] | None:
             self._details["temp_cleaned"] = not error
@@ -251,36 +209,6 @@ class JobProcessor:
             ),
         }
 
-    async def _resume_download_metadata(
-        self,
-        job_id: str,
-        work_dir: Path,
-        checkpoints: JobCheckpointStore,
-        source_url: str,
-        metadata: VideoMetadata,
-        restored: tuple[OrganizedNote, Usage, Analysis] | None,
-        transcription: TranscriptionResult | None,
-    ) -> VideoMetadata | None:
-        defer_registered_video_check = False
-        if restored is None and transcription is None:
-            if checkpoints.has_audio() and checkpoints.download_result_path.exists():
-                recovered_metadata = await self._apply_download_checkpoint(
-                    checkpoints, source_url, metadata
-                )
-                if recovered_metadata is None:
-                    defer_registered_video_check = True
-                else:
-                    metadata = recovered_metadata
-            elif checkpoints.has_download_in_progress():
-                defer_registered_video_check = True
-        if (
-            metadata.video_id
-            and not defer_registered_video_check
-            and await self._register_or_cancel_duplicate(job_id, work_dir, metadata)
-        ):
-            return None
-        return metadata
-
     async def _ensure_audio(
         self,
         job_id: str,
@@ -288,19 +216,13 @@ class JobProcessor:
         checkpoints: JobCheckpointStore,
         source_url: str,
         metadata: VideoMetadata,
+        downloaded: VideoMetadata | None,
     ) -> tuple[VideoMetadata, Path] | None:
-        audio_path = checkpoints.audio_path
-        audio_ready = False
-        if checkpoints.has_audio():
-            recovered_metadata = await self._apply_download_checkpoint(
-                checkpoints, source_url, metadata
-            )
-            if recovered_metadata is not None:
-                metadata = recovered_metadata
-                audio_ready = True
-            elif self._unrecorded_audio_reusable(checkpoints, metadata):
-                audio_ready = True
-        if not audio_ready:
+        if downloaded is not None:
+            if metadata.video_id and metadata.video_id != downloaded.video_id:
+                raise RuntimeError("下载检查点与数据库的视频 ID 冲突，已停止恢复")
+            metadata = downloaded
+        else:
             self._details.pop("asr_task_id", None)
             await self.update(
                 job_id,
@@ -311,7 +233,6 @@ class JobProcessor:
             )
             started = time.monotonic()
             try:
-                checkpoints.mark_download_started(source_url)
                 metadata, audio_path = await self.downloader.download(
                     source_url, work_dir
                 )
@@ -324,7 +245,7 @@ class JobProcessor:
                 await self._write_stage_elapsed(job_id, "download", started)
         if await self._register_or_cancel_duplicate(job_id, work_dir, metadata):
             return None
-        return metadata, audio_path
+        return metadata, checkpoints.audio_path
 
     async def _transcribe_audio(
         self,
@@ -545,33 +466,30 @@ class JobProcessor:
             transcription = (
                 checkpoints.load_transcription() if restored is None else None
             )
-            if await self._needs_download_slot(
-                checkpoints,
-                restored,
-                transcription,
-                peek["source_url"],
-                self._metadata_from_job(peek),
-            ):
-                # Claim the job only once it can actually start downloading.
-                await self._enter_stage("download", job_id, waiting_stage="等待下载")
+            downloaded = None
+            if restored is None and transcription is None:
+                downloaded = await to_thread_cancellation_safe(
+                    checkpoints.load_download, peek["source_url"]
+                )
+                if downloaded is None:
+                    # Claim the job only once it can actually start downloading.
+                    await self._enter_stage("download", job_id, waiting_stage="等待下载")
             job = self.db.claim_queued_job(job_id)
             if job is None:
                 return
             self._load_job_state(job)
-            metadata = await self._resume_download_metadata(
-                job_id,
-                work_dir,
-                checkpoints,
-                job["source_url"],
-                self._metadata_from_job(job),
-                restored,
-                transcription,
-            )
-            if metadata is None:
+            metadata = self._metadata_from_job(job)
+            # Restored downstream work checks for a duplicate video before any paid stage.
+            if (
+                (restored is not None or transcription is not None)
+                and metadata.video_id
+                and await self._register_or_cancel_duplicate(job_id, work_dir, metadata)
+            ):
                 return
             if restored is None:
                 produced = await self._run_stages(
-                    job_id, work_dir, checkpoints, job["source_url"], metadata, transcription
+                    job_id, work_dir, checkpoints, job["source_url"], metadata,
+                    transcription, downloaded,
                 )
                 if produced is None:
                     return
@@ -606,6 +524,7 @@ class JobProcessor:
         source_url: str,
         metadata: VideoMetadata,
         transcription: TranscriptionResult | None,
+        downloaded: VideoMetadata | None,
     ) -> tuple[VideoMetadata, OrganizedNote, Usage, Analysis, str] | None:
         """Download, transcribe and organize from the latest checkpoint.
 
@@ -614,7 +533,7 @@ class JobProcessor:
         client: Any | None = None
         if transcription is None:
             audio = await self._ensure_audio(
-                job_id, work_dir, checkpoints, source_url, metadata
+                job_id, work_dir, checkpoints, source_url, metadata, downloaded
             )
             self._leave_stage()
             if audio is None:
@@ -732,11 +651,7 @@ class JobProcessor:
                 error=str(exc),
             )
             if updated is not None:
-                await self.update(
-                    job_id,
-                    error=str(exc),
-                    stage="质量门阻止写入",
-                )
+                await self.update(job_id)
         elif isinstance(exc, AnalysisParseError):
             if checkpoints is not None:
                 checkpoints.save_analysis_response(exc.raw_response)

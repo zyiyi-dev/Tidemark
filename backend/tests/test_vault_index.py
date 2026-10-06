@@ -183,25 +183,6 @@ def test_vault_index_upsert_skips_clippings_and_outside_paths(tmp_path: Path) ->
     assert index.search("马化腾") == []
 
 
-def test_vault_index_unicode61_fallback_recalls_chinese_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def create_unicode61(conn) -> str:
-        conn.execute(
-            "CREATE VIRTUAL TABLE note_search USING fts5("
-            "relative_path UNINDEXED, title, headings, body, tokenize='unicode61')"
-        )
-        return "unicode61"
-
-    monkeypatch.setattr(VaultIndex, "_create_search_table", staticmethod(create_unicode61))
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    (vault / "note.md").write_text("# 马化腾访谈\n\n产品观。", encoding="utf-8")
-    index = VaultIndex(tmp_path / "index.sqlite3", vault)
-    index.rebuild()
-    assert [item.relative_path for item in index.search("马化腾")] == ["note.md"]
-
-
 def test_chinese_query_terms_are_bounded() -> None:
     terms = query_terms("字" * 360)
     assert 0 < len(terms) <= MAX_MATCH_TERMS

@@ -265,7 +265,6 @@ def test_cdp_failure_cleans_up_chrome_then_uses_ytdlp_fallback(
 
 def test_downloader_uses_anonymous_browser_before_ytdlp(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.browser.mp4"
-    media.write_bytes(b"x" * 2048)
 
     class ForbiddenYtdlp:
         def __init__(self, *_args, **_kwargs) -> None:

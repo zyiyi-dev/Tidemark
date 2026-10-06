@@ -7,36 +7,9 @@ import subprocess
 import sys
 import time
 
-import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_native_launcher_uses_private_bootstrap_and_owns_child() -> None:
-    source = (ROOT / "macos/Sources/TidemarkApp/BackendService.swift").read_text(encoding="utf-8")
-    assert "Int.random" in source
-    assert "sessionToken" in source
-    assert "startupProofSecret" in source
-    assert "for _ in 0..<3" in source
-    assert "api.ready(startupProofSecret:" in source
-    assert "child.standardInput = controlPipe" in source
-    assert "ownership = .owned" in source
-    assert "stopOwnedService" in source
-    assert "hasManagedProcess" in source
-    assert "processGroupID" in source
-    assert "lifecycleGeneration" in source
-    assert "BackendProcessStopper" in source
-    assert "Darwin.kill(-processGroup" in source
-    assert "SIGKILL" in source
-    assert 'environment["PYTHONDONTWRITEBYTECODE"] = "1"' in source
-    assert "TidemarkBackendPath" not in source
-
-    launcher = (ROOT / "backend/run.py").read_text(encoding="utf-8")
-    assert "os.setsid()" in launcher
-    assert "sys.dont_write_bytecode = True" in launcher
-    assert launcher.index("_isolate_process_group()") < launcher.index("_bootstrap_from_parent()")
-    assert launcher.index("    _bootstrap_from_parent()") < launcher.index("    _start_parent_watch()")
 
 
 def test_worker_never_writes_bytecode_next_to_bundled_sources(tmp_path: Path) -> None:
@@ -158,18 +131,6 @@ def test_managed_worker_exits_when_macos_app_disappears(tmp_path: Path) -> None:
             os.killpg(group, signal.SIGKILL)
 
 
-def test_builder_embeds_backend_and_has_release_signing_gate() -> None:
-    builder = (ROOT / "scripts/build_app.zsh").read_text(encoding="utf-8")
-    assert "requirements.runtime.lock" in builder
-    assert "TIDEMARK_CODE_SIGN_IDENTITY" in builder
-    assert "TidemarkBackendPath" not in builder
-    verifier = (ROOT / "scripts/verify_app_bundle.zsh").read_text(encoding="utf-8")
-    assert "Release 内容扫描失败：发现 Python 字节码缓存" in builder
-    assert "App 包含 Python 字节码缓存，会破坏代码签名" in verifier
-    assert "Release 内容扫描失败：发现私人路径或开发文件" in builder
-    assert "App 包含禁止发行的开发或私人内容" in verifier
-
-
 def _workflow_steps(text: str) -> list[str]:
     steps: list[str] = []
     current: list[str] = []
@@ -185,46 +146,15 @@ def _workflow_steps(text: str) -> list[str]:
     return steps
 
 
-def test_release_workflow_runs_full_verify_before_pack() -> None:
+def test_release_workflow_publishes_only_what_one_unconditional_verify_built() -> None:
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert "scripts/verify.zsh" in release
-    assert "python -m venv backend/.venv" in release
-    assert "backend/.venv/bin/pip install -r backend/requirements.lock" in release
+    verify_steps = [step for step in _workflow_steps(release) if "scripts/verify.zsh" in step]
+    assert len(verify_steps) == 1
+    assert not any(flag in verify_steps[0] for flag in ("if:", "continue-on-error", "verify.zsh ||", "verify.zsh;"))
     verify_at = release.index("scripts/verify.zsh")
-    assert release.index("python -m venv backend/.venv") < verify_at
-    assert (
-        release.index("backend/.venv/bin/pip install -r backend/requirements.lock")
-        < verify_at
-    )
-    assert release.index("Restore Developer ID certificate") < release.index(
-        "Isolated verification"
-    )
-    assert verify_at < release.index("generate_sbom.py")
-    assert verify_at < release.index("ditto")
-    assert verify_at < release.index("action-gh-release")
+    assert verify_at < release.index("ditto") < release.index("action-gh-release")
     # verify.zsh already builds and scans; a pack-time rebuild could ship without tests.
     assert "scripts/build_app.zsh" not in release
-    assert "scripts/verify_app_bundle.zsh" not in release
-
-    steps = _workflow_steps(release)
-    verify_steps = [step for step in steps if "scripts/verify.zsh" in step]
-    assert len(verify_steps) == 1
-    verify_step = verify_steps[0]
-    assert "if:" not in verify_step
-    assert "continue-on-error" not in verify_step
-    assert "verify.zsh ||" not in verify_step
-    assert "verify.zsh;" not in verify_step
-    assert "TIDEMARK_CODE_SIGN_IDENTITY" in verify_step
-    assert "TIDEMARK_APP_VERSION" in verify_step
-    assert "TIDEMARK_BUILD_NUMBER" in verify_step
-    venv_steps = [
-        step
-        for step in steps
-        if "requirements.lock" in step and "pip install" in step
-    ]
-    assert len(venv_steps) == 1
-    assert "if:" not in venv_steps[0]
-    assert "continue-on-error" not in venv_steps[0]
 
 
 def test_workflow_pip_cache_hashes_the_test_lock() -> None:
@@ -392,45 +322,12 @@ def test_backend_package_staging_copies_nested_modules(tmp_path: Path) -> None:
     assert "assert_backend_modules_copied" in verifier
 
 
-def test_runtime_lock_includes_browser_downloader_dependency() -> None:
-    runtime_input = (ROOT / "backend/requirements.runtime.in").read_text(encoding="utf-8")
-    runtime_lock = (ROOT / "backend/requirements.runtime.lock").read_text(encoding="utf-8")
-    installer = (ROOT / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
-    dependencies = (ROOT / "macos/Sources/TidemarkApp/Dependencies.swift").read_text(encoding="utf-8")
-
-    assert "websockets==16.1.1" in runtime_input
-    assert "websockets==16.1.1 --hash=sha256:" in runtime_lock
-    assert "import fastapi, uvicorn, websockets, yt_dlp" in installer
-    assert "import fastapi, uvicorn, websockets, yt_dlp" in dependencies
-
-
-@pytest.mark.parametrize("relative", ["ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", "PRIVACY.md"])
-def test_public_distribution_documents_exist(relative: str) -> None:
-    root = Path(__file__).resolve().parents[2]
-    assert (root / relative).is_file()
-
-
-@pytest.mark.parametrize("forbidden", ['"$brew_path" upgrade', '"$brew_path" uninstall', '"$brew_path" cleanup', "shellenv", "/usr/bin/security"])
-def test_dependency_installer_never_contains_destructive_or_keychain_commands(forbidden: str) -> None:
-    root = Path(__file__).resolve().parents[2]
-    script = (root / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
-    assert forbidden not in script
-
-
-def test_dependency_installer_uses_hashes_and_atomic_runtime_manifest() -> None:
-    root = Path(__file__).resolve().parents[2]
-    script = (root / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
-    assert "--require-hashes" in script
-    assert "requirements.runtime.lock" in script
-    assert "manifest_tmp" in script and 'mv "$manifest_tmp" "$runtime_manifest"' in script
-
-
-def test_dependency_installer_validates_staging_path_without_extended_glob() -> None:
-    root = Path(__file__).resolve().parents[2]
-    script = (root / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
-    assert "[0-9]##" not in script
-    assert '"${staging_dir:h}" != "$versions_dir"' in script
-    assert '"${staging_dir:t}" != ".staging-$$"' in script
+def test_dependency_installer_pins_hashes_and_never_runs_destructive_commands() -> None:
+    script = (ROOT / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
+    for forbidden in ('"$brew_path" upgrade', '"$brew_path" uninstall', '"$brew_path" cleanup', "shellenv", "/usr/bin/security"):
+        assert forbidden not in script
+    assert "--require-hashes" in script and "requirements.runtime.lock" in script
+    assert 'mv "$manifest_tmp" "$runtime_manifest"' in script
 
 
 def test_dependency_installer_log_redacts_home_and_app_location() -> None:

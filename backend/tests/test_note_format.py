@@ -128,9 +128,6 @@ def test_duplicate_abstract_and_summary_are_rejected() -> None:
     assert "必须且只能包含一个核心摘要 Callout" in errors
     assert "必须且只能包含一个总结章节，标题固定为 `## 总结`" in errors
 
-def test_search_does_not_require_an_inline_citation() -> None:
-    assert NoteFormatter.validate_markdown(VALID) == []
-
 def test_finalization_removes_transcript_footnotes_and_keeps_one_original_title() -> None:
     markdown = (
         VALID.replace(
@@ -194,69 +191,47 @@ def test_success_stamp_writes_clickable_source_and_recorded_time_without_losing_
     assert stamped.count("原视频标题：") == 1
 
 
-def test_wiki_links_are_rejected() -> None:
-    errors = NoteFormatter.validate_markdown(VALID + "\n[[其他笔记]]\n")
-    assert "不得包含 Wiki 链接" in errors
+@pytest.mark.parametrize(
+    ("body", "allowed", "valid"),
+    [
+        ("\n[[其他笔记]]\n", None, False),
+        ("详见 [[深度学习]] 与 [[ai/深度学习|入门]]。", {"深度学习", "ai/深度学习"}, True),
+        ("[[不存在的笔记]]", {"深度学习"}, False),
+        ("[[https://example.com/note]]", {"深度学习", "https://example.com/note"}, False),
+        ("[[深度学习|https://example.com]]", {"深度学习"}, False),
+        ("\n```\n[[伪造笔记]]\n```\n", None, True),
+    ],
+)
+def test_wiki_links_must_name_an_allowed_note(body, allowed, valid) -> None:
+    errors = NoteFormatter.validate_markdown(VALID.replace("正文内容。", body), allowed_wiki_targets=allowed)
+    assert ("不得包含 Wiki 链接" not in errors) is valid
 
 
-def test_wiki_links_to_allowed_notes_are_accepted() -> None:
-    markdown = VALID.replace("正文内容。", "详见 [[深度学习]] 与 [[ai/深度学习|入门]]。")
-    assert (
-        NoteFormatter.validate_markdown(
-            markdown,
-            allowed_wiki_targets={"深度学习", "ai/深度学习"},
-        )
-        == []
-    )
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("```yaml\n" + VALID + "```", VALID.strip()),
+        ("下面是修复后的内容：\n" + VALID, None),
+        ("说明文字\n\n---\n\n正文中的分隔线", None),
+        ("# 正文\n\n示例：\n\n---\ntitle: 示例\ntags: [示例]\n---\n", None),
+        (VALID + "\n---\n正文水平线后的内容\n", None),
+    ],
+)
+def test_fence_normalization_only_unwraps_a_whole_fenced_note(text: str, expected: str | None) -> None:
+    assert NoteFormatter.strip_markdown_fence(text) == (expected if expected is not None else text.strip())
 
 
-def test_unknown_and_external_wiki_links_are_rejected_even_with_allowlist() -> None:
-    unknown = VALID.replace("正文内容。", "[[不存在的笔记]]")
-    external = VALID.replace("正文内容。", "[[https://example.com/note]]")
-    assert "不得包含 Wiki 链接" in NoteFormatter.validate_markdown(
-        unknown,
-        allowed_wiki_targets={"深度学习"},
-    )
-    assert "不得包含 Wiki 链接" in NoteFormatter.validate_markdown(
-        external,
-        allowed_wiki_targets={"深度学习", "https://example.com/note"},
-    )
-    aliased = VALID.replace("正文内容。", "[[深度学习|https://example.com]]")
-    assert "不得包含 Wiki 链接" in NoteFormatter.validate_markdown(
-        aliased,
-        allowed_wiki_targets={"深度学习"},
-    )
+def test_links_to_unobserved_pages_on_an_observed_host_are_rejected() -> None:
+    markdown = VALID.replace("正文内容。", "[同 host 虚构页](https://official.example/fabricated)")
+    errors = NoteFormatter.validate_markdown(markdown, allowed_external_urls={"https://official.example/observed"})
+    assert "正文不得包含未关联证据来源的链接" in errors
 
-
-def test_fenced_wiki_links_are_ignored() -> None:
-    markdown = VALID + "\n```\n[[伪造笔记]]\n```\n"
-    assert NoteFormatter.validate_markdown(markdown) == []
-
-def test_markdown_normalization_removes_preface_and_generic_fence() -> None:
-    wrapped = "```yaml\n" + VALID + "```"
-    assert NoteFormatter.strip_markdown_fence(wrapped) == VALID.strip()
-
-def test_markdown_normalization_does_not_drop_preface() -> None:
-    prefaced = "下面是修复后的内容：\n" + VALID
-    assert NoteFormatter.strip_markdown_fence(prefaced) == prefaced.strip()
-
-def test_markdown_normalization_does_not_treat_body_rule_as_frontmatter() -> None:
-    body_only = "说明文字\n\n---\n\n正文中的分隔线"
-    assert NoteFormatter.strip_markdown_fence(body_only) == body_only
-
-def test_markdown_normalization_never_extracts_yaml_example_from_body() -> None:
-    body_with_example = "# 正文\n\n示例：\n\n---\ntitle: 示例\ntags: [示例]\n---\n"
-    assert NoteFormatter.strip_markdown_fence(body_with_example) == body_with_example.strip()
 
 def test_title_and_tags_outside_frontmatter_do_not_pass_validation() -> None:
     invalid = "---\nsource: test\n---\ntitle: 正文伪字段\ntags: [正文伪字段]\n# 标题\n"
     errors = NoteFormatter.validate_markdown(invalid)
     assert "YAML 必须包含 title" in errors
     assert "YAML tags 必须包含 3–5 个主题标签" in errors
-
-def test_normalization_preserves_body_horizontal_rule() -> None:
-    with_rule = VALID + "\n---\n正文水平线后的内容\n"
-    assert NoteFormatter.strip_markdown_fence(with_rule) == with_rule.strip()
 
 def test_local_repair_fixes_missing_yaml_fields_without_model() -> None:
     broken = "---\nsource: https://v.douyin.com/a/\n---\n# 本地修复标题\n\n正文"

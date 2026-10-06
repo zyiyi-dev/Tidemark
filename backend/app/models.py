@@ -431,8 +431,6 @@ class CategorySpec:
     path: str
     parent_path: str
     description: str
-    include_rules: list[str] = field(default_factory=list)
-    exclude_rules: list[str] = field(default_factory=list)
     source: str = "seed"
     status: str = "active"
     creation_reason: str = ""

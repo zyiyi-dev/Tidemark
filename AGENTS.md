@@ -37,7 +37,12 @@
 ## 容易踩的坑
 
 - HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
-- 落盘格式没有迁移，首发前不写兼容旧数据的代码。改任务库、检查点或 `workspace.json` 的格式就升对应版本号（现在都是 1）：版本或表结构不符的任务库、缺少必填字段或版本不符的 `workspace.json` 报错，缺字段或版本不符的检查点被忽略并重做该阶段；`credentials.json`、`profiles.json` 没有版本号，缺少必填字段即读取失败，按设计可选、编码时省略的字段允许缺失；App 发给 worker 的启动配置缺字段即启动失败。开发机上的旧本地数据直接清掉，不在读取处加默认值或回退。严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。首发后真要迁移，集中写在一个迁移模块里，每个版本一步，带测试，写明何时删除。Swift 合成的 Codable 解码不用属性默认值，给这些文件加非可选字段会让旧文件解码失败。
+- 升级不能让用户丢数据。改落盘格式时把旧数据升级到新格式，升级逻辑集中在一处，不在各个读取点散落默认值、回退或兼容分支（以前就是这样变臃肿的）：
+  - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 2），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时旧库在一个事务里升级，失败则原样保留；比当前新的版本或表结构对不上时拒绝打开。
+  - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
+  - `workspace.json`（`schema_version` 1）、`credentials.json`、`profiles.json` 目前没有升级步骤。新增字段写成可选；Swift 合成的 Codable 解码不用属性默认值，非可选的新字段会让旧文件解码失败。其他格式变化在读取该文件的那一处加版本判断和升级步骤，带测试。
+  - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
+  - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
 - `Database.initialize` 在建表和写入分类之后才写版本号；中途失败会留下版本为 0 的库，下次启动补齐。“有表但版本为 0”不是异常。
 - 定向跑 pytest 要带隔离环境变量，见 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口)。
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`；颜色和动效放 `Theme.swift`。

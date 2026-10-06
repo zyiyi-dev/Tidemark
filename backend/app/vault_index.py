@@ -28,9 +28,6 @@ _TOKEN_RE = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9._-]*)|"
     r"([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]+)"
 )
-_CJK_RUN_RE = re.compile(
-    r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]+"
-)
 _INDEX_LOCK = threading.RLock()
 
 
@@ -55,6 +52,11 @@ CREATE TABLE IF NOT EXISTS notes (
     body TEXT NOT NULL
 );
 """
+# Trigram needs SQLite 3.34+; Homebrew Python 3.13 on macOS 26 ships a newer one.
+SEARCH_SCHEMA = (
+    "CREATE VIRTUAL TABLE note_search USING fts5("
+    "relative_path UNINDEXED, title, headings, body, tokenize='trigram')"
+)
 
 
 @dataclass(frozen=True)
@@ -101,21 +103,6 @@ def _fts_phrase(term: str) -> str:
 
 def _match_expression(terms: list[str]) -> str:
     return " OR ".join(_fts_phrase(term) for term in terms if term)
-
-
-def _unicode61_index_text(text: str) -> str:
-    grams: list[str] = []
-    for run in _CJK_RUN_RE.findall(text):
-        grams.extend(_cjk_bigrams(run))
-    if not grams:
-        return text
-    return text + "\n" + " ".join(grams)
-
-
-def _fts_index_text(text: str, tokenizer: str) -> str:
-    if tokenizer == "trigram":
-        return text
-    return _unicode61_index_text(text)
 
 
 def _is_indexed_directory(root: Path, name: str) -> bool:
@@ -191,43 +178,17 @@ class VaultIndex:
                 yield conn
 
     @staticmethod
-    def _create_search_table(conn: sqlite3.Connection) -> str:
-        try:
-            conn.execute(
-                "CREATE VIRTUAL TABLE note_search USING fts5("
-                "relative_path UNINDEXED, title, headings, body, tokenize='trigram')"
-            )
-            return "trigram"
-        except sqlite3.OperationalError:
-            conn.execute(
-                "CREATE VIRTUAL TABLE note_search USING fts5("
-                "relative_path UNINDEXED, title, headings, body, tokenize='unicode61')"
-            )
-            return "unicode61"
+    def _has_search_table(conn: sqlite3.Connection) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_search'"
+        ).fetchone() is not None
 
-    @staticmethod
-    def _search_tokenizer(conn: sqlite3.Connection) -> str | None:
-        row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='note_search'"
-        ).fetchone()
-        if not row or not row[0]:
-            return None
-        return "trigram" if "trigram" in str(row[0]).casefold() else "unicode61"
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> str:
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(SCHEMA)
-        tokenizer = self._search_tokenizer(conn)
-        if tokenizer is None:
-            tokenizer = self._create_search_table(conn)
-        return tokenizer
+        if not self._has_search_table(conn):
+            conn.execute(SEARCH_SCHEMA)
 
-    def _write_note_rows(
-        self,
-        conn: sqlite3.Connection,
-        relative: str,
-        note: Path,
-        tokenizer: str,
-    ) -> None:
+    def _write_note_rows(self, conn: sqlite3.Connection, relative: str, note: Path) -> None:
         stat = note.stat()
         raw = note.read_bytes()
         text = raw.decode("utf-8", errors="replace")
@@ -249,12 +210,7 @@ class VaultIndex:
         conn.execute("DELETE FROM note_search WHERE relative_path=?", (relative,))
         conn.execute(
             "INSERT INTO note_search(relative_path, title, headings, body) VALUES (?, ?, ?, ?)",
-            (
-                relative,
-                _fts_index_text(title, tokenizer),
-                _fts_index_text(headings, tokenizer),
-                _fts_index_text(text, tokenizer),
-            ),
+            (relative, title, headings, text),
         )
 
     def _has_symlink_parent(self, path: Path) -> bool:
@@ -283,12 +239,12 @@ class VaultIndex:
             # DDL does not open a transaction by itself; keep the old table if the rebuild fails.
             conn.execute("BEGIN")
             conn.execute("DROP TABLE IF EXISTS note_search")
-            tokenizer = self._create_search_table(conn)
+            conn.execute(SEARCH_SCHEMA)
             seen: set[str] = set()
             for note in _safe_markdown_files(self.vault_root):
                 relative = note.relative_to(self.vault_root).as_posix()
                 seen.add(relative)
-                self._write_note_rows(conn, relative, note, tokenizer)
+                self._write_note_rows(conn, relative, note)
             existing = {
                 row[0] for row in conn.execute("SELECT relative_path FROM notes").fetchall()
             }
@@ -302,7 +258,7 @@ class VaultIndex:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         added = updated = removed = 0
         with self._connect() as conn:
-            tokenizer = self._ensure_schema(conn)
+            self._ensure_schema(conn)
             existing = {
                 row[0]: (int(row[1]), int(row[2]))
                 for row in conn.execute(
@@ -317,7 +273,7 @@ class VaultIndex:
                 current = (stat.st_mtime_ns, stat.st_size)
                 if existing.get(relative) == current:
                     continue
-                self._write_note_rows(conn, relative, note, tokenizer)
+                self._write_note_rows(conn, relative, note)
                 if relative in existing:
                     updated += 1
                 else:
@@ -361,8 +317,8 @@ class VaultIndex:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
-            tokenizer = self._ensure_schema(conn)
-            self._write_note_rows(conn, relative, resolved, tokenizer)
+            self._ensure_schema(conn)
+            self._write_note_rows(conn, relative, resolved)
 
     @_serialized
     def remove_note(self, relative_path: str) -> None:
@@ -418,7 +374,7 @@ class VaultIndex:
         if not terms or not self.path.is_file():
             return []
         with self._connect() as conn:
-            if self._search_tokenizer(conn) is None:
+            if not self._has_search_table(conn):
                 return []
             rows = self._fts_rows(conn, terms) or self._substring_rows(conn, terms)
         results: list[RetrievedNote] = []

@@ -76,25 +76,7 @@ final class CapturedHTTPRequest: @unchecked Sendable {
     }
 
     private func jsonObject(from request: URLRequest) -> [String: Any] {
-        let data: Data
-        if let body = request.httpBody, !body.isEmpty {
-            data = body
-        } else if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var collected = Data()
-            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 1024)
-            defer { buffer.deallocate() }
-            while stream.hasBytesAvailable {
-                let count = stream.read(buffer, maxLength: 1024)
-                if count <= 0 { break }
-                collected.append(buffer, count: count)
-            }
-            data = collected
-        } else {
-            data = Data()
-        }
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        (try? JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: Any]) ?? [:]
     }
 }
 
@@ -181,12 +163,16 @@ func readyDependencies() -> DependencyReport {
 }
 
 @MainActor
-func isolatedAppState(root: URL, client: APIClient = makeClient()) -> AppState {
+func isolatedAppState(
+    root: URL,
+    client: APIClient = makeClient(),
+    defaults: any PreferenceStore = InMemoryPreferences()
+) -> AppState {
     AppState(
         api: client,
         workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
         credentialStore: FileCredentialStore(manager: FileManager.default, root: root.appending(path: "credentials")),
-        defaults: InMemoryPreferences(),
+        defaults: defaults,
         logsDirectory: root.appending(path: "logs")
     )
 }

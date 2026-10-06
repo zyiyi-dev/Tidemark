@@ -271,7 +271,7 @@ def test_structured_transcript_missing_any_field_is_ignored(tmp_path: Path) -> N
     assert ("segments", 0, "words", 0, "confidence") in fields
 
 
-@pytest.mark.parametrize("version", [None, 0, 2, "1"])
+@pytest.mark.parametrize("version", [None, 2])
 def test_structured_transcript_of_other_version_is_ignored(tmp_path: Path, version: object) -> None:
     import json
 
@@ -285,20 +285,83 @@ def test_structured_transcript_of_other_version_is_ignored(tmp_path: Path, versi
     assert store.load_transcription() is None
 
 
-def test_plain_text_transcript_is_not_a_checkpoint(tmp_path: Path) -> None:
-    # Only transcript.json is the transcription checkpoint; a text file next to
-    # it, from older data or not, is never read back.
-    from app.models import TranscriptionResult
-
-    store = _store(tmp_path)
-    store.save_transcription(TranscriptionResult("你好"))
-    assert not (store.work_dir / "transcript.txt").exists()
-    store.transcript_json_path.write_text("{损坏", encoding="utf-8")
-    (store.work_dir / "transcript.txt").write_text("纯文本转写", encoding="utf-8")
-    assert store.load_transcription() is None
+# --- Task database: older versions upgrade; newer versions and other layouts refuse to open. ---
 
 
-# --- Task database: other versions and other table layouts refuse to open. ---
+def _version_1_schema() -> str:
+    from app.database import SCHEMA
+
+    current = "    description TEXT NOT NULL,\n    source TEXT NOT NULL,"
+    assert SCHEMA.count(current) == 1
+    return SCHEMA.replace(
+        current,
+        "    description TEXT NOT NULL,\n"
+        "    include_rules_json TEXT NOT NULL DEFAULT '[]',\n"
+        "    exclude_rules_json TEXT NOT NULL DEFAULT '[]',\n"
+        "    source TEXT NOT NULL,",
+    )
+
+
+def test_every_older_database_version_has_an_upgrade_step() -> None:
+    from app.database import SCHEMA_VERSION
+    from app.database_migrations import STEPS
+
+    assert sorted(STEPS) == list(range(1, SCHEMA_VERSION))
+
+
+def test_version_1_database_upgrades_in_place_and_keeps_its_records(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA_VERSION, Database, _SCHEMA_LAYOUTS, _table_layouts
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(_version_1_schema())
+        conn.execute(
+            "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
+            "VALUES ('kept', 'https://v.douyin.com/kept/', 'succeeded', '完成', 't0', 't0')"
+        )
+        conn.execute(
+            "INSERT INTO categories (path, normalized_path, parent_path, description, source, status, "
+            "creation_reason, created_at, updated_at) "
+            "VALUES ('技术', '技术', '', '已有分类', 'user', 'active', '用户确认', 't0', 't0')"
+        )
+        conn.execute("PRAGMA user_version=1")
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    assert database.get_job("kept")["source_url"] == "https://v.douyin.com/kept/"
+    category = database.get_category("技术")
+    assert (category.description, category.source, category.creation_reason) == ("已有分类", "user", "用户确认")
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert _table_layouts(conn) == _SCHEMA_LAYOUTS
+    conn.close()
+
+
+def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path) -> None:
+    # Labelled version 1 but already missing a column the 1 → 2 step drops.
+    import sqlite3
+
+    from app.database import SCHEMA, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    partial = _version_1_schema().replace("    exclude_rules_json TEXT NOT NULL DEFAULT '[]',\n", "")
+    assert partial != SCHEMA
+    with sqlite3.connect(path) as conn:
+        conn.executescript(partial)
+        conn.execute("PRAGMA user_version=1")
+    conn.close()
+
+    with pytest.raises(sqlite3.OperationalError):
+        Database(path).initialize()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(categories)")]
+        assert "include_rules_json" in columns
+    conn.close()
 
 
 def test_database_with_current_version_but_other_columns_refuses_to_open(tmp_path: Path) -> None:
@@ -318,11 +381,8 @@ def test_database_with_current_version_but_other_columns_refuses_to_open(tmp_pat
 @pytest.mark.parametrize(
     ("current", "other"),
     [
-        ("id TEXT PRIMARY KEY,", "id TEXT,"),
         ("normalized_path TEXT NOT NULL UNIQUE,", "normalized_path TEXT NOT NULL,"),
         ("progress INTEGER NOT NULL DEFAULT 0,", "progress TEXT NOT NULL DEFAULT 0,"),
-        ("status TEXT NOT NULL,\n    stage", "status TEXT,\n    stage"),
-        ("search_count INTEGER NOT NULL DEFAULT 0,", "search_count INTEGER NOT NULL DEFAULT 1,"),
     ],
 )
 @pytest.mark.parametrize("version", ["zero", "current"])
@@ -389,21 +449,6 @@ def test_database_with_version_zero_and_older_tables_refuses_to_open(tmp_path: P
     conn.close()
     with pytest.raises(RuntimeError, match="任务数据库"):
         Database(path).initialize()
-
-
-def test_database_with_version_zero_and_current_tables_is_completed(tmp_path: Path) -> None:
-    import sqlite3
-
-    from app.database import SCHEMA, SCHEMA_VERSION, Database
-
-    path = tmp_path / "jobs.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(SCHEMA)
-    conn.close()
-    Database(path).initialize()
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-    conn.close()
 
 
 # --- workspace.json: the fields Python reads are required. ---

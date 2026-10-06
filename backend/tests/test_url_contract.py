@@ -1,68 +1,6 @@
-"""原生客户端与后端共同依赖的 Python URL 提取契约。"""
+"""Python 端的分享文案链接提取；两端共用的规则样例在 test_cross_language_contracts。"""
 
-import pytest
-
-from app.security import (
-    DOUYIN_PUBLIC_DOMAINS,
-    TRAILING_PUNCTUATION,
-    URL_RE,
-    extract_douyin_urls,
-)
-
-SHARED_CASES = [
-    # 中文标点剥离
-    ("https://v.douyin.com/abc。", ["https://v.douyin.com/abc"]),
-    ("https://v.douyin.com/abc，", ["https://v.douyin.com/abc"]),
-    # 全角右括号不在剥离字符集内（已核对 TRAILING_PUNCTUATION 与 Swift DouyinInput.trailing，均只有半角 )），原文收入
-    ("https://v.douyin.com/abc）", ["https://v.douyin.com/abc）"]),
-    # 半角右括号在剥离字符集内
-    ("https://v.douyin.com/abc)", ["https://v.douyin.com/abc"]),
-    # 去重保序（含标点剥离后与裸链接归并）
-    (
-        "https://v.douyin.com/a。 https://v.douyin.com/b https://v.douyin.com/a",
-        ["https://v.douyin.com/a", "https://v.douyin.com/b"],
-    ),
-    # 非抖音域排除
-    ("https://example.com/x", []),
-    ("https://example.com/x 和 https://v.douyin.com/y", ["https://v.douyin.com/y"]),
-    # http://、www 子域、裸域收入
-    ("http://www.douyin.com/video/1", ["http://www.douyin.com/video/1"]),
-    ("https://www.douyin.com/video/1", ["https://www.douyin.com/video/1"]),
-    ("https://douyin.com/video/1", ["https://douyin.com/video/1"]),
-    # 大写 scheme 与主机名收入（两侧均保留原大小写）
-    ("HTTPS://V.DOUYIN.COM/video", ["HTTPS://V.DOUYIN.COM/video"]),
-    # 相似域排除
-    ("https://douyin.com.evil.com/x", []),
-    ("https://douyin.com.cn/x", []),
-    # 官方分享域收入；相似域排除
-    (
-        "https://www.iesdouyin.com/share/video/7000000000000000001/",
-        ["https://www.iesdouyin.com/share/video/7000000000000000001/"],
-    ),
-    ("https://iesdouyin.com.evil.com/share/video/1", []),
-    ("https://iesdouyin.com.cn/share/video/1", []),
-    # 无 scheme 排除
-    ("www.douyin.com/video", []),
-    # 带用户名口令的抖音 URL 排除，避免凭证进入任务记录
-    ("https://user:pass@v.douyin.com/abc", []),
-    ("https://v.douyin.com@evil.com/abc", []),
-    # 非 http(s) 与控制字符编码排除
-    ("javascript:alert(1)", []),
-    ("file:///etc/passwd", []),
-    ("data:text/html,hi", []),
-    ("https://v.douyin.com/abc%0d%0aX:1", []),
-    # 带 query 收入；合法百分号序列收入
-    (
-        "https://v.douyin.com/abc?foo=bar&x=1",
-        ["https://v.douyin.com/abc?foo=bar&x=1"],
-    ),
-    ("https://v.douyin.com/abc%20def", ["https://v.douyin.com/abc%20def"]),
-]
-
-
-@pytest.mark.parametrize("text,expected_py", SHARED_CASES)
-def test_shared_url_rules_agree(text: str, expected_py: list[str]) -> None:
-    assert extract_douyin_urls(text) == expected_py
+from app.security import extract_douyin_urls
 
 
 def test_markdown_share_link_extracts_only_the_link_destination() -> None:
@@ -103,9 +41,3 @@ def test_unparseable_url_candidates_are_skipped() -> None:
     assert extract_douyin_urls("https://[douyin.com https://v.douyin.com/abc") == [
         "https://v.douyin.com/abc"
     ]
-
-
-def test_tripwire_python_url_rules() -> None:
-    assert URL_RE.pattern == r"https?://[^\s\x1c-\x1f<>\"']+"
-    assert TRAILING_PUNCTUATION == "。；，、！？!?,.;:)]}〉》」』"
-    assert DOUYIN_PUBLIC_DOMAINS == ("douyin.com", "iesdouyin.com")

@@ -288,35 +288,18 @@ class JobManager:
         if rejected:
             raise ValueError(rejected)
         temp_dir = work_dir_for_job(self.jobs_root, job)
-        claimed = self.db.claim_job_retry(job_id)
-        if claimed is None:
-            raise_if_cleanup_busy(self.db.get_job(job_id))
-
-        def rollback_claim() -> None:
-            self.db.rollback_job_retry_claim(
-                job_id,
-                str(claimed["status"]),
-                cleanup_pending=int(claimed["cleanup_pending"]),
-            )
-
         existed_before = temp_dir.exists()
         try:
             temp_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            rollback_claim()
             raise ValueError(f"无法准备任务临时目录：{safe_error(exc)}") from exc
-        details = dict(claimed.get("details") or {})
+        details = dict(job.get("details") or {})
         details.pop("temp_cleaned", None)
-        updated = self.db.finish_job_retry_claim(
-            job_id,
-            str(claimed["status"]),
-            details=details,
-        )
+        updated = self.db.queue_job_retry(job_id, details=details)
         if updated is None:
             if not existed_before:
                 with suppress(OSError):
                     temp_dir.rmdir()
-            rollback_claim()
             raise_if_cleanup_busy(self.db.get_job(job_id))
         await self.queue.put(job_id)
         await self.broker.publish({"type": "job", "job": updated})

@@ -22,8 +22,7 @@ export TIDEMARK_TEST_ROOT="$test_root"
 export TIDEMARK_DATA_DIR="$test_data_dir"
 export TIDEMARK_VAULT_PATH="$test_vault"
 export TIDEMARK_SKILL_PATH="$project_dir/backend/app/resources/default_note_policy.md"
-# Isolation is TEST_MODE + TEST_ROOT plus this network guard. Other DISABLE_*
-# names are unused; do not reintroduce them without a reader in backend/app.
+# Isolation is TEST_MODE + TEST_ROOT plus this network guard.
 export TIDEMARK_DISABLE_NETWORK=1
 export PYTHONPYCACHEPREFIX="$test_root/pycache"
 TIDEMARK_DATA_DIR="$test_data_dir" \

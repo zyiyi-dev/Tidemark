@@ -122,7 +122,6 @@ enum AppLocalization {
             (#"(?s)^工作台启动失败\n\n(.+)\n\n完整日志：\n(.+)$"#, "Workbench startup failed\n\n$1\n\nFull log:\n$2"),
             (#"(?s)^没有找到 Python 环境：\n(.+)\n请先按 README 安装依赖。$"#, "Python environment not found:\n$1\nInstall the dependencies in README first."),
             (#"(?s)^没有找到后端启动文件：\n(.+)$"#, "Worker startup file not found:\n$1"),
-            (#"^不支持的模型请求格式：(.+)$"#, "Unsupported model request format: $1"),
             (#"^无法删除「(.+)」：(.+)$"#, "Unable to delete “$1”: {2}"),
             // Request validation (HTTP 422); several fields are joined with "；".
             (#"^([^；]+(?:过长|过短|不能为空|不符合要求)[^；]*。(?:；[^；]+。)+)$"#, "[1]"),

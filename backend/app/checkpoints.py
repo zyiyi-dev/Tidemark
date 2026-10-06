@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
-from app.fs_utils import fsync_directory, replace_synced_temp, write_synced_temp
+from app.fs_utils import replace_synced_temp, write_synced_temp
 from app.models import (
     Analysis,
     CategoryDecision,
@@ -36,8 +36,8 @@ class CheckpointPathError(RuntimeError):
 def _require_fields(value: object, fields: Iterable[str]) -> dict[str, object]:
     """A mapping with every field its writer always writes.
 
-    There is no migration: a missing field raises KeyError, which voids the
-    checkpoint so its stage reruns, instead of being filled with a default.
+    Checkpoints are not upgraded: a missing field raises KeyError, which voids
+    the checkpoint so its stage reruns, instead of being filled with a default.
     """
     if not isinstance(value, dict) or any(name not in value for name in fields):
         raise KeyError("checkpoint field missing")
@@ -151,27 +151,8 @@ def atomic_write_text(path: Path, text: str) -> None:
     replace_synced_temp(temp_name, path)
 
 
-_SECRET_STATE_MARKERS = (
-    "api_key",
-    "apikey",
-    "access_token",
-    "secret",
-    "password",
-    "authorization",
-    "bearer",
-)
-
-
 def _research_state_payload(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        return {}
-    cleaned: dict[str, object] = {}
-    for key, item in value.items():
-        lowered = str(key).lower()
-        if any(marker in lowered for marker in _SECRET_STATE_MARKERS):
-            continue
-        cleaned[str(key)] = item
-    return cleaned
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _usage_payload(usage: Usage) -> dict[str, object]:
@@ -330,7 +311,6 @@ class JobCheckpointStore:
         )
 
         self.audio_path = self.work_dir / "audio.mp3"
-        self.download_in_progress_path = self.work_dir / "download.in-progress"
         self.download_result_path = self.work_dir / "download.result.json"
         self.transcript_json_path = self.work_dir / "transcript.json"
         self.research_path = self.work_dir / "research.result.json"
@@ -344,7 +324,6 @@ class JobCheckpointStore:
     def _checkpoint_paths(self) -> tuple[Path, ...]:
         return (
             self.audio_path,
-            self.download_in_progress_path,
             self.download_result_path,
             self.transcript_json_path,
             self.research_path,
@@ -356,27 +335,6 @@ class JobCheckpointStore:
 
     def has_audio(self) -> bool:
         return valid_file(self.audio_path)
-
-    def mark_download_started(self, source_url: str) -> None:
-        atomic_write_text(
-            self.download_in_progress_path,
-            json.dumps(
-                {"schema_version": DOWNLOAD_CHECKPOINT_VERSION, "source_url": source_url},
-                ensure_ascii=False,
-            ),
-        )
-
-    def has_download_in_progress(self) -> bool:
-        _reject_symlink(self.download_in_progress_path)
-        return self.download_in_progress_path.exists()
-
-    def clear_download_started(self) -> None:
-        _reject_symlink(self.download_in_progress_path)
-        try:
-            self.download_in_progress_path.unlink()
-        except FileNotFoundError:
-            return
-        fsync_directory(self.work_dir)
 
     @staticmethod
     def _file_sha256(path: Path) -> str:
@@ -393,7 +351,6 @@ class JobCheckpointStore:
             "audio_sha256": self._file_sha256(self.audio_path),
         }
         atomic_write_text(self.download_result_path, json.dumps(payload, ensure_ascii=False))
-        self.clear_download_started()
 
     def load_download(self, source_url: str) -> VideoMetadata | None:
         try:

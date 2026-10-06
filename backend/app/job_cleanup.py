@@ -29,8 +29,6 @@ logger = logging.getLogger("app.pipeline")
 def raise_if_cleanup_busy(job: dict[str, Any], *, stale: bool = True) -> None:
     if job["cleanup_pending"] == 2:
         raise ValueError("任务临时文件正在清理，请稍后重试")
-    if job["cleanup_pending"] == 3:
-        raise ValueError("任务正在准备重试，请稍后刷新")
     if stale:
         raise ValueError("任务状态已变化，请刷新后重试")
 

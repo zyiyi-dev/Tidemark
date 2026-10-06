@@ -749,54 +749,6 @@ func testInputFilteringSortingAndViews() throws {
     try expect(replaced.count == 2 && replaced.first?.status == .succeeded, "SSE 补偿快照应覆盖同 ID 旧状态")
 }
 
-func testSharedDouyinURLContract() throws {
-    let cases: [(text: String, expected: [String], note: String)] = [
-        ("https://v.douyin.com/abc。", ["https://v.douyin.com/abc"], "中文句号必须剥离"),
-        ("https://v.douyin.com/abc，", ["https://v.douyin.com/abc"], "中文逗号必须剥离"),
-        ("https://v.douyin.com/abc）", ["https://v.douyin.com/abc）"], "全角右括号不在剥离集，必须保留"),
-        ("https://v.douyin.com/abc)", ["https://v.douyin.com/abc"], "半角右括号必须剥离"),
-        (
-            "https://v.douyin.com/a。 https://v.douyin.com/b https://v.douyin.com/a",
-            ["https://v.douyin.com/a", "https://v.douyin.com/b"],
-            "去重必须保序，标点剥离后与裸链接归并"
-        ),
-        ("https://example.com/x", [], "非抖音域必须排除"),
-        ("https://example.com/x 和 https://v.douyin.com/y", ["https://v.douyin.com/y"], "混排时只收抖音链接"),
-        ("http://www.douyin.com/video/1", ["http://www.douyin.com/video/1"], "http 与 www 子域必须收入"),
-        ("https://www.douyin.com/video/1", ["https://www.douyin.com/video/1"], "www.douyin.com 必须收入"),
-        ("https://douyin.com/video/1", ["https://douyin.com/video/1"], "裸 douyin.com 必须收入"),
-        ("HTTPS://V.DOUYIN.COM/video", ["HTTPS://V.DOUYIN.COM/video"], "大写 scheme 与主机名必须收入"),
-        ("https://douyin.com.evil.com/x", [], "douyin.com 后缀仿冒域必须排除"),
-        ("https://douyin.com.cn/x", [], "douyin.com.cn 必须排除"),
-        (
-            "https://www.iesdouyin.com/share/video/7000000000000000001/",
-            ["https://www.iesdouyin.com/share/video/7000000000000000001/"],
-            "官方分享域 iesdouyin.com 必须收入"
-        ),
-        ("https://iesdouyin.com.evil.com/share/video/1", [], "iesdouyin.com 后缀仿冒域必须排除"),
-        ("https://iesdouyin.com.cn/share/video/1", [], "iesdouyin.com.cn 必须排除"),
-        ("www.douyin.com/video", [], "没有 scheme 不得识别"),
-        ("https://user:pass@v.douyin.com/abc", [], "带用户名口令的抖音 URL 不得进入提交"),
-        ("https://v.douyin.com@evil.com/abc", [], "userinfo 主机混淆不得被当成抖音链接"),
-        ("javascript:alert(1)", [], "javascript: 不得被识别为链接"),
-        ("file:///etc/passwd", [], "file: 不得被识别为链接"),
-        ("data:text/html,hi", [], "data: 不得被识别为链接"),
-        ("https://v.douyin.com/abc%0d%0aX:1", [], "含 CRLF 百分号编码的抖音 URL 必须拒绝"),
-        (
-            "https://v.douyin.com/abc?foo=bar&x=1",
-            ["https://v.douyin.com/abc?foo=bar&x=1"],
-            "合法 query 必须保留"
-        ),
-        ("https://v.douyin.com/abc%20def", ["https://v.douyin.com/abc%20def"], "合法百分号序列必须保留"),
-        ("https://v%2edouyin.com/abc", [], "主机名百分号编码不得解码成抖音域"),
-    ]
-    for item in cases {
-        let got = DouyinInput.urls(in: item.text).map(\.absoluteString)
-        let expected = item.expected.map { URL(string: $0)?.absoluteString ?? $0 }
-        try expect(got == expected, "\(item.note)：输入 \(item.text) 得到 \(got)，期望 \(expected)")
-    }
-}
-
 func testKnowledgeFlowMapsEveryJobStatus() throws {
     let mapping: [JobStatus: KnowledgeFlowStage] = [
         .queued: .acquire,

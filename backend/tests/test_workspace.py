@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
-import multiprocessing
 from pathlib import Path
 import threading
 
@@ -16,14 +15,6 @@ from app.workspace import (
 )
 import app.workspace as workspace_module
 from tests.fakes import workspace_manifest
-
-
-def _append_category_process(manifest_path: str, category_path: str, start_event) -> None:
-    start_event.wait(timeout=5)
-    append_confirmed_categories(
-        Path(manifest_path),
-        [WorkspaceCategory(category_path, "", f"并发分类 {category_path}")],
-    )
 
 
 @pytest.mark.parametrize("category", [".hidden", ".git", "Clippings"])
@@ -128,38 +119,6 @@ def test_concurrent_category_confirmations_preserve_both_manifest_entries(
     payload = json.loads(original_read_text(manifest, encoding="utf-8"))
     assert {item["path"] for item in payload["categories"]} == {category.path for category in categories}
     assert not list(tmp_path.glob(".workspace.json*.tmp"))
-
-
-def test_category_confirmations_are_serialized_across_processes(tmp_path: Path) -> None:
-    manifest = tmp_path / "workspace.json"
-    seeds = [
-        {"path": f"seed-{index}", "parent_path": "", "description": "seed"}
-        for index in range(2_000)
-    ]
-    manifest.write_text(
-        workspace_manifest(*seeds),
-        encoding="utf-8",
-    )
-    context = multiprocessing.get_context("spawn")
-    start_event = context.Event()
-    new_paths = [f"process-{index}" for index in range(8)]
-    processes = [
-        context.Process(
-            target=_append_category_process,
-            args=(str(manifest), category_path, start_event),
-        )
-        for category_path in new_paths
-    ]
-    for process in processes:
-        process.start()
-    start_event.set()
-    for process in processes:
-        process.join(timeout=10)
-        assert process.exitcode == 0
-
-    payload = json.loads(manifest.read_text(encoding="utf-8"))
-    saved_paths = {item["path"] for item in payload["categories"]}
-    assert set(new_paths) <= saved_paths
 
 
 def test_workspace_discovery_reuses_deep_directories_and_prunes_manifest(tmp_path: Path) -> None:

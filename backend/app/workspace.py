@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import threading
-from typing import Iterator
 import unicodedata
 
 from app.config import is_hidden_or_reserved_component
@@ -16,20 +13,8 @@ from app.fs_utils import replace_synced_temp, write_synced_temp
 
 
 MAX_MANIFEST_BYTES = 1_048_576
+# One worker owns a data directory, so serializing its own threads is enough.
 _manifest_lock = threading.Lock()
-
-
-@contextmanager
-def _locked_manifest_file(manifest: Path) -> Iterator[None]:
-    lock_path = manifest.with_name(f".{manifest.name}.lock")
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(lock_path, flags, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        os.close(descriptor)
 
 
 @dataclass(frozen=True)
@@ -82,8 +67,9 @@ def _read_manifest(manifest: Path) -> dict:
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         raise ValueError("工作区配置版本无效")
-    # No migration: the App always writes every field read here, so a missing
-    # one fails the read instead of being filled in.
+    # Strict: the App always writes every field read here, so a missing one
+    # fails the read instead of being filled in. A format change bumps
+    # schema_version and adds an upgrade step.
     categories = payload.get("categories")
     if (
         not isinstance(categories, list)
@@ -149,7 +135,7 @@ def reconcile_workspace_manifest(
         raise ValueError(f"低置信度目录不存在：{fallback_path}")
     if not _manifest_present(manifest):
         return discovered
-    with _manifest_lock, _locked_manifest_file(manifest):
+    with _manifest_lock:
         payload = _read_manifest(manifest)
         discovered = _without_excluded(discovered, payload, fallback_path)
         categories = _merged_category_entries(discovered, payload["categories"])
@@ -250,7 +236,7 @@ def append_confirmed_categories(
     manifest: Path,
     confirmed: list[WorkspaceCategory],
 ) -> None:
-    with _manifest_lock, _locked_manifest_file(manifest):
+    with _manifest_lock:
         payload = _read_manifest(manifest)
         categories = payload["categories"]
         known = {item["path"] for item in categories}
@@ -286,7 +272,7 @@ def save_author_category(manifest: Path, author: str, category: str) -> None:
     category = category.strip(" /")
     if not author or not category or not _manifest_present(manifest):
         return
-    with _manifest_lock, _locked_manifest_file(manifest):
+    with _manifest_lock:
         payload = _read_manifest(manifest)
         payload["author_categories"][author] = category
         _replace_manifest(manifest, payload)

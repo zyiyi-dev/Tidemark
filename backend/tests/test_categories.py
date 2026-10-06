@@ -58,46 +58,29 @@ def test_explicit_high_confidence_decision_can_create_one_parent_and_child(tmp_p
     assert database.get_category(created.path).status == "active"
 
 
-def test_explicit_user_confirmation_can_create_a_safe_top_level_category(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("reviewed_by", ["user", "flash"])
+def test_only_the_user_can_create_a_top_level_category(tmp_path: Path, reviewed_by: str) -> None:
     categories, database, vault = registry(tmp_path)
     categories.initialize()
     decision = CategoryDecision(
         path="软件工程",
         description="软件工程方法与实践",
         confidence="high",
-        reason="用户确认的新领域",
-        reviewed_by="user",
+        reason="新领域",
+        reviewed_by=reviewed_by,
         create_new=True,
     )
 
+    if reviewed_by == "flash":
+        with pytest.raises(CategoryError, match="新领域必须明确一个顶层父目录"):
+            categories.create_from_decision(decision)
+        assert not (vault / "软件工程").exists()
+        assert database.get_category("软件工程") is None
+        return
     created = categories.create_from_decision(decision)
-
-    assert created.path == "软件工程"
-    assert created.parent_path == ""
-    assert created.source == "user"
+    assert (created.path, created.parent_path, created.source) == ("软件工程", "", "user")
     assert (vault / created.path).is_dir()
     assert database.get_category(created.path).status == "active"
-
-
-def test_non_user_top_level_suggestion_still_requires_a_parent(tmp_path: Path) -> None:
-    categories, database, vault = registry(tmp_path)
-    categories.initialize()
-    decision = CategoryDecision(
-        path="软件工程",
-        description="软件工程方法与实践",
-        confidence="high",
-        reason="模型建议",
-        reviewed_by="flash",
-        create_new=True,
-    )
-
-    with pytest.raises(CategoryError, match="新领域必须明确一个顶层父目录"):
-        categories.create_from_decision(decision)
-
-    assert not (vault / "软件工程").exists()
-    assert database.get_category("软件工程") is None
 
 
 def test_explicit_user_confirmation_reuses_an_existing_registered_deep_category(

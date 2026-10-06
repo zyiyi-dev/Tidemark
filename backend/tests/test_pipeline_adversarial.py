@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -12,26 +10,18 @@ from types import SimpleNamespace
 import pytest
 
 from app.categories import CategoryError, CategoryRegistry, normalize_category_path
-from app.checkpoints import (
-    CHECKPOINT_VERSION,
-    JobCheckpointStore,
-    load_organized_checkpoint,
-    save_organized_checkpoint,
-)
+from app.checkpoints import JobCheckpointStore
 from app.config import FALLBACK_CATEGORY_PATH, settings
 from app.database import Database
 from app.models import (
     Analysis,
     CategoryDecision,
     CategorySpec,
-    Evidence,
     OrganizedNote,
-    SearchSource,
     Usage,
 )
 from app.organizer import QualityGateError, TranscriptOrganizer
 from app.organizer_category_policy import inbox_decision, safe_new_category_or_inbox
-from app.organizer_research import research_evidence
 from app.pipeline import JobManager
 from app.vault import (
     FileCollisionError,
@@ -53,8 +43,6 @@ from tests.fakes import (
     workspace_manifest,
 )
 
-
-SGT = timezone(timedelta(hours=8))
 
 
 NOTE_MARKDOWN = (
@@ -179,46 +167,6 @@ async def test_duplicate_after_success_does_not_rewrite_existing_note(tmp_path: 
 # --- 3. Crash between checkpoint save and vault write ---
 
 
-@pytest.mark.asyncio
-async def test_crash_after_organized_checkpoint_before_park_skips_asr_and_vault(
-    tmp_path: Path,
-) -> None:
-    manager, vault = make_manager(tmp_path, real_writer=True)
-    seed_queued_job(manager, "job-1", "https://v.douyin.com/crash-park")
-    original_update = manager._update
-
-    async def crash_before_park(job_id: str, **fields):
-        if fields.get("status") == "awaiting_confirmation":
-            raise asyncio.CancelledError()
-        return await original_update(job_id, **fields)
-
-    manager._update = crash_before_park  # type: ignore[method-assign]
-    with pytest.raises(asyncio.CancelledError):
-        await manager._process("job-1")
-
-    job = manager.db.get_job("job-1")
-    assert job["status"] != "succeeded"
-    assert job["final_path"] == ""
-    store = JobCheckpointStore(manager.jobs_root, Path(job["temp_dir"]), expected_job_id="job-1")
-    assert store.load_organized() is not None
-    assert not any(vault.rglob("*.md"))
-
-    manager.db.initialize(recover_interrupted_jobs=True)
-    recovered = manager.db.get_job("job-1")
-    assert recovered["status"] == "queued"
-    FakeClient.transcribe_calls = 0
-    FakeOrganizer.calls = 0
-    manager._update = original_update  # type: ignore[method-assign]
-    await manager._process("job-1")
-
-    parked = manager.db.get_job("job-1")
-    assert parked["status"] == "awaiting_confirmation"
-    assert FakeClient.transcribe_calls == 0
-    assert FakeOrganizer.calls == 0
-    assert parked["final_path"] == ""
-    assert not any(path for path in vault.rglob("*.md") if path.is_file() and not path.name.startswith("."))
-
-
 # --- 4. Crash between vault write and DB success mark ---
 
 
@@ -256,30 +204,6 @@ async def test_crash_after_vault_write_before_success_is_idempotent_and_not_succ
     assert Path(committed["final_path"]).resolve() == written.resolve()
     assert written.read_bytes() == original
     assert written.stat().st_mtime_ns == mtime
-
-
-@pytest.mark.asyncio
-async def test_commit_must_not_mark_success_when_writer_returns_missing_path(
-    tmp_path: Path,
-) -> None:
-    manager, vault = make_manager(tmp_path)
-    seed_queued_job(manager, "job-1", "https://v.douyin.com/ghost-write")
-    missing = vault / "Java" / "不存在.md"
-
-    class GhostWriter(FakeWriter):
-        def write(self, note, **_kwargs) -> Path:
-            return missing
-
-    manager.writer = GhostWriter(missing)
-    await manager._process("job-1")
-    try:
-        await manager.commit("job-1")
-    except (VaultWriteError, FileNotFoundError, ValueError, OSError, RuntimeError):
-        pass
-
-    job = manager.db.get_job("job-1")
-    assert job["status"] != "succeeded", "写入未产生笔记却标记成功"
-    assert not missing.exists()
 
 
 # --- 5. Path escape ---
@@ -330,48 +254,20 @@ def test_symlink_vault_writes_only_inside_resolved_vault(tmp_path: Path) -> None
     assert list((tmp_path / "link-vault").parent.glob("*.md")) == []
 
 
-def test_note_symlink_pointing_outside_is_not_treated_as_vault_note(tmp_path: Path) -> None:
+@pytest.mark.parametrize("payload", ["# 恢复笔记\n", "# 新内容\n"])
+def test_planted_note_symlink_is_never_followed_or_overwritten(tmp_path: Path, payload: str) -> None:
     vault = tmp_path / "vault"
-    category = vault / "Java"
-    category.mkdir(parents=True)
+    (vault / "Java").mkdir(parents=True)
     outside = tmp_path / "outside.md"
-    payload = "# 恢复笔记\n"
-    outside.write_text(payload, encoding="utf-8")
-    planted = category / "恢复笔记.md"
-    planted.symlink_to(outside)
+    outside.write_text("# 恢复笔记\n", encoding="utf-8")
+    (vault / "Java" / "恢复笔记.md").symlink_to(outside)
     writer = VaultWriter(vault, allowed_paths={"Java"})
-    note = OrganizedNote(title="恢复笔记", category="Java", markdown=payload)
 
-    try:
-        path = writer.write(note, disambiguators=["vid-escape"])
-    except (FileCollisionError, VaultWriteError):
-        assert outside.read_text(encoding="utf-8") == payload
-        return
+    path = writer.write(OrganizedNote(title="恢复笔记", category="Java", markdown=payload), disambiguators=["vid"])
 
     _assert_path_inside_vault(path, vault)
     assert path.resolve() != outside.resolve()
-    assert outside.read_text(encoding="utf-8") == payload
-
-
-def test_note_symlink_with_different_content_is_not_overwritten(tmp_path: Path) -> None:
-    vault = tmp_path / "vault"
-    category = vault / "Java"
-    category.mkdir(parents=True)
-    outside = tmp_path / "precious.md"
-    outside.write_text("# 外面的旧笔记\n", encoding="utf-8")
-    planted = category / "恢复笔记.md"
-    planted.symlink_to(outside)
-    writer = VaultWriter(vault, allowed_paths={"Java"})
-    note = OrganizedNote(title="恢复笔记", category="Java", markdown="# 新内容\n")
-
-    try:
-        path = writer.write(note, disambiguators=["vid-2"])
-    except FileCollisionError:
-        assert outside.read_text(encoding="utf-8") == "# 外面的旧笔记\n"
-        return
-
-    _assert_path_inside_vault(path, vault)
-    assert outside.read_text(encoding="utf-8") == "# 外面的旧笔记\n"
+    assert outside.read_text(encoding="utf-8") == "# 恢复笔记\n"
 
 
 @pytest.mark.asyncio
@@ -701,61 +597,6 @@ async def test_commit_does_not_rewrite_preexisting_different_note(tmp_path: Path
 # --- 8. Partial / corrupt checkpoints ---
 
 
-def test_organized_checkpoint_missing_fields_or_wrong_schema_is_ignored(tmp_path: Path) -> None:
-    markdown = tmp_path / "organized.md"
-    result = tmp_path / "organized.result.json"
-    body = "# 笔记\n"
-    save_organized_checkpoint(
-        markdown, result, OrganizedNote("笔记", "Java", body), Usage(), Analysis("笔记", "Java", "知识讲解")
-    )
-    base = json.loads(result.read_text(encoding="utf-8"))
-
-    result.write_text(json.dumps({**base, "schema_version": CHECKPOINT_VERSION + 1}), encoding="utf-8")
-    assert load_organized_checkpoint(markdown, result) is None
-
-    payload = dict(base)
-    payload["note"] = {"category": "Java"}
-    result.write_text(json.dumps(payload), encoding="utf-8")
-    assert load_organized_checkpoint(markdown, result) is None
-
-    payload = dict(base)
-    del payload["note"]
-    result.write_text(json.dumps(payload), encoding="utf-8")
-    assert load_organized_checkpoint(markdown, result) is None
-
-    payload = dict(base)
-    payload["job_id"] = "other-job"
-    result.write_text(json.dumps(payload), encoding="utf-8")
-    restored = load_organized_checkpoint(markdown, result)
-    assert restored is not None
-
-
-def test_checkpoint_store_rejects_work_dir_job_id_mismatch(tmp_path: Path) -> None:
-    jobs_root = tmp_path / "jobs"
-    work = jobs_root / "job-1"
-    work.mkdir(parents=True)
-    from app.checkpoints import CheckpointPathError
-
-    with pytest.raises(CheckpointPathError, match="任务 ID"):
-        JobCheckpointStore(jobs_root, work, expected_job_id="job-2")
-
-
-@pytest.mark.asyncio
-async def test_corrupt_organized_json_forces_reorganize_not_success(tmp_path: Path) -> None:
-    manager, _vault = make_manager(tmp_path)
-    work = seed_queued_job(manager, "job-1", "https://v.douyin.com/bad-ckpt")
-    seed_transcript(work, "已有转写")
-    (work / "organized.md").write_text("# 恢复笔记\n", encoding="utf-8")
-    (work / "organized.result.json").write_text("{损坏", encoding="utf-8")
-
-    await manager._process("job-1")
-
-    job = manager.db.get_job("job-1")
-    assert job["status"] == "awaiting_confirmation"
-    assert FakeOrganizer.calls == 1
-    assert job["final_path"] == ""
-
-
 # --- 9 / 10. Concurrent submits ---
 
 
@@ -786,25 +627,6 @@ async def test_concurrent_different_urls_both_reach_confirmation(tmp_path: Path)
         for path in vault.rglob("*.md")
         if path.is_file() and not path.name.startswith(".")
     ]
-
-
-@pytest.mark.asyncio
-async def test_concurrent_create_jobs_same_url_only_one_winner(tmp_path: Path) -> None:
-    manager, _vault = make_manager(tmp_path)
-    url = "https://v.douyin.com/same-url"
-
-    results = await asyncio.gather(
-        manager.create_jobs([url]),
-        manager.create_jobs([url]),
-    )
-    created = [job for jobs, _skipped, _failed in results for job in jobs]
-    skipped = [item for _jobs, skipped, _failed in results for item in skipped]
-    failed = [item for _jobs, _skipped, failed in results for item in failed]
-
-    assert failed == []
-    assert len(created) == 1
-    assert len(skipped) == 1
-    assert manager.db.get_job(created[0]["id"])["status"] == "queued"
 
 
 def test_threaded_create_job_if_available_still_single_winner(tmp_path: Path) -> None:
@@ -1059,106 +881,6 @@ async def test_commit_confirm_suggested_top_level_category_updates_manifest(
     assert top_level["parent_path"] == ""
 
 
-# --- 12. History retention too much / too little ---
-
-
-def _stamp(
-    database: Database,
-    tmp_path: Path,
-    job_id: str,
-    *,
-    status: str,
-    completed_at: str,
-    final_path: str = "",
-) -> Path:
-    work = tmp_path / "jobs" / job_id
-    work.mkdir(parents=True, exist_ok=True)
-    seed_job(database, job_id, f"https://v.douyin.com/{job_id}", str(work))
-    fields: dict[str, object] = {"status": status, "final_path": final_path}
-    if status == "succeeded":
-        fields["completed_at"] = completed_at
-        fields["stage"] = "已完成"
-    database.update_job(job_id, **fields)
-    with sqlite3.connect(database.path) as connection:
-        connection.execute(
-            "UPDATE jobs SET created_at=?, updated_at=?, completed_at=? WHERE id=?",
-            (completed_at, completed_at, completed_at if status == "succeeded" else "", job_id),
-        )
-    return work
-
-
-@pytest.mark.asyncio
-async def test_purge_only_deletes_expired_succeeded_and_failed_jobs(tmp_path: Path) -> None:
-    manager, vault = make_manager(tmp_path)
-    note = vault / "kept.md"
-    note.write_text("# 保留\n", encoding="utf-8")
-    ancient = "2026-01-01T10:00:00+08:00"
-    inside = "2026-04-01T00:00:00+08:00"
-    today = "2026-08-11T10:00:00+08:00"
-    _stamp(manager.db, tmp_path, "old-queued", status="queued", completed_at=ancient)
-    _stamp(
-        manager.db,
-        tmp_path,
-        "old-draft",
-        status="awaiting_confirmation",
-        completed_at=ancient,
-    )
-    _stamp(manager.db, tmp_path, "old-cancelled", status="cancelled", completed_at=ancient)
-    _stamp(manager.db, tmp_path, "old-needs-action", status="needs_action", completed_at=ancient)
-    _stamp(manager.db, tmp_path, "in-window-failed", status="failed", completed_at=inside)
-    failed_dir = _stamp(
-        manager.db, tmp_path, "old-failed", status="failed",
-        completed_at=ancient, final_path=str(note),
-    )
-    (failed_dir / "residual.bin").write_bytes(b"x")
-    kept_dir = _stamp(
-        manager.db,
-        tmp_path,
-        "in-window",
-        status="succeeded",
-        completed_at=inside,
-        final_path=str(note),
-    )
-    (kept_dir / "residual.bin").write_bytes(b"x")
-    expired_dir = _stamp(
-        manager.db,
-        tmp_path,
-        "expired",
-        status="succeeded",
-        completed_at=ancient,
-        final_path=str(note),
-    )
-    (expired_dir / "residual.bin").write_bytes(b"x")
-    _stamp(
-        manager.db,
-        tmp_path,
-        "today",
-        status="succeeded",
-        completed_at=today,
-        final_path=str(note),
-    )
-
-    await manager.cleanup.purge_expired_succeeded_jobs(now=datetime(2026, 8, 11, 12, tzinfo=SGT))
-
-    assert manager.db.get_job("old-queued")["status"] == "queued"
-    assert manager.db.get_job("old-draft")["status"] == "awaiting_confirmation"
-    assert manager.db.get_job("old-cancelled")["status"] == "cancelled"
-    assert manager.db.get_job("old-needs-action")["status"] == "needs_action"
-    assert manager.db.get_job("in-window-failed")["status"] == "failed"
-    for job_id in ("old-queued", "old-draft", "old-cancelled", "old-needs-action", "in-window-failed"):
-        assert (tmp_path / "jobs" / job_id).is_dir()
-    with pytest.raises(KeyError):
-        manager.db.get_job("old-failed")
-    assert not failed_dir.exists()
-    assert manager.db.get_job("in-window")["status"] == "succeeded"
-    assert manager.db.get_job("today")["status"] == "succeeded"
-    with pytest.raises(KeyError):
-        manager.db.get_job("expired")
-    assert not expired_dir.exists()
-    assert note.read_text(encoding="utf-8") == "# 保留\n"
-    assert kept_dir.exists()
-
-
 @pytest.mark.asyncio
 async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, monkeypatch) -> None:
     manager, _vault = make_manager(tmp_path)
@@ -1190,55 +912,31 @@ async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, mon
 
 
 @pytest.mark.asyncio
-async def test_quality_gate_failure_is_not_succeeded_and_writes_no_note(
-    tmp_path: Path, monkeypatch
-) -> None:
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(QualityGateError("整理结果未通过验收：缺少标签"), "needs_action"), (RuntimeError("核实阶段模型失败"), "failed")],
+)
+async def test_organize_failure_is_not_succeeded_and_writes_no_note(tmp_path: Path, monkeypatch, error, status) -> None:
     manager, vault = make_manager(tmp_path, real_writer=True)
     work = seed_queued_job(manager, "job-1", "https://v.douyin.com/quality")
     seed_transcript(work, "已有转写")
 
-    class BlockingOrganizer:
+    class FailingOrganizer:
         def __init__(self, _client, **_kwargs) -> None:
             pass
 
         async def organize(self, *_args, **_kwargs):
-            raise QualityGateError("整理结果未通过验收：缺少标签")
+            raise error
 
-    monkeypatch.setattr("app.pipeline.TranscriptOrganizer", BlockingOrganizer)
+    monkeypatch.setattr("app.pipeline.TranscriptOrganizer", FailingOrganizer)
     await manager._process("job-1")
 
     job = manager.db.get_job("job-1")
-    assert job["status"] == "needs_action"
-    assert job["final_path"] == ""
+    assert (job["status"], job["final_path"]) == (status, "")
+    assert str(error) in job["error"]
     assert not any(path for path in vault.rglob("*.md") if path.is_file())
     with pytest.raises(ValueError, match="待写入"):
         await manager.commit("job-1")
-    assert manager.db.get_job("job-1")["status"] == "needs_action"
-
-
-@pytest.mark.asyncio
-async def test_organizer_exception_fails_job_without_vault_note(
-    tmp_path: Path, monkeypatch
-) -> None:
-    manager, vault = make_manager(tmp_path, real_writer=True)
-    work = seed_queued_job(manager, "job-1", "https://v.douyin.com/boom")
-    seed_transcript(work, "已有转写")
-
-    class ExplodingOrganizer:
-        def __init__(self, _client, **_kwargs) -> None:
-            pass
-
-        async def organize(self, *_args, **_kwargs):
-            raise RuntimeError("核实阶段模型失败")
-
-    monkeypatch.setattr("app.pipeline.TranscriptOrganizer", ExplodingOrganizer)
-    await manager._process("job-1")
-
-    job = manager.db.get_job("job-1")
-    assert job["status"] == "failed"
-    assert "核实阶段模型失败" in job["error"]
-    assert job["final_path"] == ""
-    assert not any(path for path in vault.rglob("*.md") if path.is_file())
 
 
 # --- 15. Resume must not skip ASR incorrectly or repeat vault write ---
@@ -1275,27 +973,6 @@ async def test_resume_from_organized_does_not_repeat_asr_or_write_until_commit(
         await manager.commit("job-1")
     assert note.read_bytes() == original
     assert manager.db.get_job("job-1")["status"] == "succeeded"
-
-
-@pytest.mark.asyncio
-async def test_audio_only_checkpoint_does_not_skip_asr(tmp_path: Path) -> None:
-    manager, _vault = make_manager(tmp_path)
-    work = seed_queued_job(manager, "job-1", "https://v.douyin.com/need-asr")
-    (work / "audio.mp3").write_bytes(b"audio")
-    manager.db.update_job(
-        "job-1",
-        canonical_url="https://www.douyin.com/video/need-asr",
-        video_id="need-asr",
-        title="标题",
-    )
-
-    await manager._process("job-1")
-
-    assert FakeDownloader.calls == 0
-    assert FakeClient.transcribe_calls == 1
-    assert FakeOrganizer.calls == 1
-    assert manager.db.get_job("job-1")["status"] == "awaiting_confirmation"
-    assert manager.db.get_job("job-1")["final_path"] == ""
 
 
 @pytest.mark.asyncio

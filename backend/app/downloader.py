@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import shutil
 import subprocess
-import threading
 import time
 from pathlib import Path
 
@@ -39,11 +37,6 @@ FFMPEG_EXTRACT_TIMEOUT_SECONDS = 1800
 FFMPEG_BINARY_DIRECTORIES = (
     Path("/opt/homebrew/bin"),
     Path("/usr/local/bin"),
-)
-SOURCE_COMPLETE_MARKER = "source.complete.json"
-SOURCE_COMPLETE_MARKER_PARTIAL = f"{SOURCE_COMPLETE_MARKER}.partial"
-_SOURCE_MARKER_NAMES = frozenset(
-    {SOURCE_COMPLETE_MARKER, SOURCE_COMPLETE_MARKER_PARTIAL}
 )
 YTDLP_NETWORK_ATTEMPTS = 3
 YTDLP_RETRY_BUDGET_SECONDS = 30
@@ -119,41 +112,23 @@ class DouyinDownloader:
         *,
         fallback_enabled: bool = settings.download_fallback_enabled,
     ) -> None:
-        self._preference_lock = threading.Lock()
-        self._preferred_method = self._validated_method(preferred_method)
-        self._fallback_enabled = bool(fallback_enabled)
-
-    @property
-    def preferred_method(self) -> str:
-        with self._preference_lock:
-            return self._preferred_method
-
-    @property
-    def fallback_enabled(self) -> bool:
-        with self._preference_lock:
-            return self._fallback_enabled
+        self.preferred_method = self._validated_method(preferred_method)
+        self.fallback_enabled = bool(fallback_enabled)
 
     def set_preferred_method(self, method: str) -> None:
-        validated = self._validated_method(method)
-        with self._preference_lock:
-            self._preferred_method = validated
+        self.preferred_method = self._validated_method(method)
 
     def set_fallback_enabled(self, enabled: bool) -> None:
-        with self._preference_lock:
-            self._fallback_enabled = bool(enabled)
-
-    def _preference_snapshot(self) -> tuple[str, bool]:
-        with self._preference_lock:
-            return self._preferred_method, self._fallback_enabled
+        self.fallback_enabled = bool(enabled)
 
     async def download(self, url: str, work_dir: Path) -> tuple[VideoMetadata, Path]:
-        preferred_method, fallback_enabled = self._preference_snapshot()
+        # Settings changed later apply to the next download, not this one.
         return await to_thread_cancellation_safe(
             self._download_sync,
             url,
             work_dir,
-            preferred_method,
-            fallback_enabled,
+            self.preferred_method,
+            self.fallback_enabled,
         )
 
     def _download_sync(
@@ -164,16 +139,16 @@ class DouyinDownloader:
         fallback_enabled: bool,
     ) -> tuple[VideoMetadata, Path]:
         work_dir.mkdir(parents=True, exist_ok=True)
-        cached = self._complete_source_from_marker(work_dir)
-        if cached is not None:
-            info, downloaded = cached
-            return self._extract_audio(url, work_dir, info, downloaded)
-
-        info, downloaded = self._fetch_source_media(
-            url, work_dir, preferred_method, fallback_enabled
-        )
-        info, downloaded = self._finalize_fetched_source(work_dir, info, downloaded)
-        return self._extract_audio(url, work_dir, info, downloaded)
+        # A missing local tool should fail before the network download.
+        tools = self._require_media_tools()
+        self._remove_source_files(work_dir)
+        try:
+            info, downloaded = self._fetch_source_media(
+                url, work_dir, preferred_method, fallback_enabled
+            )
+            return self._extract_audio(url, work_dir, info, downloaded, tools)
+        finally:
+            self._remove_source_files(work_dir)
 
     def _fetch_source_media(
         self,
@@ -191,16 +166,14 @@ class DouyinDownloader:
                         "抖音下载失败：yt-dlp："
                         f"{self._safe_message(primary_exc)}"
                     ) from primary_exc
-                self._cleanup_method_artifacts(work_dir, "yt_dlp")
+                self._remove_source_files(work_dir)
                 try:
-                    result = self._download_with_browser(url, work_dir)
+                    return self._download_with_browser(url, work_dir)
                 except BrowserDownloadError as fallback_exc:
                     raise DownloadError(
                         "抖音下载失败：yt-dlp："
                         f"{self._safe_message(primary_exc)}；后备匿名浏览器：{fallback_exc}"
                     ) from fallback_exc
-                self._cleanup_method_artifacts(work_dir, "yt_dlp")
-                return result
 
         try:
             return self._download_with_browser(url, work_dir)
@@ -209,9 +182,9 @@ class DouyinDownloader:
                 raise DownloadError(
                     f"抖音下载失败：匿名浏览器：{primary_exc}"
                 ) from primary_exc
-            self._cleanup_method_artifacts(work_dir, "browser")
+            self._remove_source_files(work_dir)
             try:
-                result = self._download_with_ytdlp(url, work_dir)
+                return self._download_with_ytdlp(url, work_dir)
             except ImportError as fallback_exc:
                 raise DownloadError(
                     f"抖音下载失败：{primary_exc}；且缺少 yt-dlp 后备下载器"
@@ -226,8 +199,6 @@ class DouyinDownloader:
                     f"抖音下载失败：匿名浏览器：{primary_exc}；"
                     f"后备下载：{fallback_message}"
                 ) from fallback_exc
-            self._cleanup_method_artifacts(work_dir, "browser")
-            return result
 
     @staticmethod
     def _download_with_browser(url: str, work_dir: Path) -> tuple[dict, Path]:
@@ -277,15 +248,14 @@ class DouyinDownloader:
                 time.sleep(min(float(2 ** (attempt - 1)), remaining))
 
     def _extract_audio(
-        self, url: str, work_dir: Path, info: dict, downloaded: Path
+        self, url: str, work_dir: Path, info: dict, downloaded: Path, tools: tuple[str, str]
     ) -> tuple[VideoMetadata, Path]:
+        ffmpeg, ffprobe = tools
         downloaded = self._resolve_source_media(work_dir, downloaded)
         self._validate_media_limits(downloaded)
-        ffmpeg, ffprobe = self._require_media_tools()
         duration = self._probe_audio_duration(ffprobe, downloaded)
         self._validate_media_limits(downloaded, duration_seconds=duration)
         audio_path = self._transcode_to_mp3(ffmpeg, downloaded, work_dir)
-        self._cleanup_source_media(work_dir)
         return self._metadata_from_download(url, info), audio_path
 
     def _require_media_tools(self) -> tuple[str, str]:
@@ -395,163 +365,23 @@ class DouyinDownloader:
             video_id=str(info.get("id") or ""),
         )
 
-    @classmethod
-    def _finalize_fetched_source(
-        cls, work_dir: Path, info: dict, downloaded: Path
-    ) -> tuple[dict, Path]:
-        try:
-            media = cls._resolve_source_media(work_dir, downloaded)
-        except DownloadError:
-            return info, downloaded
-        cls._write_source_complete_marker(work_dir, media, info)
-        return info, media
-
-    @classmethod
-    def _complete_source_from_marker(cls, work_dir: Path) -> tuple[dict, Path] | None:
-        payload = cls._read_source_marker(work_dir / SOURCE_COMPLETE_MARKER)
-        if payload is None:
-            return None
-        media = cls._marked_media_file(work_dir, payload)
-        if media is None or not cls._marker_matches_media(media, payload):
-            return None
-        info = payload.get("info")
-        if not isinstance(info, dict):
-            info = {}
-        return info, media
-
     @staticmethod
-    def _read_source_marker(marker_path: Path) -> dict | None:
-        if marker_path.is_symlink() or not marker_path.is_file():
-            return None
-        try:
-            payload = json.loads(marker_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return None
-        if not isinstance(payload, dict):
-            return None
-        return payload
-
-    @staticmethod
-    def _marked_media_file(work_dir: Path, payload: dict) -> Path | None:
-        filename = str(payload.get("filename") or "")
-        if (
-            not filename
-            or Path(filename).name != filename
-            or filename in _SOURCE_MARKER_NAMES
-            or not filename.startswith("source.")
-        ):
-            return None
-        media = work_dir / filename
-        if media.is_symlink() or not media.is_file():
-            return None
-        return media
-
-    @classmethod
-    def _marker_matches_media(cls, media: Path, payload: dict) -> bool:
-        try:
-            actual_size = media.stat().st_size
-        except OSError:
-            return False
-        expected_sha = str(payload.get("sha256") or "")
-        return (
-            payload.get("size") == actual_size
-            and bool(expected_sha)
-            and cls._sha256_file(media) == expected_sha
-        )
-
-    @classmethod
-    def _write_source_complete_marker(
-        cls, work_dir: Path, media: Path, info: dict
-    ) -> None:
-        if media.is_symlink() or not media.is_file():
-            raise DownloadError("下载完成但未找到媒体文件")
-        payload = {
-            "filename": media.name,
-            "size": media.stat().st_size,
-            "sha256": cls._sha256_file(media),
-            "info": {
-                "webpage_url": info.get("webpage_url"),
-                "title": info.get("title"),
-                "fulltitle": info.get("fulltitle"),
-                "alt_title": info.get("alt_title"),
-                "description": info.get("description"),
-                "uploader": info.get("uploader"),
-                "creator": info.get("creator"),
-                "upload_date": info.get("upload_date"),
-                "id": info.get("id"),
-            },
-        }
-        partial = work_dir / SOURCE_COMPLETE_MARKER_PARTIAL
-        partial.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        partial.replace(work_dir / SOURCE_COMPLETE_MARKER)
-
-    @classmethod
-    def _resolve_source_media(cls, work_dir: Path, downloaded: Path | None) -> Path:
-        if (
-            downloaded is not None
-            and not downloaded.is_symlink()
-            and downloaded.is_file()
-        ):
+    def _resolve_source_media(work_dir: Path, downloaded: Path) -> Path:
+        if not downloaded.is_symlink() and downloaded.is_file():
             return downloaded
-        candidates = list(cls._iter_source_media(work_dir))
+        # yt-dlp can save under a different extension than it predicted.
+        candidates = [
+            path for path in work_dir.glob("source.*") if not path.is_symlink() and path.is_file()
+        ]
         if not candidates:
             raise DownloadError("下载完成但未找到媒体文件")
         return max(candidates, key=lambda item: item.stat().st_mtime)
 
     @staticmethod
-    def _iter_source_media(work_dir: Path):
+    def _remove_source_files(work_dir: Path) -> None:
         for path in work_dir.glob("source.*"):
-            if path.name in _SOURCE_MARKER_NAMES:
-                continue
-            if path.is_symlink() or not path.is_file():
-                continue
-            yield path
-
-    @classmethod
-    def _cleanup_source_media(cls, work_dir: Path) -> None:
-        cls._unlink_source_files(work_dir, markers=True)
-
-    @classmethod
-    def _cleanup_method_artifacts(cls, work_dir: Path, method: str) -> None:
-        if method == "browser":
-            cls._unlink_source_files(work_dir, prefix="source.browser.")
-            return
-        cls._unlink_source_files(work_dir, skip_prefix="source.browser.", markers=True)
-
-    @classmethod
-    def _unlink_source_files(
-        cls,
-        work_dir: Path,
-        *,
-        prefix: str | None = None,
-        skip_prefix: str | None = None,
-        markers: bool = False,
-    ) -> None:
-        for path in work_dir.glob("source.*"):
-            name = path.name
-            if name in _SOURCE_MARKER_NAMES:
-                if markers:
-                    cls._unlink_regular_file(path)
-                continue
-            if prefix is not None and not name.startswith(prefix):
-                continue
-            if skip_prefix is not None and name.startswith(skip_prefix):
-                continue
-            cls._unlink_regular_file(path)
-
-    @staticmethod
-    def _unlink_regular_file(path: Path) -> None:
-        try:
-            if path.is_symlink() or not path.is_file():
-                return
-            path.unlink()
-        except OSError:
-            return
-
-    @staticmethod
-    def _sha256_file(path: Path) -> str:
-        with path.open("rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest()
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
 
     @staticmethod
     def _title_from_info(info: dict) -> str:
@@ -568,13 +398,8 @@ class DouyinDownloader:
         return method
 
     @staticmethod
-    def _validate_media_limits(
-        media_path: Path,
-        *,
-        duration_seconds: float | None = None,
-        max_media_bytes: int = MAX_MEDIA_BYTES,
-    ) -> None:
-        if media_path.stat().st_size > max_media_bytes:
+    def _validate_media_limits(media_path: Path, *, duration_seconds: float | None = None) -> None:
+        if media_path.stat().st_size > MAX_MEDIA_BYTES:
             raise DownloadError(f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）")
         if duration_seconds is not None and duration_seconds > MAX_DURATION_SECONDS:
             raise DownloadError(f"视频时长超过限制（最大 {MAX_DURATION_LABEL}）")
@@ -613,18 +438,13 @@ class DouyinDownloader:
         message = str(exc).lower()
         return "fresh cookies" in message and "douyin" in message
 
-    @classmethod
-    def _is_unrecoverable_ytdlp_error(cls, exc: Exception) -> bool:
+    @staticmethod
+    def _is_transient_ytdlp_error(exc: Exception) -> bool:
         message = str(exc).lower()
-        return any(marker in message for marker in _YTDLP_UNRECOVERABLE_MARKERS)
-
-    @classmethod
-    def _is_transient_ytdlp_error(cls, exc: Exception) -> bool:
-        if cls._is_unrecoverable_ytdlp_error(exc):
+        if any(marker in message for marker in _YTDLP_UNRECOVERABLE_MARKERS):
             return False
-        if isinstance(exc, (TimeoutError, ConnectionError, BrokenPipeError)):
+        if isinstance(exc, (TimeoutError, ConnectionError)):
             return True
         if isinstance(exc, OSError) and exc.errno in _YTDLP_TRANSIENT_ERRNOS:
             return True
-        message = str(exc).lower()
         return any(marker in message for marker in _YTDLP_TRANSIENT_MARKERS)

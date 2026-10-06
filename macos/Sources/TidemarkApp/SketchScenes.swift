@@ -50,6 +50,8 @@ struct TrottingClawd: View {
         .frame(width: width, alignment: .leading)
         .onAppear { x = target }
         .onChange(of: target) { previous, next in trot(from: x ?? previous, to: next) }
+        // Hide only Clawd here: the welcome controls layered over it must stay
+        // in the accessibility tree, so the storyboard itself is never hidden.
         .accessibilityHidden(true)
     }
 

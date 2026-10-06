@@ -10,28 +10,38 @@ def address_info(address: str):
     return [(family, socket.SOCK_STREAM, 6, "", (address, 443))]
 
 
-@pytest.mark.parametrize("address", ["224.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a00:1"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "0.0.0.0",
+        "10.0.0.8",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "224.0.0.1",
+        "::1",
+        "fe80::1",
+        "fc00::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::7f00:1",
+        "64:ff9b::a00:1",
+    ],
+)
 @pytest.mark.asyncio
-async def test_multicast_and_nat64_private_mapping_are_rejected(
-    address: str, monkeypatch
-) -> None:
+async def test_non_global_dns_answers_are_rejected(address: str, monkeypatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: address_info(address))
     with pytest.raises(ValueError, match="非公网"):
         await SafePageFetcher()._pinned_public_https("https://example.com/page")
 
 
 @pytest.mark.asyncio
-async def test_private_and_mixed_dns_answers_are_rejected(monkeypatch) -> None:
-    fetcher = SafePageFetcher()
-
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: address_info("127.0.0.1"))
-    with pytest.raises(ValueError, match="非公网"):
-        await fetcher._pinned_public_https("https://example.com/page")
-
+async def test_mixed_dns_answers_are_rejected(monkeypatch) -> None:
     mixed = address_info("93.184.216.34") + address_info("10.0.0.8")
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: mixed)
     with pytest.raises(ValueError, match="非公网"):
-        await fetcher._pinned_public_https("https://example.com/page")
+        await SafePageFetcher()._pinned_public_https("https://example.com/page")
 
 
 @pytest.mark.asyncio
@@ -47,12 +57,6 @@ async def test_public_host_is_rewritten_to_validated_ip_without_second_dns(monke
 
     assert pinned == "https://93.184.216.34/path?q=1"
     assert hostname == "example.com"
-
-
-@pytest.mark.asyncio
-async def test_nonstandard_https_port_is_rejected() -> None:
-    with pytest.raises(ValueError, match="标准端口"):
-        await SafePageFetcher()._pinned_public_https("https://example.com:8443/path")
 
 
 @pytest.mark.asyncio
@@ -121,10 +125,15 @@ async def test_fetch_transport_uses_pinned_ip_original_host_and_sni(monkeypatch)
         "https://[::1]/",
         "https://[::ffff:127.0.0.1]/",
         "https://169.254.169.254/",
+        "https://0.0.0.0/",
+        "https://localhost/",
         "https://user:pass@example.com/",
+        "https://example.com:8443/",
     ],
 )
-async def test_fetcher_rejects_non_public_https(url: str) -> None:
+async def test_fetcher_rejects_non_public_https(url: str, monkeypatch) -> None:
+    # A resolved name would be loopback; literals and bad schemes fail before DNS.
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: address_info("127.0.0.1"))
     with pytest.raises(ValueError):
         await SafePageFetcher()._pinned_public_https(url)
 

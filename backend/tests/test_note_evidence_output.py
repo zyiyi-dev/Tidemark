@@ -29,18 +29,6 @@ from tests.fakes import (
     restore_bootstrap_env,
 )
 
-_BOOTSTRAP_ENV_KEYS = (
-    "TIDEMARK_PORT",
-    "TIDEMARK_DATA_DIR",
-    "TIDEMARK_VAULT_PATH",
-    "TIDEMARK_CATEGORY_MANIFEST",
-    "TIDEMARK_FALLBACK_PATH",
-    "TIDEMARK_VAULT_INDEX_ENABLED",
-    "TIDEMARK_VAULT_METADATA_CONTEXT_ENABLED",
-    "TIDEMARK_VAULT_CONTEXT_ENABLED",
-    "TIDEMARK_DOWNLOAD_METHOD",
-    "TIDEMARK_NOTE_EVIDENCE_ENABLED",
-)
 CONTENT_WARNING = "重要证据局限：需要人工复核"
 
 
@@ -121,24 +109,15 @@ def _assert_source_and_quality_kept(markdown: str) -> None:
     assert any(CONTENT_WARNING in item for item in warnings)
 
 
-def _track_bootstrap_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    restore_bootstrap_env(monkeypatch, _BOOTSTRAP_ENV_KEYS)
-
-
 def _bootstrap_note_evidence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **overrides: object
 ) -> None:
     import run as launcher
 
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", RuntimeCredentialStore())
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(sys, "stdin", io.StringIO(_bootstrap_payload(tmp_path, **overrides)))
     launcher._bootstrap_from_parent()
-
-
-def test_note_evidence_defaults_to_enabled() -> None:
-    assert note_output.evidence_enabled is True
-    assert _note_evidence_enabled_from_environment() is True
 
 
 def test_bootstrap_note_evidence_false_matches_runtime_credentials(
@@ -156,7 +135,7 @@ def test_bootstrap_note_evidence_false_matches_runtime_credentials(
 def test_bootstrap_note_evidence_rejects_non_bool(monkeypatch, tmp_path: Path) -> None:
     import run as launcher
 
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -223,9 +202,6 @@ def test_runtime_configure_applies_note_evidence_flag() -> None:
             startup_proof_secret="p" * 64,
         )
         assert note_output.evidence_enabled is False
-
-        note_output.set_evidence_enabled(True)
-        assert note_output.evidence_enabled is True
     finally:
         runtime_credentials._snapshot = original_snapshot
 

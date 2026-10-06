@@ -589,27 +589,13 @@ func testStaleSessionDropsWarningAcknowledgementAndReveal() async throws {
     let state = isolatedAppState(root: root, client: client)
     state.health = readyHealthStatus()
     let job = Job(id: "old-workspace", status: .succeeded)
-    func invalidatingHandler(status: Int, payload: String) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
-        { request in
-            let switched = DispatchSemaphore(value: 0)
-            Task { @MainActor in
-                // Stands in for switching workspace while the request is in flight.
-                state.invalidateSession()
-                switched.signal()
-            }
-            guard switched.wait(timeout: .now() + 2) == .success else {
-                throw ContractFailure.failed("会话失效未执行")
-            }
-            return (response(for: request, status: status), [Data(payload.utf8)])
-        }
-    }
 
-    MockURLProtocol.handler = invalidatingHandler(status: 200, payload: #"{"id":"old-workspace","status":"succeeded"}"#)
+    MockURLProtocol.handler = invalidatingHandler(state, status: 200, payload: #"{"id":"old-workspace","status":"succeeded"}"#)
     await state.acknowledgeWarnings(job)
     try expect(state.jobs.isEmpty, "旧会话的人工核对回包不得插入新工作区列表")
     try expect(state.jobFeedback[job.id] == nil, "旧会话的人工核对不得留下反馈")
 
-    MockURLProtocol.handler = invalidatingHandler(status: 500, payload: #"{"detail":"旧服务错误"}"#)
+    MockURLProtocol.handler = invalidatingHandler(state, status: 500, payload: #"{"detail":"旧服务错误"}"#)
     await state.acknowledgeWarnings(job)
     try expect(state.jobFeedback[job.id] == nil, "旧会话的人工核对错误必须丢弃")
     await state.reveal(job)
@@ -1462,26 +1448,12 @@ func testStaleSessionDropsDeleteSearchTestAndIndexRebuild() async throws {
     profile.vaultIndexEnabled = true
     state.activeWorkspace = profile
     let job = Job(id: "old-job", title: "old-title", status: .failed)
-    func invalidatingHandler(status: Int, payload: String) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
-        { request in
-            let switched = DispatchSemaphore(value: 0)
-            Task { @MainActor in
-                // Stands in for switching workspace while the request is in flight.
-                state.invalidateSession()
-                switched.signal()
-            }
-            guard switched.wait(timeout: .now() + 2) == .success else {
-                throw ContractFailure.failed("会话失效未执行")
-            }
-            return (response(for: request, status: status), [Data(payload.utf8)])
-        }
-    }
     for (status, payload) in [(200, #"{"ok":true,"provider":"bailian","message":"old-worker-ok"}"#), (500, #"{"detail":"old-worker-error"}"#)] {
         state.health = readyHealthStatus()
         state.jobs = []
         state.banner = nil
         state.jobFeedback = [:]
-        MockURLProtocol.handler = invalidatingHandler(status: status, payload: status == 200 ? "{}" : payload)
+        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: status == 200 ? "{}" : payload)
         await state.performConfirmation(.delete(job))
         try expect(state.banner == nil && state.jobFeedback.isEmpty, "旧会话的删除回包（\(status)）不得在新工作区留下横幅或反馈")
 
@@ -1490,11 +1462,11 @@ func testStaleSessionDropsDeleteSearchTestAndIndexRebuild() async throws {
         try expect(state.jobs.map(\.id) == ["old-job"], "旧会话的删除回包（\(status)）不得改动新工作区列表")
         try expect(state.banner == nil && state.jobFeedback.isEmpty, "旧会话的删除回包（\(status)）不得留下反馈")
 
-        MockURLProtocol.handler = invalidatingHandler(status: status, payload: payload)
+        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: payload)
         let result = await state.testSearch(provider: .bailian)
         try expect(result == nil, "旧会话的搜索测试结果（\(status)）不得显示，实际：\(String(describing: result))")
 
-        MockURLProtocol.handler = invalidatingHandler(status: status, payload: status == 200 ? "{}" : payload)
+        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: status == 200 ? "{}" : payload)
         await state.rebuildActiveVaultIndex()
         try expect(state.banner == nil, "旧会话的重建索引回包（\(status)）不得留下横幅，实际：\(state.banner?.message ?? "")")
     }
@@ -1725,6 +1697,24 @@ func testRepeatedFeedbackExpiresOnItsOwnTimer() async throws {
     try expect(state.jobFeedback[jobID]?.id == secondID, "第一条计时不得清掉同文案的新反馈")
     try await Task.sleep(for: .milliseconds(900))
     try expect(state.jobFeedback[jobID] == nil, "第二条应在自己的计时结束后清除")
+}
+
+/// Answers one request after invalidating `state`'s session, as a workspace
+/// switch would while the request is in flight.
+private func invalidatingHandler(
+    _ state: AppState, status: Int, payload: String
+) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
+    { request in
+        let switched = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            state.invalidateSession()
+            switched.signal()
+        }
+        guard switched.wait(timeout: .now() + 2) == .success else {
+            throw ContractFailure.failed("会话失效未执行")
+        }
+        return (response(for: request, status: status), [Data(payload.utf8)])
+    }
 }
 
 private final class LockedStatusCode: @unchecked Sendable {

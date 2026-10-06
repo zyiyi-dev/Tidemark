@@ -13,7 +13,7 @@ def test_guard_rejects_paths_outside_test_root(tmp_path: Path, monkeypatch) -> N
         require_isolated_path(tmp_path.parent / "real-vault")
 
 
-def test_guard_rejects_filesystem_root_and_home_as_test_root(tmp_path: Path, monkeypatch) -> None:
+def test_guard_rejects_root_home_and_shared_tmp_as_test_root(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("TIDEMARK_TEST_MODE", "1")
     monkeypatch.setenv("TIDEMARK_TEST_ROOT", "/")
     with pytest.raises(RuntimeError, match="文件系统根"):
@@ -21,6 +21,9 @@ def test_guard_rejects_filesystem_root_and_home_as_test_root(tmp_path: Path, mon
     monkeypatch.setenv("TIDEMARK_TEST_ROOT", str(Path.home()))
     with pytest.raises(RuntimeError, match="用户主目录"):
         require_isolated_path(Path.home() / "Documents")
+    monkeypatch.setenv("TIDEMARK_TEST_ROOT", "/tmp")
+    with pytest.raises(RuntimeError, match="共享临时目录"):
+        require_isolated_path(tmp_path)
 
 
 def test_guard_rejects_symlink_escape_and_dotdot(tmp_path: Path, monkeypatch) -> None:

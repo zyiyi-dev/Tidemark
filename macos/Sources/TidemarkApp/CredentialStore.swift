@@ -31,18 +31,6 @@ enum ModelRequestFormat: String, Codable, CaseIterable, Sendable {
     case openAIResponses = "openai_responses"
     case gemini = "gemini_generate_content"
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let value = try container.decode(String.self)
-        guard let format = Self(rawValue: value) else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "不支持的模型请求格式：\(value)"
-            )
-        }
-        self = format
-    }
-
     var label: String {
         switch self {
         case .dashscope: "阿里云百炼原生（DashScope）"

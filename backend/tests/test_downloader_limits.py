@@ -8,29 +8,18 @@ import httpx
 import pytest
 
 from app.browser_downloader import AnonymousChromeDownloader, BrowserDownloadError
-from app.downloader import (
-    SOURCE_COMPLETE_MARKER,
-    DownloadError,
-    DouyinDownloader,
-    MAX_DURATION_SECONDS,
-    MAX_MEDIA_BYTES,
-)
-from app.models import VideoMetadata
+from app.downloader import DownloadError, DouyinDownloader, MAX_DURATION_SECONDS, MAX_MEDIA_BYTES
 from tests.fakes import anonymous_chrome
 
 
-def test_downloaded_media_size_limit(tmp_path: Path) -> None:
+def test_downloaded_media_size_and_duration_limits(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.mp4"
     media.write_bytes(b"x" * 8)
-    with pytest.raises(DownloadError, match="体积超过限制"):
-        DouyinDownloader._validate_media_limits(media, duration_seconds=1, max_media_bytes=7)
-
-
-def test_downloaded_media_duration_limit(tmp_path: Path) -> None:
-    media = tmp_path / "source.mp4"
-    media.write_bytes(b"x")
     with pytest.raises(DownloadError, match="时长超过限制"):
         DouyinDownloader._validate_media_limits(media, duration_seconds=MAX_DURATION_SECONDS + 1)
+    monkeypatch.setattr("app.downloader.MAX_MEDIA_BYTES", 7)
+    with pytest.raises(DownloadError, match="体积超过限制"):
+        DouyinDownloader._validate_media_limits(media, duration_seconds=1)
 
 
 def test_extractor_metadata_is_rejected_before_download() -> None:
@@ -40,22 +29,28 @@ def test_extractor_metadata_is_rejected_before_download() -> None:
     assert check({"duration": 60, "filesize": 1024}, incomplete=False) is None
 
 
-def test_media_tool_uses_macos_homebrew_path_when_launcher_path_is_limited(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_media_tool_prefers_path_then_macos_homebrew(tmp_path: Path, monkeypatch) -> None:
     ffmpeg = tmp_path / "ffmpeg"
     ffmpeg.write_text("", encoding="utf-8")
     ffmpeg.chmod(0o755)
     monkeypatch.setattr("app.downloader.FFMPEG_BINARY_DIRECTORIES", (tmp_path,))
-    monkeypatch.setattr("app.downloader.shutil.which", lambda _name: None)
-
-    assert DouyinDownloader._find_media_tool("ffmpeg") == str(ffmpeg)
-
-
-def test_media_tool_prefers_path_over_macos_fallback(monkeypatch) -> None:
     monkeypatch.setattr("app.downloader.shutil.which", lambda _name: "/custom/bin/ffmpeg")
-
     assert DouyinDownloader._find_media_tool("ffmpeg") == "/custom/bin/ffmpeg"
+
+    monkeypatch.setattr("app.downloader.shutil.which", lambda _name: None)
+    assert DouyinDownloader._find_media_tool("ffmpeg") == str(ffmpeg)
+    assert DouyinDownloader._find_media_tool("ffprobe") is None
+
+
+def test_missing_media_tool_fails_before_any_download(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(DouyinDownloader, "_find_media_tool", staticmethod(lambda name: None if name == "ffprobe" else name))
+    downloader = DouyinDownloader("yt_dlp", fallback_enabled=True)
+    forbidden = lambda *_args: (_ for _ in ()).throw(AssertionError("缺少 ffprobe 时不得下载"))
+    monkeypatch.setattr(downloader, "_download_with_ytdlp", forbidden)
+    monkeypatch.setattr(downloader, "_download_with_browser", forbidden)
+
+    with pytest.raises(DownloadError, match="未找到 ffprobe"):
+        downloader._download_sync("https://v.douyin.com/a", tmp_path, "yt_dlp", True)
 
 
 class _MediaClient:
@@ -141,6 +136,7 @@ def test_ytdlp_filter_rejection_reports_the_limit_without_fallback(
         raise AssertionError("产品限额已拒绝时不得启动浏览器后备")
 
     monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FilteredYoutubeDL))
+    monkeypatch.setattr(DouyinDownloader, "_find_media_tool", staticmethod(lambda name: name))
     downloader = DouyinDownloader()
     monkeypatch.setattr(downloader, "_download_with_browser", forbidden_browser)
     with pytest.raises(DownloadError, match=message):
@@ -150,40 +146,24 @@ def test_ytdlp_filter_rejection_reports_the_limit_without_fallback(
 
 
 @pytest.mark.parametrize(
-    "probe",
+    ("returncode", "stdout", "message"),
     [
-        subprocess.CompletedProcess(["ffprobe"], 1, stdout="", stderr="Invalid data"),
-        subprocess.CompletedProcess(["ffprobe"], 0, stdout="", stderr=""),
-        subprocess.CompletedProcess(["ffprobe"], 0, stdout="not-json", stderr=""),
+        (1, "", "无法读取媒体信息，文件可能已损坏或格式不受支持"),
+        (0, "", "无法读取媒体信息，文件可能已损坏或格式不受支持"),
+        (0, "not-json", "无法读取媒体信息，文件可能已损坏或格式不受支持"),
+        (0, json.dumps({"format": {"duration": "4"}, "streams": [{"codec_type": "video"}]}),
+         "下载到的媒体没有音轨，可能是浏览器分段视频"),
     ],
 )
-def test_ffprobe_failure_is_not_reported_as_missing_audio(probe) -> None:
-    with pytest.raises(
-        DownloadError, match="无法读取媒体信息，文件可能已损坏或格式不受支持"
-    ) as caught:
+def test_ffprobe_failure_and_missing_audio_have_distinct_messages(returncode: int, stdout: str, message: str) -> None:
+    probe = subprocess.CompletedProcess(["ffprobe"], returncode, stdout=stdout, stderr="")
+    with pytest.raises(DownloadError) as caught:
         DouyinDownloader._duration_with_audio(probe)
-    assert "没有音轨" not in str(caught.value)
-
-
-def test_media_without_audio_stream_keeps_missing_track_message() -> None:
-    probe = subprocess.CompletedProcess(
-        ["ffprobe"],
-        0,
-        stdout=json.dumps(
-            {"format": {"duration": "4"}, "streams": [{"codec_type": "video"}]}
-        ),
-        stderr="",
-    )
-    with pytest.raises(
-        DownloadError, match="下载到的媒体没有音轨，可能是浏览器分段视频"
-    ) as caught:
-        DouyinDownloader._duration_with_audio(probe)
-    assert str(caught.value) == "下载到的媒体没有音轨，可能是浏览器分段视频"
+    assert str(caught.value) == message
 
 
 def test_ffprobe_timeout_raises_download_error(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.mp4"
-    media.write_bytes(b"x" * 2048)
 
     def fake_run(_command, **_kwargs):
         raise subprocess.TimeoutExpired(cmd=["ffprobe"], timeout=60)
@@ -200,7 +180,6 @@ def test_ffmpeg_timeout_cleans_partial_and_raises_download_error(
     tmp_path: Path, monkeypatch
 ) -> None:
     media = tmp_path / "source.mp4"
-    media.write_bytes(b"x" * 2048)
 
     def fake_run(command, **_kwargs):
         if "ffprobe" in str(command[0]):
@@ -218,13 +197,11 @@ def test_ffmpeg_timeout_cleans_partial_and_raises_download_error(
     with pytest.raises(DownloadError, match="超时"):
         DouyinDownloader()._download_sync("https://v.douyin.com/a", tmp_path, "browser", True)
     assert not (tmp_path / "audio.partial.mp3").exists()
-    assert media.is_file()
-    assert (tmp_path / SOURCE_COMPLETE_MARKER).is_file()
+    assert not any(tmp_path.glob("source.*"))
 
 
 def test_media_subprocess_calls_receive_timeouts(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.mp4"
-    media.write_bytes(b"x" * 2048)
 
     timeouts: list = []
 
@@ -252,118 +229,4 @@ def test_media_subprocess_calls_receive_timeouts(tmp_path: Path, monkeypatch) ->
     assert probe_timeout and probe_timeout > 0
     assert extract_timeout and extract_timeout > 0
     assert probe_timeout < extract_timeout
-    assert not media.exists()
-    assert not (tmp_path / SOURCE_COMPLETE_MARKER).exists()
     assert not any(tmp_path.glob("source.*"))
-
-
-def _fake_ffmpeg_run(fail_extract_times: int = 0):
-    state = {"extract": 0}
-
-    def fake_run(command, **_kwargs):
-        if "ffprobe" in str(command[0]):
-            return SimpleNamespace(
-                returncode=0,
-                stdout='{"format":{"duration":"10"},"streams":[{"codec_type":"audio"}]}',
-            )
-        state["extract"] += 1
-        if state["extract"] <= fail_extract_times:
-            Path(command[-1]).write_bytes(b"partial")
-            raise subprocess.TimeoutExpired(cmd=command, timeout=1800)
-        Path(command[-1]).write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout="")
-
-    return fake_run, state
-
-
-def test_extract_interrupt_retry_skips_network_download(
-    tmp_path: Path, monkeypatch
-) -> None:
-    media = tmp_path / "source.mp4"
-    network_calls: list[str] = []
-
-    def ytdlp(_url: str, work_dir: Path):
-        network_calls.append("yt_dlp")
-        target = work_dir / "source.mp4"
-        target.write_bytes(b"x" * 2048)
-        return {"webpage_url": "https://yt-dlp", "id": "yt_dlp", "title": "t"}, target
-
-    fake_run, _state = _fake_ffmpeg_run(fail_extract_times=1)
-    monkeypatch.setattr(DouyinDownloader, "_find_media_tool", staticmethod(lambda name: name))
-    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
-    downloader = DouyinDownloader("yt_dlp", fallback_enabled=True)
-    monkeypatch.setattr(downloader, "_download_with_ytdlp", ytdlp)
-    monkeypatch.setattr(
-        downloader,
-        "_download_with_browser",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("提取中断后不应启动浏览器")
-        ),
-    )
-
-    with pytest.raises(DownloadError, match="超时"):
-        downloader._download_sync("https://v.douyin.com/a", tmp_path, "yt_dlp", True)
-    assert network_calls == ["yt_dlp"]
-    assert media.is_file()
-    assert (tmp_path / SOURCE_COMPLETE_MARKER).is_file()
-
-    metadata, audio = downloader._download_sync("https://v.douyin.com/a", tmp_path, "yt_dlp", True)
-    assert network_calls == ["yt_dlp"]
-    assert metadata.video_id == "yt_dlp"
-    assert audio.read_bytes() == b"audio"
-    assert not media.exists()
-    assert not (tmp_path / SOURCE_COMPLETE_MARKER).exists()
-
-
-def test_inconsistent_source_marker_redownloads(tmp_path: Path, monkeypatch) -> None:
-    media = tmp_path / "source.mp4"
-    media.write_bytes(b"x" * 2048)
-    DouyinDownloader._write_source_complete_marker(
-        tmp_path,
-        media,
-        {"id": "old", "webpage_url": "https://old", "title": "old"},
-    )
-    media.write_bytes(b"y" * 2048)
-    network_calls: list[str] = []
-
-    def ytdlp(_url: str, work_dir: Path):
-        network_calls.append("yt_dlp")
-        target = work_dir / "source.mp4"
-        target.write_bytes(b"z" * 2048)
-        return {"webpage_url": "https://new", "id": "new"}, target
-
-    downloader = DouyinDownloader("yt_dlp", fallback_enabled=False)
-    monkeypatch.setattr(downloader, "_download_with_ytdlp", ytdlp)
-    monkeypatch.setattr(
-        downloader,
-        "_download_with_browser",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("标记不一致时关闭后备不得启动浏览器")
-        ),
-    )
-    monkeypatch.setattr(
-        downloader,
-        "_extract_audio",
-        lambda url, work_dir, info, downloaded: (
-            VideoMetadata(url, str(info["webpage_url"]), video_id=str(info["id"])),
-            work_dir / "audio.mp3",
-        ),
-    )
-
-    metadata, _ = downloader._download_sync("https://v.douyin.com/a", tmp_path, "yt_dlp", False)
-    assert network_calls == ["yt_dlp"]
-    assert metadata.video_id == "new"
-    marker = json.loads((tmp_path / SOURCE_COMPLETE_MARKER).read_text(encoding="utf-8"))
-    assert marker["sha256"] == DouyinDownloader._sha256_file(media)
-
-
-def test_iter_source_media_skips_symlinks_and_marker(tmp_path: Path) -> None:
-    regular = tmp_path / "source.mp4"
-    regular.write_bytes(b"abc")
-    target = tmp_path / "outside.bin"
-    target.write_bytes(b"link-target")
-    linked = tmp_path / "source.webm"
-    linked.symlink_to(target)
-    (tmp_path / SOURCE_COMPLETE_MARKER).write_text("{}", encoding="utf-8")
-    names = {path.name for path in DouyinDownloader._iter_source_media(tmp_path)}
-    assert names == {"source.mp4"}

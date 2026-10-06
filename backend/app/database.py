@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import INITIAL_CATEGORIES, settings
+from app.database_migrations import upgrade
 from app.models import ACTIVE_STATUSES, DUPLICATE_BLOCKING_STATUSES, CategorySpec, VideoMetadata
 from app.workspace import WorkspaceCategory, load_workspace_categories
 
@@ -53,8 +54,6 @@ CREATE TABLE IF NOT EXISTS categories (
     normalized_path TEXT NOT NULL UNIQUE,
     parent_path TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL,
-    include_rules_json TEXT NOT NULL DEFAULT '[]',
-    exclude_rules_json TEXT NOT NULL DEFAULT '[]',
     source TEXT NOT NULL,
     status TEXT NOT NULL,
     creation_reason TEXT NOT NULL DEFAULT '',
@@ -63,7 +62,7 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 CREATE INDEX IF NOT EXISTS idx_categories_status ON categories(status);
 """
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 SQLITE_CONNECT_TIMEOUT_SECONDS = 30
 _ACTIVE_STATUS_SQL = ",".join(f"'{status}'" for status in sorted(ACTIVE_STATUSES))
@@ -271,8 +270,17 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             existing_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if existing_version not in (0, SCHEMA_VERSION):
+            if existing_version > SCHEMA_VERSION:
                 raise RuntimeError("任务数据库版本与当前 App 不一致，拒绝打开")
+            if 0 < existing_version < SCHEMA_VERSION:
+                # One transaction: the raise rolls back every step, version included.
+                conn.execute("BEGIN IMMEDIATE")
+                upgrade(conn, existing_version, SCHEMA_VERSION)
+                if _table_layouts(conn) != _SCHEMA_LAYOUTS:
+                    raise RuntimeError("任务数据库版本与当前 App 不一致，拒绝打开")
+                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                conn.commit()
+                existing_version = SCHEMA_VERSION
             # CREATE TABLE IF NOT EXISTS keeps an existing table as it is, so a
             # version-0 file with older tables must not be stamped current. Only
             # version 0 (a first start that stopped early) may still lack tables.
@@ -294,12 +302,6 @@ class Database:
                     "UPDATE jobs SET cleanup_pending=1, "
                     "cleanup_error='上次临时文件清理被服务退出中断，可再次清理', "
                     f"{_TOUCH_UNLESS_FAILED} WHERE cleanup_pending=2",
-                    (now,),
-                )
-                conn.execute(
-                    "UPDATE jobs SET cleanup_pending=1, "
-                    "cleanup_error='上次重试准备被服务退出中断，可再次重试', "
-                    f"{_TOUCH_UNLESS_FAILED} WHERE cleanup_pending=3",
                     (now,),
                 )
             self._seed_categories(conn)
@@ -380,16 +382,14 @@ class Database:
             conn.execute("DELETE FROM categories WHERE normalized_path=?", (normalized_path,))
             conn.execute(
                 "INSERT INTO categories "
-                "(path, normalized_path, parent_path, description, include_rules_json, "
-                "exclude_rules_json, source, status, creation_reason, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+                "(path, normalized_path, parent_path, description, "
+                "source, status, creation_reason, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
                 (
                     spec.path,
                     normalized_path,
                     spec.parent_path,
                     spec.description,
-                    json.dumps(spec.include_rules, ensure_ascii=False),
-                    json.dumps(spec.exclude_rules, ensure_ascii=False),
                     spec.source,
                     spec.creation_reason,
                     now,
@@ -555,30 +555,8 @@ class Database:
             expected_statuses,
         )
 
-    def claim_job_retry(self, job_id: str) -> dict[str, Any] | None:
-        """Reserve retry preparation before recreating its work directory."""
-        now = utc_now()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if row is None:
-                raise KeyError(job_id)
-            cursor = conn.execute(
-                f"UPDATE jobs SET cleanup_pending=3, {_TOUCH_UNLESS_FAILED} WHERE id=? "
-                "AND status IN ('failed','needs_action') AND cleanup_pending IN (0,1) AND deleted_at=''",
-                (now, job_id),
-            )
-            conn.commit()
-        return self._decode(row) if cursor.rowcount == 1 else None
-
-    def finish_job_retry_claim(
-        self,
-        job_id: str,
-        expected_status: str,
-        *,
-        details: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """Queue only the terminal job whose retry preparation is still owned."""
+    def queue_job_retry(self, job_id: str, *, details: dict[str, Any]) -> dict[str, Any] | None:
+        """Requeue a terminal job unless a cleanup owns it or it was deleted."""
         values = self._prepare_job_fields(
             {
                 "status": "queued",
@@ -591,24 +569,9 @@ class Database:
             }
         )
         return self._update_job_returning(
-            job_id, values, " AND status=? AND cleanup_pending=3", (expected_status,)
-        )
-
-    def rollback_job_retry_claim(
-        self,
-        job_id: str,
-        expected_status: str,
-        *,
-        cleanup_pending: int,
-    ) -> dict[str, Any] | None:
-        """Restore the prior cleanup flag when retry directory preparation fails."""
-        if cleanup_pending not in {0, 1}:
-            raise ValueError("retry rollback cleanup_pending must be 0 or 1")
-        values = self._prepare_job_fields(
-            {"cleanup_pending": cleanup_pending}, touch=expected_status != "failed"
-        )
-        return self._update_job_returning(
-            job_id, values, " AND status=? AND cleanup_pending=3", (expected_status,)
+            job_id,
+            values,
+            " AND status IN ('failed','needs_action') AND cleanup_pending IN (0,1) AND deleted_at=''",
         )
 
     def claim_job_cleanup(self, job_id: str) -> dict[str, Any] | None:
@@ -902,14 +865,10 @@ class Database:
 
     @classmethod
     def _decode_category(cls, row: sqlite3.Row) -> CategorySpec:
-        include_rules = cls._load_json(row["include_rules_json"], [])
-        exclude_rules = cls._load_json(row["exclude_rules_json"], [])
         return CategorySpec(
             path=str(row["path"]),
             parent_path=str(row["parent_path"] or ""),
             description=str(row["description"] or ""),
-            include_rules=[str(item) for item in include_rules],
-            exclude_rules=[str(item) for item in exclude_rules],
             source=str(row["source"]),
             status=str(row["status"]),
             creation_reason=str(row["creation_reason"] or ""),

@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+import pytest
+
 from app.config import settings
 from app.models import (
     Analysis,
@@ -28,9 +30,6 @@ from app.search_tools import normalize_url
 from app.vault_index import RetrievedNote
 
 
-def test_analysis_token_budget_supports_structured_long_transcripts() -> None:
-    assert settings.analysis_max_tokens == 8_000
-
 def test_staging_metadata_is_serialized_as_valid_yaml() -> None:
     staging = staging_note(
         VideoMetadata(
@@ -45,30 +44,18 @@ def test_staging_metadata_is_serialized_as_valid_yaml() -> None:
     assert parsed["author"] == "作者\n第二行"
     assert parsed["source"].endswith('name="quoted"')
 
-def test_staging_note_omits_generic_douyin_title() -> None:
+@pytest.mark.parametrize("title", ["抖音视频", "等待获取视频标题"])
+def test_staging_note_omits_generic_or_placeholder_video_title(title: str) -> None:
     staging = staging_note(
         VideoMetadata(
             source_url="https://v.douyin.com/a",
             canonical_url="https://www.douyin.com/video/123",
-            title="抖音视频",
+            title=title,
         ),
         TranscriptionResult.from_text("足够长的字幕内容"),
     )
 
-    assert "视频标题：抖音视频" not in staging
-
-
-def test_staging_note_omits_placeholder_video_title() -> None:
-    staging = staging_note(
-        VideoMetadata(
-            source_url="https://v.douyin.com/a",
-            canonical_url="https://www.douyin.com/video/123",
-            title="等待获取视频标题",
-        ),
-        TranscriptionResult.from_text("足够长的字幕内容"),
-    )
-
-    assert "等待获取视频标题" not in staging
+    assert title not in staging
     assert "视频标题：" not in staging
 
 
@@ -152,6 +139,8 @@ PRIVATE_IRRELEVANT_MARKER
     assert "已知专名" in prompt
     assert "低置信" in prompt
     assert "相关笔记摘录" not in prompt
+    assert "proposed_title 必须根据字幕提炼" in prompt
+    assert "等待获取视频标题" in prompt
 
 
 def test_default_note_policy_covers_analysis_and_render_excerpts() -> None:
@@ -191,12 +180,6 @@ def test_render_system_prompt_forbids_body_timecodes() -> None:
     assert "等待获取视频标题" in prompt
     assert "视频中已出现的细节不得因未核实或流程提示而省略" in prompt
     assert "质量提示 Callout" in prompt
-
-
-def test_analysis_prompt_forbids_placeholder_title() -> None:
-    prompt = analysis_system_prompt("# 视频字幕深度整理\n## 分类\n只能选择已有目录。")
-    assert "proposed_title 必须根据字幕提炼" in prompt
-    assert "等待获取视频标题" in prompt
 
 
 def test_render_prompt_forbids_asserting_unverified_critical_claims() -> None:

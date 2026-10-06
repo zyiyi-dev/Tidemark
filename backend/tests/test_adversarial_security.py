@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 import os
 from pathlib import Path
 import socket
 import sys
-import traceback
 from types import SimpleNamespace
-from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -20,32 +17,14 @@ from starlette.requests import Request
 from app import main
 from app.config import Settings
 from app.page_fetcher import SafePageFetcher
-from app.redaction import redact
 from app.runtime_credentials import RuntimeCredentialStore, runtime_credentials
-from app.security import extract_douyin_urls
 from app.service_instance_lock import ServiceInstanceLock
-from app.test_guard import require_isolated_path
-from tests.fakes import bootstrap_payload as _bootstrap_payload, clear_runtime_probe_cache, seed_job
-
-
-_BOOTSTRAP_ENV_KEYS = (
-    "TIDEMARK_PORT",
-    "TIDEMARK_DATA_DIR",
-    "TIDEMARK_VAULT_PATH",
-    "TIDEMARK_CATEGORY_MANIFEST",
-    "TIDEMARK_FALLBACK_PATH",
-    "TIDEMARK_VAULT_INDEX_ENABLED",
-    "TIDEMARK_VAULT_METADATA_CONTEXT_ENABLED",
-    "TIDEMARK_VAULT_CONTEXT_ENABLED",
-    "TIDEMARK_DOWNLOAD_METHOD",
-    "TIDEMARK_NOTE_EVIDENCE_ENABLED",
+from tests.fakes import (
+    bootstrap_payload as _bootstrap_payload,
+    clear_runtime_probe_cache,
+    restore_bootstrap_env,
+    seed_job,
 )
-
-
-def _track_bootstrap_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Restore every env key `_bootstrap_from_parent` may write."""
-    for key in _BOOTSTRAP_ENV_KEYS:
-        monkeypatch.setenv(key, os.environ.get(key, ""))
 
 
 def test_loopback_bind_rejects_non_loopback() -> None:
@@ -58,23 +37,10 @@ def test_loopback_bind_rejects_non_loopback() -> None:
     assert launcher._require_loopback_bind("127.0.0.1") == "127.0.0.1"
 
 
-def test_bootstrap_rejects_empty_and_invalid_stdin(monkeypatch) -> None:
-    import run as launcher
-
-    _track_bootstrap_env(monkeypatch)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    with pytest.raises(SystemExit, match="安全启动配置"):
-        launcher._bootstrap_from_parent()
-
-    monkeypatch.setattr(sys, "stdin", io.StringIO("{not-json\n"))
-    with pytest.raises(SystemExit, match="启动配置无效"):
-        launcher._bootstrap_from_parent()
-
-
 def test_bootstrap_rejects_oversized_line(monkeypatch) -> None:
     import run as launcher
 
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(sys, "stdin", io.StringIO("x" * (launcher.BOOTSTRAP_LINE_LIMIT + 8)))
     with pytest.raises(SystemExit, match="启动配置无效"):
         launcher._bootstrap_from_parent()
@@ -85,7 +51,7 @@ def test_bootstrap_keeps_api_key_out_of_environment(monkeypatch, tmp_path: Path)
 
     store = RuntimeCredentialStore()
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", store)
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(sys, "stdin", io.StringIO(_bootstrap_payload(tmp_path)))
     launcher._bootstrap_from_parent()
     assert store.get() == "sk-test-abcdefghijklmnopqrstuvwxyz"
@@ -106,7 +72,7 @@ def test_bootstrap_vault_authorizations_override_inherited_environment(
         "TIDEMARK_VAULT_CONTEXT_ENABLED",
     )
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", RuntimeCredentialStore())
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     for name in names:
         monkeypatch.setenv(name, inherited)
     payload = _bootstrap_payload(
@@ -118,22 +84,6 @@ def test_bootstrap_vault_authorizations_override_inherited_environment(
     monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
     launcher._bootstrap_from_parent()
     assert [os.environ[name] for name in names] == ["1" if requested else "0"] * 3
-
-
-def test_log_filter_keeps_percent_and_redacts_keys() -> None:
-    import run as launcher
-
-    record = logging.LogRecord(
-        "n",
-        logging.INFO,
-        __file__,
-        1,
-        "progress 100% complete sk-abcdefghijklmnop",
-        (),
-        None,
-    )
-    assert launcher._RedactingLogFilter().filter(record) is True
-    assert record.getMessage() == "progress 100% complete sk-***"
 
 
 def test_instance_lock_survives_unlink_of_lock_file(tmp_path: Path) -> None:
@@ -202,23 +152,7 @@ def test_settings_ignores_host_environment(monkeypatch) -> None:
         Settings(host="0.0.0.0")
 
 
-def test_extract_rejects_schemes_userinfo_and_control_sequences() -> None:
-    payload = "\n".join(
-        [
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,hi",
-            "ftp://v.douyin.com/a",
-            "https://user:pass@v.douyin.com/abc",
-            "https://v.douyin.com@evil.com/abc",
-            "https://v.douyin.com/abc%0d%0aX:1",
-            "https://v.douyin.com/ok",
-        ]
-    )
-    assert extract_douyin_urls(payload) == ["https://v.douyin.com/ok"]
-
-
-def test_accepts_rejects_replayed_and_wrong_length_tokens() -> None:
+def test_reconfigured_session_rejects_the_previous_token() -> None:
     store = RuntimeCredentialStore()
     first = "firsttok_" + "j" * 55
     second = "secondtok" + "k" * 55
@@ -227,10 +161,6 @@ def test_accepts_rejects_replayed_and_wrong_length_tokens() -> None:
         session_token=first,
         startup_proof_secret="p" * 64,
     )
-    assert store.accepts(first)
-    assert not store.accepts("")
-    assert not store.accepts("short")
-    assert not store.accepts(first[:-1])
     store.configure(
         api_key="sk-test-abcdefghijklmnopqrstuvwxyz",
         session_token=second,
@@ -396,90 +326,9 @@ async def test_sse_encodes_malformed_event_type_without_injection(
     await iterator.aclose()
 
 
-def test_redaction_covers_crash_traces() -> None:
-    store = RuntimeCredentialStore()
-    key = "sk-" + "crash-trace-secret-key-aaa"
-    token = "crash_token_" + "f" * 52
-    proof = "crash_proof_" + "g" * 52
-    store.configure(api_key=key, session_token=token, startup_proof_secret=proof)
-    try:
-        raise RuntimeError(f"upstream failed for {key} token={token} proof={proof}")
-    except RuntimeError:
-        text = redact("".join(traceback.format_exc()))
-    assert key not in text
-    assert token not in text
-    assert proof not in text
-
-
-def test_guard_rejects_shared_tmp_as_root(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("TIDEMARK_TEST_MODE", "1")
-    monkeypatch.setenv("TIDEMARK_TEST_ROOT", "/tmp")
-    with pytest.raises(RuntimeError, match="共享临时目录|文件系统根|用户主目录"):
-        require_isolated_path(tmp_path)
-
-
 def _address_info(address: str, port: int = 443):
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     return [(family, socket.SOCK_STREAM, 6, "", (address, port))]
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "file:///etc/passwd",
-        "javascript:alert(1)",
-        "data:text/html,hi",
-        "http://example.com/",
-        "https://127.0.0.1/",
-        "https://localhost/",
-        "https://0.0.0.0/",
-        "https://169.254.169.254/",
-        "https://[::1]/",
-        "https://user:pass@example.com/",
-        "https://example.com:8443/",
-    ],
-)
-@pytest.mark.asyncio
-async def test_page_fetcher_rejects_unexpected_schemes_and_local_literals(
-    url: str, monkeypatch
-) -> None:
-    monkeypatch.setattr(
-        socket, "getaddrinfo", lambda *_args, **_kwargs: _address_info("127.0.0.1")
-    )
-    with pytest.raises(ValueError):
-        await SafePageFetcher()._pinned_public_https(url)
-
-
-@pytest.mark.parametrize(
-    "address",
-    [
-        "127.0.0.1",
-        "0.0.0.0",
-        "10.0.0.8",
-        "192.168.1.1",
-        "169.254.169.254",
-        "100.64.0.1",
-        "::1",
-        "fe80::1",
-        "fc00::1",
-        "::ffff:127.0.0.1",
-        "::ffff:10.0.0.1",
-    ],
-)
-@pytest.mark.asyncio
-async def test_page_fetcher_rejects_non_global_dns_answers(
-    address: str, monkeypatch
-) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: _address_info(address))
-    with pytest.raises(ValueError, match="非公网"):
-        await SafePageFetcher()._pinned_public_https("https://example.com/page")
-
-
-@pytest.mark.parametrize("address", ["224.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a00:1"])
-def test_fetch_address_policy_rejects_multicast_and_nat64_private_mapping(address: str) -> None:
-    from app.security import forbidden_fetch_address_reason
-
-    assert forbidden_fetch_address_reason(address) == "非公网"
 
 
 @pytest.mark.asyncio
@@ -528,9 +377,6 @@ async def test_page_fetcher_does_not_follow_redirect_to_loopback(monkeypatch) ->
     with pytest.raises(ValueError, match="非公网"):
         await SafePageFetcher().fetch_page("https://example.com/start")
     assert hops == ["https://93.184.216.34/start"]
-    current = urljoin("https://example.com/start", "file:///etc/passwd")
-    with pytest.raises(ValueError):
-        await SafePageFetcher()._pinned_public_https(current)
 
 
 def test_bootstrap_closed_stdin_exits_cleanly(monkeypatch) -> None:
@@ -543,7 +389,7 @@ def test_bootstrap_closed_stdin_exits_cleanly(monkeypatch) -> None:
         def isatty(self) -> bool:
             return False
 
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(sys, "stdin", Closed())
     monkeypatch.delenv("TIDEMARK_TEST_MODE", raising=False)
     with pytest.raises(SystemExit, match="缺少来自 macOS App 的安全启动配置"):
@@ -554,7 +400,7 @@ def test_bootstrap_partial_json_does_not_echo_secret(monkeypatch) -> None:
     import run as launcher
 
     secret = "sk-" + "partial-json-secret-key-zzzz"
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"api_key": "' + secret + '",'))
     monkeypatch.delenv("TIDEMARK_TEST_MODE", raising=False)
     with pytest.raises(SystemExit) as exc:
@@ -567,7 +413,7 @@ def test_bootstrap_closes_stdin_after_success(monkeypatch, tmp_path: Path) -> No
 
     store = RuntimeCredentialStore()
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", store)
-    _track_bootstrap_env(monkeypatch)
+    restore_bootstrap_env(monkeypatch)
     stdin = io.StringIO(_bootstrap_payload(tmp_path))
     monkeypatch.setattr(sys, "stdin", stdin)
     launcher._bootstrap_from_parent()

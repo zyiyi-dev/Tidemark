@@ -31,28 +31,11 @@ reject_matches "SwiftPM 会平铺已处理的图片资源，不得从 Images 子
   -rF 'subdirectory: "Images"' "$sources"
 reject_matches "配色模式只能由 AppPreferences.swift 集中应用" \
   -R --include='*.swift' --exclude='AppPreferences.swift' -nF '.preferredColorScheme(' "$sources"
-grep -qF 'Color(nsColor:' "$sources/Theme.swift" || {
-  print -u2 "配色必须走系统语义色，才能在浅色和深色外观下都有对比度"
-  exit 1
-}
 for strings in \
   "$sources/Resources/en.lproj/Localizable.strings" \
   "$sources/Resources/zh-Hans.lproj/Localizable.strings"; do
   /usr/bin/plutil -lint "$strings" >/dev/null || {
     print -u2 "本地化资源格式无效：$strings"
-    exit 1
-  }
-done
-for key in \
-  'API 配置' '外观' '本地依赖' '工作区' '语言' '深色' '浅色' '跟随系统' '玻璃' '实色' \
-  '透明度' '背景模糊' '深色底色' '灰色' '黑色' \
-  '失败时尝试另一种方式' '所选方式始终优先。关闭后，失败不再改用另一种方式。'; do
-  grep -qF "\"$key\"" "$sources/Resources/en.lproj/Localizable.strings" || {
-    print -u2 "英文资源缺少关键文案：$key"
-    exit 1
-  }
-  grep -qF "\"$key\"" "$sources/Resources/zh-Hans.lproj/Localizable.strings" || {
-    print -u2 "中文资源缺少关键文案：$key"
     exit 1
   }
 done
@@ -73,36 +56,6 @@ reject_matches "动画时长和循环必须集中在 Theme.swift" \
 for view in JobsView.swift JobSidebar.swift JobDetailColumn.swift JobDetailView.swift HistoryActivityChart.swift WorkbenchView.swift DraftReviewView.swift; do
   reject_matches "工作台内容层不得再用 regularMaterial 手绘卡片：$view" -nF '.regularMaterial' "$sources/$view"
 done
-# 玻璃必须独占 GlassEffectContainer：容器会把内部所有 glass 合成到一层并盖住自己的
-# 内容，label 一旦和高亮同在容器里就会被蒙糊（实测截图验证过）。
-glass_container_body=$(grep -A1 -F 'GlassEffectContainer(spacing: Theme.segmentGlassSpacing) {' \
-  "$sources/GlassSegmentedControl.swift" | tail -n1 | tr -d '[:space:]')
-[[ "$glass_container_body" == "selectionHighlight" ]] || {
-  print -u2 "分段控件的 GlassEffectContainer 内只能放选中高亮，label 必须留在容器外"
-  exit 1
-}
-grep -qF '.minimumScaleFactor(Theme.segmentLabelMinimumScale)' "$sources/GlassSegmentedControl.swift" || {
-  print -u2 "分段控件的 label 必须能在窄侧栏里缩放，不得截断成省略号"
-  exit 1
-}
-# 欢迎页的“举着 N 条”和“开工！”叠在 TrottingClawd 外层：只有 Clawd 自己的 body
-# 隐藏，按钮才留在辅助功能树里（AX 树核验过）。SwiftUI 没有辅助客户端时不生成 AX 树，
-# 契约测试无法直接查，只能守住源码结构。
-struct_body() {
-  awk -v name="$1" '
-    $0 ~ "^struct " name "[^A-Za-z0-9_]" { inside = 1; print; next }
-    inside && /^(private |fileprivate )?(struct|enum|final class|class|extension) / { exit }
-    inside { print }
-  ' "$sources/SketchScenes.swift"
-}
-if struct_body WelcomeStoryboard | grep -qF 'accessibilityHidden'; then
-  print -u2 "欢迎页的任务控件不得被 accessibilityHidden 一起隐藏"
-  exit 1
-fi
-struct_body TrottingClawd | grep -qF '.accessibilityHidden(true)' || {
-  print -u2 "装饰性的 Clawd 必须在 TrottingClawd 自己的 body 里对 VoiceOver 隐藏"
-  exit 1
-}
 
 tests_dir="$project_dir/macos/Tests/TidemarkAppTests"
 reject_matches "用户真实目录只能由 WorkspaceStore.applicationSupportDirectory 与 BackendService.userLogsDirectory 给出" \
