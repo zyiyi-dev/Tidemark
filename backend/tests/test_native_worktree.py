@@ -59,20 +59,6 @@ def test_check_worktree_rejects_env_files_whatever_they_hold(tmp_path: Path) -> 
     assert ".envrc" not in errors
 
 
-def test_gitignore_covers_env_files(tmp_path: Path) -> None:
-    repo = _git_repo(tmp_path)
-    shutil.copy2(ROOT / ".gitignore", repo / ".gitignore")
-    names = [".env", "backend/app/resources/.env.local", ".env.production"]
-    result = subprocess.run(
-        ["git", "check-ignore", "--no-index", *names],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.stdout.split() == names
-
-
 def test_gitignore_covers_every_category_the_gates_reject(tmp_path: Path) -> None:
     check_worktree = _load_check_worktree()
     repo = _git_repo(tmp_path)
@@ -80,6 +66,7 @@ def test_gitignore_covers_every_category_the_gates_reject(tmp_path: Path) -> Non
     names = [f"backend/app/resources/sample{suffix}" for suffix in sorted(check_worktree.FORBIDDEN_SUFFIXES)]
     names += [f"backend/app/resources/{name}" for name in sorted(check_worktree.FORBIDDEN_NAMES)]
     names += [f"backend/app/{part}/sample.txt" for part in sorted(check_worktree.FORBIDDEN_PARTS)]
+    names += [".env", "backend/app/resources/.env.local", ".env.production"]
     names += [
         f"backend/app/resources/workbench.{base}-{sidecar}"
         for base in ("sqlite3", "sqlite", "db")
@@ -194,6 +181,35 @@ def _source_reject_script(*arguments: str, path_prefix: Path | None = None) -> s
     )
 
 
+def _stage(source: Path, app: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "zsh",
+            "-c",
+            'set -euo pipefail; source "$1"; stage_backend_package "$2" "$3"',
+            "zsh",
+            str(ROOT / "scripts/stage_backend_package.zsh"),
+            str(source),
+            str(app / "Contents/Resources/Backend/app"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _scan(app: Path, path_prefix: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return _source_reject_script(
+        "reject_release_content",
+        str(app),
+        "logs-msg",
+        "bytecode",
+        "secrets-msg",
+        "private-msg",
+        path_prefix=path_prefix,
+    )
+
+
 def test_reject_if_found_fails_closed_when_find_errors(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -217,14 +233,7 @@ def test_release_content_scan_uses_caller_messages(tmp_path: Path) -> None:
     app = tmp_path / "App.app" / "Contents"
     app.mkdir(parents=True)
     (app / "credentials.json").write_text("{}\n", encoding="utf-8")
-    secret = _source_reject_script(
-        "reject_release_content",
-        str(app.parent),
-        "logs",
-        "bytecode",
-        "secrets-msg",
-        "private-msg",
-    )
+    secret = _scan(app.parent)
     assert secret.returncode == 1
     assert "secrets-msg" in secret.stderr
 
@@ -232,42 +241,21 @@ def test_release_content_scan_uses_caller_messages(tmp_path: Path) -> None:
         bundle = tmp_path / f"Env{name}.app" / "Contents" / "Resources"
         bundle.mkdir(parents=True)
         (bundle / name).write_text("PASSWORD=hunter2\n", encoding="utf-8")
-        env_file = _source_reject_script(
-            "reject_release_content",
-            str(bundle.parent.parent),
-            "logs",
-            "bytecode",
-            "secrets-msg",
-            "private-msg",
-        )
+        env_file = _scan(bundle.parent.parent)
         assert env_file.returncode == 1, name
         assert "secrets-msg" in env_file.stderr, name
 
     private = tmp_path / "Private.app"
     private.mkdir()
     (private / "note.txt").write_text("path /Users/example\n", encoding="utf-8")
-    leaked = _source_reject_script(
-        "reject_release_content",
-        str(private),
-        "logs",
-        "bytecode",
-        "secrets-msg",
-        "private-msg",
-    )
+    leaked = _scan(private)
     assert leaked.returncode == 1
     assert "private-msg" in leaked.stderr
 
     clean = tmp_path / "Clean.app"
     clean.mkdir()
     (clean / "note.txt").write_text("public\n", encoding="utf-8")
-    ok = _source_reject_script(
-        "reject_release_content",
-        str(clean),
-        "logs",
-        "bytecode",
-        "secrets-msg",
-        "private-msg",
-    )
+    ok = _scan(clean)
     assert ok.returncode == 0
     assert ok.stderr == ""
 
@@ -280,15 +268,7 @@ def test_release_content_scan_fails_closed_when_grep_errors(tmp_path: Path) -> N
     grep.chmod(0o755)
     app = tmp_path / "empty.app"
     app.mkdir()
-    result = _source_reject_script(
-        "reject_release_content",
-        str(app),
-        "logs",
-        "bytecode",
-        "secrets-msg",
-        "private-msg",
-        path_prefix=bin_dir,
-    )
+    result = _scan(app, path_prefix=bin_dir)
     assert result.returncode == 1
     assert "内容扫描失败" in result.stderr
     assert "private-msg" not in result.stderr
@@ -317,34 +297,14 @@ def test_release_content_scan_rejects_ignored_keys_and_sqlite_sidecars(tmp_path:
             )
             assert ignored.returncode == 0, name
         app = tmp_path / name / "Tidemark.app"
-        staged = subprocess.run(
-            [
-                "zsh",
-                "-c",
-                'set -euo pipefail; source "$1"; stage_backend_package "$2" "$3"',
-                "zsh",
-                str(ROOT / "scripts/stage_backend_package.zsh"),
-                str(source),
-                str(app / "Contents/Resources/Backend/app"),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        staged = _stage(source, app)
         assert staged.returncode == 0, staged.stderr
         planted = app / "Contents/Resources/Backend/app/resources" / name
         assert not planted.exists(), name
         # The scan still refuses the file wherever it comes from.
         planted.parent.mkdir(parents=True, exist_ok=True)
         planted.write_bytes(b"\x00fake\x00")
-        result = _source_reject_script(
-            "reject_release_content",
-            str(app),
-            "logs",
-            "bytecode",
-            "secrets-msg",
-            "private-msg",
-        )
+        result = _scan(app)
         assert result.returncode == 1, name
         assert "secrets-msg" in result.stderr, name
 
@@ -360,34 +320,6 @@ _POISONED_RESOURCES = (
     "CLAUDE.md",
     "CLAUDE.local.md",
 )
-
-
-def _stage(source: Path, app: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            "zsh",
-            "-c",
-            'set -euo pipefail; source "$1"; stage_backend_package "$2" "$3"',
-            "zsh",
-            str(ROOT / "scripts/stage_backend_package.zsh"),
-            str(source),
-            str(app / "Contents/Resources/Backend/app"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _scan(app: Path) -> subprocess.CompletedProcess[str]:
-    return _source_reject_script(
-        "reject_release_content",
-        str(app),
-        "logs-msg",
-        "bytecode",
-        "secrets-msg",
-        "private-msg",
-    )
 
 
 def test_backend_staging_ships_only_modules_and_policy_resources(tmp_path: Path) -> None:

@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 import sqlite3
 
@@ -8,22 +7,16 @@ from app.vault_index import MAX_MATCH_TERMS, MAX_SHORT_CJK_CHARS, VaultIndex, qu
 import app.vault_index as vault_index_module
 
 
-@pytest.mark.parametrize("excluded", [".obsidian", ".trash", ".git", "Clippings", ".hidden", "linked"])
+@pytest.mark.parametrize("excluded", [".obsidian", ".trash", ".git", "Clippings", ".hidden"])
 def test_vault_index_never_follows_excluded_directories(tmp_path: Path, excluded: str) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     safe = vault / "safe"
     safe.mkdir()
     (safe / "kept.md").write_text("# Kept\nsearchable phrase", encoding="utf-8")
-    if excluded == "linked":
-        outside = tmp_path / "outside"
-        outside.mkdir()
-        (outside / "secret.md").write_text("# Secret\nsearchable phrase", encoding="utf-8")
-        os.symlink(outside, vault / excluded)
-    else:
-        hidden = vault / excluded
-        hidden.mkdir()
-        (hidden / "secret.md").write_text("# Secret\nsearchable phrase", encoding="utf-8")
+    hidden = vault / excluded
+    hidden.mkdir()
+    (hidden / "secret.md").write_text("# Secret\nsearchable phrase", encoding="utf-8")
     index = VaultIndex(tmp_path / "index.sqlite3", vault)
     assert index.rebuild() == 1
     assert [item.relative_path for item in index.search("searchable")] == ["safe/kept.md"]

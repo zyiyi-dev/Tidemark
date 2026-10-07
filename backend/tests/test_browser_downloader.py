@@ -80,26 +80,31 @@ def test_aweme_json_requires_numeric_target_id() -> None:
     assert check("https://evil.example/aweme/detail/?aweme_id=123", "application/json") is None
 
 
-def test_api_details_provide_title_when_page_metadata_has_not_rendered() -> None:
+@pytest.mark.parametrize(
+    ("detail", "base64_encoded", "title"),
+    [
+        # The API title stands in when page metadata has not rendered.
+        ({"desc": "作品原始标题"}, False, "作品原始标题"),
+        ({"desc": "", "preview_title": "", "share_info": {"share_title": "分享标题也能当作品文案"}}, False, "分享标题也能当作品文案"),
+        ({"desc": "base64 里的作品文案"}, True, "base64 里的作品文案"),
+    ],
+)
+def test_api_details_provide_media_url_and_title(detail: dict, base64_encoded: bool, title: str) -> None:
     body = {
         "aweme_detail": {
             "aweme_id": "123",
-            "desc": "作品原始标题",
             "author": {"nickname": "作者"},
-            "video": {
-                "play_addr": {
-                    "url_list": ["https://v3.douyinvod.com/video/full.mp4"]
-                }
-            },
+            "video": {"play_addr": {"url_list": ["https://v3.douyinvod.com/video/full.mp4"]}},
+            **detail,
         }
     }
 
     media_url, metadata = AnonymousChromeDownloader._extract_api_details(
-        response_body_cdp(body), "request", "123"
+        response_body_cdp(body, base64_encoded=base64_encoded), "request", "123"
     )
 
     assert media_url == "https://v3.douyinvod.com/video/full.mp4"
-    assert metadata == {"title": "作品原始标题", "description": "作品原始标题", "author": "作者"}
+    assert metadata == {"title": title, "description": title, "author": "作者"}
 
 
 def test_api_title_beats_generic_page_title() -> None:
@@ -120,50 +125,6 @@ def test_empty_api_metadata_does_not_erase_existing_title() -> None:
     )
     assert overwritten["title"] == "更完整的作品原始标题"
     assert overwritten["author"] == "作者"
-
-
-def test_share_title_fills_in_when_desc_is_empty() -> None:
-    body = {
-        "aweme_detail": {
-            "aweme_id": "123",
-            "desc": "",
-            "preview_title": "",
-            "share_info": {"share_title": "分享标题也能当作品文案"},
-            "author": {"nickname": "作者"},
-            "video": {
-                "play_addr": {
-                    "url_list": ["https://v3.douyinvod.com/video/full.mp4"]
-                }
-            },
-        }
-    }
-
-    media_url, metadata = AnonymousChromeDownloader._extract_api_details(
-        response_body_cdp(body), "request", "123"
-    )
-    assert media_url == "https://v3.douyinvod.com/video/full.mp4"
-    assert metadata["title"] == "分享标题也能当作品文案"
-
-
-def test_base64_api_body_still_yields_title() -> None:
-    payload = {
-        "aweme_detail": {
-            "aweme_id": "123",
-            "desc": "base64 里的作品文案",
-            "author": {"nickname": "作者"},
-            "video": {
-                "play_addr": {
-                    "url_list": ["https://v3.douyinvod.com/video/full.mp4"]
-                }
-            },
-        }
-    }
-
-    media_url, metadata = AnonymousChromeDownloader._extract_api_details(
-        response_body_cdp(payload, base64_encoded=True), "request", "123"
-    )
-    assert media_url == "https://v3.douyinvod.com/video/full.mp4"
-    assert metadata["title"] == "base64 里的作品文案"
 
 
 def test_cdp_command_buffers_events_received_before_its_response() -> None:

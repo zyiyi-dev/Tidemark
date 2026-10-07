@@ -7,30 +7,7 @@ from app.main import API_VERSION, APP_ID, _probe_runtime_tools
 from tests.fakes import clear_runtime_probe_cache
 
 
-def test_health_exposes_stable_native_client_identity(monkeypatch) -> None:
-    monkeypatch.setattr(main.runtime_credentials, "get", lambda: None)
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
-    monkeypatch.setattr(main, "CHROME_PATHS", ())
-    clear_runtime_probe_cache()
-
-    response = asyncio.run(main.settings_status())
-
-    assert response["app_id"] == APP_ID
-    assert response["api_version"] == API_VERSION
-
-
-def test_health_reads_only_parent_supplied_memory_credentials(monkeypatch) -> None:
-    monkeypatch.setattr(main.runtime_credentials, "get", lambda: None)
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
-    monkeypatch.setattr(main, "CHROME_PATHS", ())
-    clear_runtime_probe_cache()
-
-    response = asyncio.run(main.settings_status())
-
-    assert response["credential_configured"] is False
-
-
-def test_health_returns_startup_proof_only_for_a_bounded_challenge(monkeypatch) -> None:
+def test_health_reports_identity_memory_credentials_and_startup_proof(monkeypatch) -> None:
     monkeypatch.setattr(main.runtime_credentials, "get", lambda: None)
     monkeypatch.setattr(main.runtime_credentials, "startup_proof", lambda challenge: f"proof:{challenge}")
     monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
@@ -39,6 +16,9 @@ def test_health_returns_startup_proof_only_for_a_bounded_challenge(monkeypatch) 
 
     response = asyncio.run(main.settings_status(challenge="a" * 32))
 
+    assert (response["app_id"], response["api_version"]) == (APP_ID, API_VERSION)
+    # Only the key the parent handed over in memory counts.
+    assert response["credential_configured"] is False
     assert response["startup_proof"] == f"proof:{'a' * 32}"
 
 
