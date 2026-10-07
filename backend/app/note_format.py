@@ -14,7 +14,6 @@ from app.models import is_source_tag
 from app.note_links import (
     body_contains_external_link,
     contains_external_link,
-    exact_allowed_urls,
     is_external_target,
     remove_body_external_links,
     yaml_value_contains_external_link,
@@ -411,9 +410,7 @@ class NoteFormatter:
             repaired,
             original_title=original_title,
             fallback_title=fallback_title,
-            allowed_urls=exact_allowed_urls(
-                allowed_external_urls, cls._coerce_evidence_items(evidence)
-            ),
+            allowed_urls=allowed_external_urls,
         )
         fields: dict[str, Any] = {"source": original_video_url}
         for key, value in (
@@ -427,8 +424,10 @@ class NoteFormatter:
         formatted_evidence = cls.format_evidence_lines(evidence)
         if formatted_evidence:
             fields["evidence"] = formatted_evidence
+        else:
+            # evidence lists research sources only; one the model wrote itself is dropped.
+            repaired = cls._drop_frontmatter_key(repaired, "evidence")
         repaired = cls.upsert_frontmatter_fields(repaired, fields)
-        repaired = cls.refresh_evidence_field(repaired)
         return note_unverified.apply_unverified_callouts(repaired, unverified_claims or [])
 
     @classmethod
@@ -445,7 +444,7 @@ class NoteFormatter:
             markdown,
             original_title=original_title,
             fallback_title="",
-            allowed_urls=exact_allowed_urls(allowed_external_urls),
+            allowed_urls=allowed_external_urls,
         )
         cleaned = cls.refresh_evidence_field(cleaned)
         return cls.upsert_frontmatter_fields(
@@ -463,7 +462,7 @@ class NoteFormatter:
         *,
         original_title: str,
         fallback_title: str,
-        allowed_urls: set[str],
+        allowed_urls: set[str] | None,
     ) -> str:
         """Shared finalize/stamp pass: transcript traces, titles, unobserved links."""
         cleaned = cls.remove_transcript_footnotes(markdown)
@@ -758,9 +757,7 @@ class NoteFormatter:
         allowed_external_urls: set[str] | None = None,
     ) -> str:
         frontmatter, body = split_frontmatter_block(markdown)
-        return frontmatter + remove_body_external_links(
-            body, exact_allowed_urls(allowed_external_urls)
-        )
+        return frontmatter + remove_body_external_links(body, allowed_external_urls)
 
     @classmethod
     def strip_body_timecodes(cls, markdown: str) -> str:
@@ -1057,7 +1054,7 @@ class NoteFormatter:
         if re.search(r"(?m)^## 参考资料\s*$", structural):
             errors.append("不得包含参考资料章节")
         _, body = split_frontmatter_block(markdown)
-        if body_contains_external_link(body, exact_allowed_urls(allowed_external_urls)):
+        if body_contains_external_link(body, allowed_external_urls):
             errors.append("正文不得包含未关联证据来源的链接")
         if cls.body_has_timecode(markdown):
             errors.append("正文不得标注口播时间或字幕时间码")

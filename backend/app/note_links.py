@@ -126,20 +126,6 @@ def _normalized_allowlist(urls: Iterable[Any] | None) -> set[str]:
     return {normalize_allow_url(item) for item in (urls or set()) if str(item).strip()}
 
 
-def exact_allowed_urls(urls: Iterable[Any] | None, evidence_items: Iterable[Any] = ()) -> set[str]:
-    """Normalized allowlist from explicit URLs plus evidence `url` fields / URL strings."""
-    allowed = _normalized_allowlist(urls)
-    for item in evidence_items:
-        url = ""
-        if isinstance(item, dict):
-            url = str(item.get("url") or "").strip()
-        elif isinstance(item, str) and is_external_target(item):
-            url = item.strip()
-        if url:
-            allowed.add(normalize_allow_url(url))
-    return {item for item in allowed if item}
-
-
 def _is_allowed(target: str, allowlist: set[str]) -> bool:
     value = _unwrap_target(target)
     if not value:

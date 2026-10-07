@@ -101,19 +101,8 @@ func testCancelAddingWorkspaceKeepsDeadBackendFromLookingReady() throws {
     defer { try? manager.removeItem(at: root) }
 
     let state = isolatedAppState(root: root)
-    state.activeWorkspace = WorkspaceProfile(
-        id: UUID(),
-        name: "现有工作区",
-        vaultPath: root.appending(path: "vault").path,
-        layoutMode: "progressive",
-        fallbackPath: "待归类",
-        categories: [],
-        vaultIndexEnabled: false,
-        cloudContextEnabled: false
-    )
-    state.dependencies = DependencyReport(items: DependencyKind.allCases.map {
-        DependencyItem(kind: $0, available: true, detail: "ok")
-    })
+    state.activeWorkspace = sampleProfile(name: "现有工作区", vaultPath: root.appending(path: "vault").path)
+    state.dependencies = readyDependencies()
     state.credentialConfigured = true
     state.setupIssue = .backendFailed("后台服务意外退出")
     state.startupPhase = .onboarding
@@ -1544,56 +1533,33 @@ func testMoveFeedbackReportsIndexSync() async throws {
 
 @MainActor
 func testOverlongDraftDoesNotRequestCommit() async throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-draft-limit-\(UUID().uuidString)")
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
+    // The worker counts code points like Python's len: 100001 "é" written as
+    // e + U+0301 are 200002 code points, though only 100001 characters.
+    for body in [String(repeating: "文", count: 200_001), String(repeating: "e\u{301}", count: 100_001)] {
+        let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-draft-limit-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            MockURLProtocol.handler = nil
+        }
+        let captured = CapturedHTTPRequest()
+        let state = isolatedAppState(root: root, client: makeClient())
+        state.health = readyHealthStatus()
+        let job = Job(id: "draft", status: .awaitingConfirmation)
+        var edits = DraftEdits(JobDraft(title: "题", category: "待归类", markdown: "正文", targetPath: ""))
+        edits.body = body
+        state.draftEdits[job.id] = edits
+        MockURLProtocol.handler = { request in
+            captured.store(request)
+            return (response(for: request), [Data(#"{"id":"draft","status":"succeeded"}"#.utf8)])
+        }
+        await state.commitDraft(job, title: "题", category: "待归类")
+        try expect(captured.urlPath.isEmpty, "码点超过 200000 的草稿不得发请求")
+        try expect(
+            state.jobFeedback[job.id]?.message == "草稿正文过长，最多 200000 个字符。",
+            "超长草稿应直接说明上限，实际：\(state.jobFeedback[job.id]?.message ?? "无")"
+        )
+        try expect(state.draftEdits[job.id]?.body == body, "被拒绝的正文必须留在编辑器里")
     }
-    let captured = CapturedHTTPRequest()
-    let state = isolatedAppState(root: root, client: makeClient())
-    state.health = readyHealthStatus()
-    let job = Job(id: "draft", status: .awaitingConfirmation)
-    var edits = DraftEdits(JobDraft(title: "题", category: "待归类", markdown: "正文", targetPath: ""))
-    edits.body = String(repeating: "文", count: 200_001)
-    state.draftEdits[job.id] = edits
-    MockURLProtocol.handler = { request in
-        captured.store(request)
-        return (response(for: request), [Data(#"{"id":"draft","status":"succeeded"}"#.utf8)])
-    }
-    await state.commitDraft(job, title: "题", category: "待归类")
-    try expect(captured.urlPath.isEmpty, "超过 200000 字的草稿不得发请求")
-    try expect(
-        state.jobFeedback[job.id]?.message == "草稿正文过长，最多 200000 个字符。",
-        "超长草稿应直接说明上限，实际：\(state.jobFeedback[job.id]?.message ?? "无")"
-    )
-    try expect(state.draftEdits[job.id]?.body.count == 200_001, "被拒绝的正文必须留在编辑器里")
-}
-
-@MainActor
-func testCombiningCharacterDraftCountsCodePoints() async throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-draft-scalars-\(UUID().uuidString)")
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let captured = CapturedHTTPRequest()
-    let state = isolatedAppState(root: root, client: makeClient())
-    state.health = readyHealthStatus()
-    let job = Job(id: "draft", status: .awaitingConfirmation)
-    var edits = DraftEdits(JobDraft(title: "题", category: "待归类", markdown: "正文", targetPath: ""))
-    // 100001 个字符簇、200002 个码点：Python 的 len 按码点计数。
-    edits.body = String(repeating: "e\u{301}", count: 100_001)
-    state.draftEdits[job.id] = edits
-    MockURLProtocol.handler = { request in
-        captured.store(request)
-        return (response(for: request), [Data(#"{"id":"draft","status":"succeeded"}"#.utf8)])
-    }
-    await state.commitDraft(job, title: "题", category: "待归类")
-    try expect(captured.urlPath.isEmpty, "码点超过 200000 的草稿不得发请求")
-    try expect(
-        state.jobFeedback[job.id]?.message == "草稿正文过长，最多 200000 个字符。",
-        "码点超限应直接说明上限，实际：\(state.jobFeedback[job.id]?.message ?? "无")"
-    )
 }
 
 @MainActor

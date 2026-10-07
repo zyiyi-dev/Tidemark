@@ -624,13 +624,6 @@ def test_finalize_uses_body_original_title_when_download_title_is_missing() -> N
     markdown = VALID.replace("测试文章", "等待获取视频标题").replace(
         "# 等待获取视频标题",
         "# 等待获取视频标题\n\n原视频标题：示例视频：新手常见的五个误区",
-    ).replace(
-        "source: https://v.douyin.com/a/",
-        (
-            "source: https://v.douyin.com/a/\n"
-            'evidence: [{"title": "示例术语表：常用的20+概念,一文详解",'
-            ' "site": "news.example.org", "status": "verified"}]'
-        ),
     )
     finalized = NoteFormatter.finalize_markdown(
         markdown,
@@ -638,6 +631,7 @@ def test_finalize_uses_body_original_title_when_download_title_is_missing() -> N
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="",
         original_video_url="https://www.douyin.com/video/7000000000000000002",
+        evidence=[{"title": "示例术语表：常用的20+概念,一文详解", "site": "news.example.org", "status": "verified"}],
     )
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
     assert frontmatter["title"] == "示例视频：新手常见的五个误区"
@@ -1529,6 +1523,15 @@ custom_field: keep
             unverified_claims=["准确率为 99%"],
             **_FINALIZE_KWARGS,
         ) == hedged
+
+
+def test_finalize_drops_evidence_the_model_wrote_without_research() -> None:
+    markdown = VALID.replace(
+        "source: https://v.douyin.com/a/",
+        "source: https://v.douyin.com/a/\nevidence:\n  - 某权威机构报告（已核实）",
+    )
+    finalized = NoteFormatter.finalize_markdown(markdown, evidence=[], **_FINALIZE_KWARGS)
+    assert "evidence" not in load_yaml_mapping(finalized.split("---", 2)[1])
 
 
 @pytest.mark.parametrize("status,enabled", [("verified", True), ("conflicted", True), ("verified", False)])

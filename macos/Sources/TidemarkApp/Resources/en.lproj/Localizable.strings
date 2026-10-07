@@ -326,9 +326,7 @@
 "只能清理失败、需要处理或已取消任务的临时文件" = "Temporary files can only be cleaned for failed, attention-required, or cancelled jobs";
 "任务状态已变化，请刷新后重试" = "The job state changed. Refresh and try again.";
 "任务临时文件正在清理，请稍后重试" = "The job's temporary files are being cleaned. Try again shortly.";
-"任务正在准备重试，请稍后刷新" = "The job is preparing to retry. Refresh shortly.";
 "上次临时文件清理被服务退出中断，可再次清理" = "The previous cleanup was interrupted when the service exited and can be run again";
-"上次重试准备被服务退出中断，可再次重试" = "The previous retry preparation was interrupted when the service exited and can be retried";
 "目标分类未登记或禁止写入" = "The destination category is not registered or cannot be written";
 "恢复写入的目标路径与整理结果不一致" = "The resumed destination path does not match the organized result";
 "恢复写入的内容摘要与整理结果不一致" = "The resumed content digest does not match the organized result";

@@ -175,7 +175,6 @@ private struct ContractTests {
         try testPasteFeedsClawdOnlyOutsideTextEditors()
         try await testMoveFeedbackReportsIndexSync()
         try await testOverlongDraftDoesNotRequestCommit()
-        try await testCombiningCharacterDraftCountsCodePoints()
         try await testStructuredValidationErrorIsReadableChinese()
         try await testAllFailedSubmissionKeepsInputAndListsEveryReason()
         try await testJobActionFailuresStayOnTheOriginatingJob()
