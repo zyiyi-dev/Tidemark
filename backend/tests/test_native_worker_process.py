@@ -211,7 +211,7 @@ def _startup_failure_log(tmp_path: Path, port: int) -> str:
 
 def test_spawned_worker_exits_when_instance_lock_is_held(tmp_path: Path) -> None:
     data, _vault = _prepare_root(tmp_path)
-    lock = ServiceInstanceLock(data / "service.lock")
+    lock = ServiceInstanceLock(data)
     lock.acquire()
     try:
         assert "另一个 Tidemark 服务实例" in _startup_failure_log(tmp_path, _free_port())

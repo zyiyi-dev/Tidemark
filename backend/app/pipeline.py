@@ -169,8 +169,7 @@ class JobManager:
         self._inflight: set[str] = set()
         self._lifecycle_lock = asyncio.Lock()
         self._retention_task: asyncio.Task[None] | None = None
-        lock_path = self.db.path.resolve().with_name("service.lock")
-        self._instance_lock = ServiceInstanceLock(lock_path)
+        self._instance_lock = ServiceInstanceLock(self.db.path.resolve().parent)
         self.downloader = DouyinDownloader()
         self.category_registry = CategoryRegistry(self.db, vault_path=vault_path)
         self.writer = VaultWriter(

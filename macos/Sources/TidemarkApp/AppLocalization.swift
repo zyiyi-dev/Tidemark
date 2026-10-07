@@ -174,7 +174,6 @@ enum AppLocalization {
             (#"^临时文件清理失败：(.+)$"#, "Unable to clean temporary files: {1}"),
             (#"^整理结果未通过验收：(.+)$"#, "The organized result failed validation: [1]"),
             (#"^带质量提示的成品未通过机械验收：(.+)$"#, "The result with quality warnings failed mechanical validation: [1]"),
-            (#"^共耗时 (.+)$"#, "Total time $1"),
             (#"^已耗时 (.+)$"#, "Elapsed $1"),
             (#"^本阶段 (.+)$"#, "This stage $1"),
             (#"^([0-9]+) 秒$"#, "$1 sec"),

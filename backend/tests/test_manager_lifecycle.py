@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
-import stat
 import threading
 from pathlib import Path
 
@@ -148,35 +146,16 @@ def test_initialize_recovers_interrupted_work_only_when_asked(tmp_path: Path) ->
 
 
 def test_service_instance_lock_is_exclusive_and_reusable(tmp_path: Path) -> None:
-    lock_path = tmp_path / "service.lock"
-    lock_path.write_text("old", encoding="utf-8")
-    lock_path.chmod(0o666)
-    first, second = ServiceInstanceLock(lock_path), ServiceInstanceLock(lock_path)
+    first, second = ServiceInstanceLock(tmp_path), ServiceInstanceLock(tmp_path)
 
     first.acquire()
     try:
-        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
         with pytest.raises(RuntimeError, match=LOCK_HELD):
             second.acquire()
     finally:
         first.release()
     second.acquire()
     second.release()
-
-
-@pytest.mark.parametrize(("link", "message"), [("hard", "独立的普通文件"), ("symbolic", "不得使用符号链接")])
-def test_service_instance_lock_rejects_links_without_touching_target(tmp_path: Path, link: str, message: str) -> None:
-    target = tmp_path / "unrelated.txt"
-    target.write_text("keep-me", encoding="utf-8")
-    lock_path = tmp_path / "service.lock"
-    if link == "hard":
-        os.link(target, lock_path)
-    else:
-        lock_path.symlink_to(target)
-
-    with pytest.raises(RuntimeError, match=message):
-        ServiceInstanceLock(lock_path).acquire()
-    assert target.read_text(encoding="utf-8") == "keep-me"
 
 
 @pytest.mark.asyncio
@@ -196,7 +175,7 @@ async def test_second_manager_cannot_start_or_requeue_active_jobs(tmp_path: Path
         assert second.workers == []
     finally:
         await first.stop()
-    competitor = ServiceInstanceLock(tmp_path / "service.lock")
+    competitor = ServiceInstanceLock(tmp_path)
     competitor.acquire()
     competitor.release()
 
@@ -211,7 +190,7 @@ async def test_failed_manager_start_releases_instance_lock(tmp_path: Path, monke
     monkeypatch.setattr(manager.db, "initialize", fail_initialize)
     with pytest.raises(RuntimeError, match="schema failed"):
         await manager.start()
-    competitor = ServiceInstanceLock(tmp_path / "service.lock")
+    competitor = ServiceInstanceLock(tmp_path)
     competitor.acquire()
     competitor.release()
 
@@ -248,7 +227,7 @@ async def test_stop_keeps_instance_lock_until_worker_thread_finishes(
         stop_task.cancel()
         await asyncio.sleep(0)
     assert not stop_task.done()
-    competitor = ServiceInstanceLock(tmp_path / "service.lock")
+    competitor = ServiceInstanceLock(tmp_path)
     with pytest.raises(RuntimeError, match=LOCK_HELD):
         competitor.acquire()
 

@@ -5,6 +5,9 @@ struct JobDetailColumn: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // filteredJobs filters and sorts every job, so it is read once per render.
+        let selectedJob = state.filteredJobs.first { $0.id == state.selectedJobID }
+        let storyboard = showsStoryboard(selectedJob: selectedJob)
         // An explicit stack rather than a top safe-area inset: the banner has to
         // sit directly under the toolbar, and a conditional inset does not
         // anchor there reliably.
@@ -22,7 +25,7 @@ struct JobDetailColumn: View {
                 .transition(Theme.insertFromBelow(reduceMotion, offset: Theme.detailOffset))
             }
             Group {
-                if let job = state.filteredJobs.first(where: { $0.id == state.selectedJobID }) {
+                if let job = selectedJob {
                     ScrollView {
                         // A centred reading column, like a document, with the
                         // Clawd's corner under it at the same width.
@@ -42,7 +45,7 @@ struct JobDetailColumn: View {
                     // point of clearance keeps it below the toolbar.
                     .padding(.top, 1)
                     .transition(Theme.insertFromBelow(reduceMotion, offset: Theme.detailOffset))
-                } else if showsStoryboard && !state.jobs.isEmpty {
+                } else if storyboard && !state.jobs.isEmpty {
                     // A fresh page slid in over the list's work.
                     InteractiveEmptyState(
                         title: "再整理一条",
@@ -67,15 +70,13 @@ struct JobDetailColumn: View {
         .animation(Theme.motion(reduceMotion), value: state.view)
         .animation(Theme.motion(reduceMotion), value: state.selectedHistoryDay)
         .animation(Theme.motion(reduceMotion), value: state.composingNewTask)
-        .modifier(ClawdCornerInset(enabled: state.view == .current && !showsStoryboard))
+        .modifier(ClawdCornerInset(enabled: state.view == .current && !storyboard))
         .modifier(ClawdPasteMonitor(enabled: state.view == .current && !state.settingsPresented))
     }
 
     /// The welcome storyboard is up, and its Clawd takes the links: on the
     /// new-task page, or before there are any jobs at all.
-    private var showsStoryboard: Bool {
-        guard state.view == .current,
-              !state.filteredJobs.contains(where: { $0.id == state.selectedJobID }) else { return false }
-        return state.jobs.isEmpty || state.composingNewTask
+    private func showsStoryboard(selectedJob: Job?) -> Bool {
+        state.view == .current && selectedJob == nil && (state.jobs.isEmpty || state.composingNewTask)
     }
 }

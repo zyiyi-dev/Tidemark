@@ -555,22 +555,7 @@ def extract_json(text: str) -> dict[str, Any]:
 
 
 def analysis_skill_excerpt(skill: str) -> str:
-    keywords = (
-        "分类",
-        "目录",
-        "内容类型",
-        "内容判断",
-        "联网",
-        "搜索",
-        "核实",
-        "查证",
-        "事实",
-        "准确",
-        "证据",
-        "来源",
-        "待核实",
-        "不确定",
-    )
+    keywords = "分类 目录 内容类型 内容判断 联网 搜索 核实 查证 事实 准确 证据 来源 待核实 不确定".split()
     lines = skill.splitlines()
     selected: list[str] = []
     include = False
@@ -587,16 +572,7 @@ def analysis_skill_excerpt(skill: str) -> str:
 
 
 def render_skill_excerpt(skill: str) -> str:
-    allowed_sections = (
-        "目标与边界",
-        "清洗字幕",
-        "提取信息",
-        "选择结构",
-        "写作方式",
-        "概念辨析",
-        "知识补充",
-        "成品规范",
-    )
+    allowed_sections = "目标与边界 清洗字幕 提取信息 选择结构 写作方式 概念辨析 知识补充 成品规范".split()
     selected: list[str] = []
     include = False
     for line in skill.splitlines():

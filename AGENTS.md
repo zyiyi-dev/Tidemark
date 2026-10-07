@@ -41,6 +41,7 @@
   - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 2），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时旧库在一个事务里升级，失败则原样保留；比当前新的版本或表结构对不上时拒绝打开。
   - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
   - `workspace.json`（`schema_version` 1）、`credentials.json`、`profiles.json` 目前没有升级步骤。新增字段写成可选；Swift 合成的 Codable 解码不用属性默认值，非可选的新字段会让旧文件解码失败。其他格式变化在读取该文件的那一处加版本判断和升级步骤，带测试。
+  - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
 - `Database.initialize` 在建表和写入分类之后才写版本号；中途失败会留下版本为 0 的库，下次启动补齐。“有表但版本为 0”不是异常。

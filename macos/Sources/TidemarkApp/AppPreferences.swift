@@ -85,35 +85,12 @@ enum DownloadMethod: String, CaseIterable, Codable, Sendable {
     }
 }
 
-enum StoredBoolPreference {
-    static func resolved(_ stored: Any?, default defaultValue: Bool = true) -> Bool {
-        switch stored {
-        case nil:
-            return defaultValue
-        case let value as Bool:
-            return value
-        case let number as NSNumber:
-            return number.boolValue
-        case let text as String:
-            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "0", "false", "no", "off":
-                return false
-            case "1", "true", "yes", "on":
-                return true
-            default:
-                return defaultValue
-            }
-        default:
-            return defaultValue
-        }
-    }
-}
-
 enum DownloadFallback {
     static let storageKey = "downloadFallbackEnabled"
 
+    /// The App only ever stores a Bool; anything else falls back to on.
     static func resolved(_ stored: Any?) -> Bool {
-        StoredBoolPreference.resolved(stored)
+        stored as? Bool ?? true
     }
 }
 

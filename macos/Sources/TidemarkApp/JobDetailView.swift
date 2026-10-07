@@ -257,9 +257,10 @@ struct JobDetail: View {
         return snapshot
     }
 
+    /// Shown only while the job is active.
     private var durationLabel: String {
         if let total = job.details?.stageTimings?["total"], total > 0 {
-            return (job.status == .succeeded ? "共耗时 " : "已耗时 ").localizedDisplay(for: appLanguage)
+            return "已耗时 ".localizedDisplay(for: appLanguage)
                 + AppLocalization.duration(total, language: appLanguage)
         }
         let keys = KnowledgeFlow.timingKeys(for: gatedSnapshot.stage)
@@ -267,7 +268,7 @@ struct JobDetail: View {
             return "本阶段 ".localizedDisplay(for: appLanguage)
                 + AppLocalization.duration(seconds, language: appLanguage)
         }
-        if timeLabel.isEmpty { return job.status.isActive ? "计时中" : "" }
+        if timeLabel.isEmpty { return "计时中" }
         return timeLabel
     }
 

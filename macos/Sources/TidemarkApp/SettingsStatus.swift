@@ -3,8 +3,9 @@ import Foundation
 enum NoteEvidenceOutput {
     static let storageKey = "noteEvidenceEnabled"
 
+    /// The App only ever stores a Bool; anything else falls back to on.
     static func resolved(_ stored: Any?) -> Bool {
-        StoredBoolPreference.resolved(stored)
+        stored as? Bool ?? true
     }
 }
 

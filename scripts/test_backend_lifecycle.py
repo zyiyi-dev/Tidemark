@@ -23,7 +23,7 @@ def _require_lifecycle_data_dir() -> Path:
 def _assert_instance_lock_held(data: Path) -> None:
     from app.service_instance_lock import ServiceInstanceLock
 
-    competitor = ServiceInstanceLock(data / "service.lock")
+    competitor = ServiceInstanceLock(data)
     try:
         competitor.acquire()
     except RuntimeError:
@@ -35,7 +35,7 @@ def _assert_instance_lock_held(data: Path) -> None:
 def _assert_instance_lock_released(data: Path) -> None:
     from app.service_instance_lock import ServiceInstanceLock
 
-    released = ServiceInstanceLock(data / "service.lock")
+    released = ServiceInstanceLock(data)
     released.acquire()
     released.release()
 

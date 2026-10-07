@@ -20,6 +20,7 @@ struct HistoryActivityChart: View {
     var body: some View {
         let calendar = Calendar.autoupdatingCurrent
         let columns = HistoryCalendarGrid.weekCount(for: buckets, calendar: calendar)
+        let gridStart = HistoryCalendarGrid.gridStart(for: buckets, calendar: calendar)
         let size = HistoryActivityLayout.cellSize
         let spacing = HistoryActivityLayout.cellSpacing
         let pitch = size + spacing
@@ -28,8 +29,7 @@ struct HistoryActivityChart: View {
             + HistoryActivityLayout.labelGap + gridWidth
 
         VStack(alignment: .leading, spacing: HistoryActivityLayout.monthGridGap) {
-            if let gridStart = HistoryCalendarGrid.gridStart(for: buckets, calendar: calendar),
-               let day = selectedDay ?? buckets.last?.day {
+            if let gridStart, let day = selectedDay ?? buckets.last?.day {
                 let column = HistoryCalendarGrid.position(of: day, gridStart: gridStart, calendar: calendar).column
                 TrottingClawd(target: CGFloat(column) * pitch + size / 2, width: gridWidth)
                     .padding(.leading, HistoryActivityLayout.weekdayLabelWidth + HistoryActivityLayout.labelGap)
@@ -65,19 +65,18 @@ struct HistoryActivityChart: View {
                 }
 
                 ZStack(alignment: .topLeading) {
-                    if let gridStart = HistoryCalendarGrid.gridStart(for: buckets, calendar: calendar) {
+                    if let gridStart {
                         ForEach(buckets) { bucket in
                             let position = HistoryCalendarGrid.position(
                                 of: bucket.day,
                                 gridStart: gridStart,
                                 calendar: calendar
                             )
+                            let isSelected = selectedDay.map { calendar.isDate($0, inSameDayAs: bucket.day) } == true
                             HistoryActivityCell(
                                 bucket: bucket,
                                 size: size,
-                                isSelected: selectedDay.map {
-                                    calendar.isDate($0, inSameDayAs: bucket.day)
-                                } == true,
+                                isSelected: isSelected,
                                 helpText: hoverDateText(bucket.day),
                                 onSelect: { onSelect(bucket.day) }
                             )
@@ -86,7 +85,7 @@ struct HistoryActivityChart: View {
                                 y: CGFloat(position.row) * pitch
                             )
                             // The selected day's ring reaches over its neighbours.
-                            .zIndex(selectedDay.map { calendar.isDate($0, inSameDayAs: bucket.day) } == true ? 1 : 0)
+                            .zIndex(isSelected ? 1 : 0)
                         }
                     }
                 }
@@ -104,10 +103,6 @@ struct HistoryActivityChart: View {
         .animation(Theme.motion(reduceMotion), value: buckets.map(\.count))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("近五个自然月录入热力图".localizedDisplay(for: appLanguage))
-        .onAppear { formatters.prepare(appLanguage.locale) }
-        .onChange(of: appLanguage) { _, language in
-            formatters.prepare(language.locale)
-        }
     }
 
     private var weekdayLabels: [String] {

@@ -18,7 +18,6 @@ from app import main
 from app.config import Settings
 from app.page_fetcher import SafePageFetcher
 from app.runtime_credentials import RuntimeCredentialStore, runtime_credentials
-from app.service_instance_lock import ServiceInstanceLock
 from tests.fakes import (
     bootstrap_payload as _bootstrap_payload,
     clear_runtime_probe_cache,
@@ -84,18 +83,6 @@ def test_bootstrap_vault_authorizations_override_inherited_environment(
     monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
     launcher._bootstrap_from_parent()
     assert [os.environ[name] for name in names] == ["1" if requested else "0"] * 3
-
-
-def test_instance_lock_survives_unlink_of_lock_file(tmp_path: Path) -> None:
-    lock_path = tmp_path / "service.lock"
-    first = ServiceInstanceLock(lock_path)
-    first.acquire()
-    try:
-        lock_path.unlink()
-        with pytest.raises(RuntimeError, match="另一个 Tidemark 服务实例"):
-            ServiceInstanceLock(lock_path).acquire()
-    finally:
-        first.release()
 
 
 @pytest.mark.asyncio

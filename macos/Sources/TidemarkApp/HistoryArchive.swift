@@ -18,19 +18,22 @@ enum ISOStamp {
         return isoDate(raw)
     }
 
-    private static func isoDate(_ raw: String) -> Date? {
+    /// Built once: the job list parses every row's timestamps on each render.
+    /// Configured here and only read afterwards; ISO8601DateFormatter parsing
+    /// is thread-safe.
+    nonisolated(unsafe) private static let parsers: [ISO8601DateFormatter] = [
+        [.withInternetDateTime, .withFractionalSeconds, .withColonSeparatorInTimeZone],
+        [.withInternetDateTime, .withColonSeparatorInTimeZone],
+        [.withInternetDateTime, .withFractionalSeconds],
+        [.withInternetDateTime],
+    ].map { (options: ISO8601DateFormatter.Options) in
         let formatter = ISO8601DateFormatter()
-        let attempts: [ISO8601DateFormatter.Options] = [
-            [.withInternetDateTime, .withFractionalSeconds, .withColonSeparatorInTimeZone],
-            [.withInternetDateTime, .withColonSeparatorInTimeZone],
-            [.withInternetDateTime, .withFractionalSeconds],
-            [.withInternetDateTime],
-        ]
-        for options in attempts {
-            formatter.formatOptions = options
-            if let date = formatter.date(from: raw) { return date }
-        }
-        return nil
+        formatter.formatOptions = options
+        return formatter
+    }
+
+    private static func isoDate(_ raw: String) -> Date? {
+        parsers.lazy.compactMap { $0.date(from: raw) }.first
     }
 }
 

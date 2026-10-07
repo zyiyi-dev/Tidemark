@@ -382,56 +382,11 @@ class ResearchLedger:
 
 _LATIN_KEYWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.#_-]{2,}")
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
-_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "are",
-        "was",
-        "were",
-        "have",
-        "has",
-        "not",
-        "but",
-        "you",
-        "your",
-        "its",
-        "his",
-        "her",
-        "their",
-        "than",
-        "then",
-        "into",
-        "over",
-        "about",
-        "after",
-        "before",
-        "because",
-        "which",
-        "would",
-        "could",
-        "should",
-        "been",
-        "being",
-        "will",
-        "can",
-        "may",
-        "also",
-        "such",
-        "only",
-        "more",
-        "most",
-        "other",
-        "some",
-        "any",
-        "all",
-    }
-)
+_STOPWORDS = frozenset("""
+    the and for with that this from are was were have has not but you your its his
+    her their than then into over about after before because which would could
+    should been being will can may also such only more most other some any all
+""".split())
 
 
 def extract_keywords(text: str) -> list[str]:
