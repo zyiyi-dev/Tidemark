@@ -477,7 +477,7 @@ func testRuntimeManifestResolvesVersionDirectoryByPath() throws {
     let root = manager.temporaryDirectory
         .appending(path: "tidemark-runtime-\(UUID().uuidString)")
         .appending(path: "Application Support")
-    defer { try? manager.removeItem(at: root) }
+    defer { try? manager.removeItem(at: root.deletingLastPathComponent()) }
     let runtime = root.appending(path: "Runtime/versions/release-1")
     try manager.createDirectory(at: runtime.appending(path: "bin"), withIntermediateDirectories: true)
     try manager.createSymbolicLink(
