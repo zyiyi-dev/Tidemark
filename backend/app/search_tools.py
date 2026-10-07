@@ -196,15 +196,15 @@ class ResearchLedger:
         self.page_cache: dict[str, dict[str, Any]] = _dict_map(data.get("page_cache"))
         self.seen_hashes: set[str] = set(_string_list(data.get("seen_hashes")))
         self.seen_core_hashes: set[str] = set(_string_list(data.get("seen_core_hashes")))
-        self.stall_no_increment = _count(data, "stall_no_increment")
-        phase = str(data.get("stall_phase") or "initial")
-        self.stall_phase = phase if phase in {"initial", "redirected"} else "initial"
-        self.identical_streak = _count(data, "identical_streak")
-        self.last_action_key = str(data.get("last_action_key") or "")
-        self.temp_fail_streak = _count(data, "temp_fail_streak")
-        self.parse_fail_streak = _count(data, "parse_fail_streak")
-        self.redirect_asked = bool(data.get("redirect_asked"))
-        self.gap = str(data.get("gap") or "")
+        # Streaks and the stall phase start over with every run, so they are not saved.
+        self.stall_no_increment = 0
+        self.stall_phase = "initial"
+        self.identical_streak = 0
+        self.last_action_key = ""
+        self.temp_fail_streak = 0
+        self.parse_fail_streak = 0
+        self.redirect_asked = False
+        self.gap = ""
         self.page_rereads = _count(data, "page_rereads")
         self.page_reread_transient = _count(data, "page_reread_transient")
         passages = data.get("unit_passages")
@@ -232,14 +232,6 @@ class ResearchLedger:
             "page_cache": self.page_cache,
             "seen_hashes": sorted(self.seen_hashes),
             "seen_core_hashes": sorted(self.seen_core_hashes),
-            "stall_no_increment": self.stall_no_increment,
-            "stall_phase": self.stall_phase,
-            "identical_streak": self.identical_streak,
-            "last_action_key": self.last_action_key,
-            "temp_fail_streak": self.temp_fail_streak,
-            "parse_fail_streak": self.parse_fail_streak,
-            "redirect_asked": self.redirect_asked,
-            "gap": self.gap,
             "allowed_urls": sorted(self.allowed_urls),
             "page_rereads": self.page_rereads,
             "page_reread_transient": self.page_reread_transient,
@@ -386,16 +378,6 @@ class ResearchLedger:
 
     def clear_parse_fail(self) -> None:
         self.parse_fail_streak = 0
-
-    def reset_pause_streaks(self) -> None:
-        self.identical_streak = 0
-        self.last_action_key = ""
-        self.temp_fail_streak = 0
-        self.parse_fail_streak = 0
-        self.stall_no_increment = 0
-        self.stall_phase = "initial"
-        self.redirect_asked = False
-        self.gap = ""
 
 
 _LATIN_KEYWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.#_-]{2,}")

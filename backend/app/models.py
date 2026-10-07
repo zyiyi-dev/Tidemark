@@ -198,6 +198,11 @@ def _reply_list(data: dict[str, Any], *keys: str) -> list[Any]:
     return []
 
 
+def _cites_segments(item: dict[str, Any]) -> bool:
+    ids = item.get("source_segment_ids") or []
+    return isinstance(ids, list) and any(str(value).strip() for value in ids)
+
+
 def _choice(value: Any, allowed: set[str] | frozenset[str], default: str) -> str:
     text = str(value or "").strip()
     return text if text in allowed else default
@@ -540,10 +545,12 @@ class Analysis:
             for item in _reply_list(data, "verification_queries")
             if (parsed := _normalize_verification_query(item)) is not None
         ]
+        # A unit may omit text when it cites source_segment_ids;
+        # align_analysis_sources(recover_segments=True) copies the subtitle back.
         units = [
             ContentUnit.from_dict(item, index)
             for index, item in enumerate(_reply_list(data, "content_units"))
-            if isinstance(item, dict) and str(item.get("text") or "").strip()
+            if isinstance(item, dict) and (str(item.get("text") or "").strip() or _cites_segments(item))
         ]
         category = str(data.get("category") or "").strip()
         decision_data = data.get("category_decision")

@@ -45,7 +45,6 @@ from app.organizer_category_policy import (
 )
 from app.organizer_protocols import (
     JsonObjectError,
-    analysis_from_response,
     analysis_system_prompt,
     align_analysis_sources,
     evidence_prompt_items,
@@ -94,13 +93,6 @@ class QualityGateError(OrganizerError):
     def __init__(self, message: str, *, usage: Usage | None = None) -> None:
         super().__init__(message)
         self.usage = usage
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    try:
-        return extract_json(text)
-    except JsonObjectError as exc:
-        raise OrganizerError(str(exc)) from exc
 
 
 def evidence_trace(evidence: list[Evidence]) -> list[dict[str, str]]:
@@ -160,21 +152,6 @@ def _evidence_url_allowlist(evidence: list[Evidence] | None) -> set[str]:
             if identity:
                 urls.add(identity)
     return urls
-
-
-def _unit_ids(values: Any) -> set[str]:
-    return {str(value).strip() for value in values or [] if str(value).strip()}
-
-
-def _first_unit_text(analysis: Analysis, unit_ids: set[str]) -> str:
-    return next(
-        (
-            unit.text.strip()
-            for unit in analysis.content_units
-            if unit.unit_id in unit_ids and unit.text.strip()
-        ),
-        "",
-    )
 
 
 @dataclass
@@ -526,7 +503,6 @@ class TranscriptOrganizer:
         ledger = ResearchLedger(run.usage.research_state)
         ledger.seed_from_evidence(run.evidence)
         ledger.unit_passages.clear()
-        ledger.reset_pause_streaks()
         run.usage.research_state.update(ledger.to_state())
         run.evidence = []
 
@@ -736,29 +712,14 @@ class TranscriptOrganizer:
 
     @staticmethod
     def _claim_text_for_evidence(analysis: Analysis, item: Evidence) -> str:
-        """The transcript sentence an evidence item is about, or "" when unknown."""
-        claim = _first_unit_text(analysis, _unit_ids(item.unit_ids))
-        if claim:
-            return claim
-        for query in analysis.verification_queries:
-            if not isinstance(query, dict) or str(query.get("query") or "") != item.query:
-                continue
-            claim = str(query.get("source_text") or "").strip() or _first_unit_text(
-                analysis, _unit_ids(query.get("unit_ids"))
-            )
-            if claim:
-                return claim
-        reason = str(item.reason or "").strip()
-        blob = " ".join(
-            part
-            for part in (reason, str(item.query or "").strip(), str(item.summary or "").strip())
-            if part
-        )
+        """The transcript sentence an evidence item is about. Research only keeps
+        evidence linked to aligned units, so its unit_ids always name one."""
+        unit_ids = {value.strip() for value in item.unit_ids}
         return next(
             (
-                text
+                unit.text.strip()
                 for unit in analysis.content_units
-                if (text := unit.text.strip()) and (text in blob or (reason and reason in text))
+                if unit.unit_id in unit_ids and unit.text.strip()
             ),
             "",
         )
@@ -899,8 +860,8 @@ class TranscriptOrganizer:
             usage=usage,
         )
         try:
-            return QualityReview.from_dict(_extract_json(raw))
-        except (OrganizerError, ModelReplyError):
+            return QualityReview.from_dict(extract_json(raw))
+        except (JsonObjectError, ModelReplyError):
             retry_raw = await self._complete(
                 [
                     {
@@ -917,8 +878,8 @@ class TranscriptOrganizer:
                 usage=usage,
             )
             try:
-                return QualityReview.from_dict(_extract_json(retry_raw))
-            except (OrganizerError, ModelReplyError) as exc:
+                return QualityReview.from_dict(extract_json(retry_raw))
+            except (JsonObjectError, ModelReplyError) as exc:
                 raise QualityGateError("语义复核没有返回有效 JSON", usage=usage) from exc
 
     async def _complete(
@@ -1005,8 +966,8 @@ class TranscriptOrganizer:
     @classmethod
     def _parse_analysis_response(cls, text: str) -> Analysis:
         try:
-            return analysis_from_response(_extract_json(text))
-        except OrganizerError as exc:
+            return normalize_analysis(Analysis.from_dict(extract_json(text)))
+        except JsonObjectError as exc:
             raise AnalysisParseError(str(exc), text) from exc
         except ModelReplyError as exc:
             raise AnalysisParseError("分析 JSON 无法解析", text) from exc

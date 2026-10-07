@@ -150,34 +150,6 @@ def _unit_claim_type(unit: ContentUnit) -> str:
     return value if value in CLAIM_TYPES else ""
 
 
-def _has_segment_ids(item: dict[str, Any]) -> bool:
-    ids = item.get("source_segment_ids") or []
-    return isinstance(ids, list) and any(str(value).strip() for value in ids)
-
-
-def analysis_from_response(data: dict[str, Any]) -> Analysis:
-    """Parse model JSON. A unit may omit text when it cites source_segment_ids.
-
-    Analysis.from_dict drops a unit with no text. Those citations are kept so
-    align_analysis_sources(recover_segments=True) can copy the subtitle back.
-    A response whose units already have text uses the existing from_dict path.
-    """
-    raw_units = data.get("content_units")
-    omitted = isinstance(raw_units, list) and any(
-        isinstance(item, dict) and not str(item.get("text") or "").strip() and _has_segment_ids(item)
-        for item in raw_units
-    )
-    if not omitted:
-        return normalize_analysis(Analysis.from_dict(data))
-    analysis = Analysis.from_dict({**data, "content_units": []})
-    analysis.content_units = [
-        ContentUnit.from_dict(item, index)
-        for index, item in enumerate(raw_units)
-        if isinstance(item, dict) and (str(item.get("text") or "").strip() or _has_segment_ids(item))
-    ]
-    return normalize_analysis(analysis)
-
-
 def normalize_analysis(analysis: Analysis) -> Analysis:
     units_by_id = {unit.unit_id: unit for unit in analysis.content_units if unit.unit_id}
     for unit in analysis.content_units:

@@ -482,33 +482,6 @@ def test_draft_body_warning_removal_stays_removed_when_existing_callouts_are_pre
     assert LIMITED_RATE not in cleared.markdown
 
 
-def test_empty_evidence_reason_does_not_match_arbitrary_claim() -> None:
-    analysis = Analysis(
-        proposed_title="测试文章",
-        category="Java",
-        content_type="观点型",
-        content_units=[
-            ContentUnit(unit_id="u1", kind="claim", text="完全不同的正文主张"),
-            ContentUnit(unit_id="u2", kind="claim", text="第二条内容单元"),
-        ],
-    )
-    unmatched = Evidence(
-        query="不存在的核实问题",
-        reason="",
-        summary="另一个无关摘要",
-        critical=True,
-    )
-    blank_reason = Evidence(
-        query="另一条核实问题",
-        reason="   ",
-        summary="",
-        critical=True,
-    )
-
-    assert TranscriptOrganizer._claim_text_for_evidence(analysis, unmatched) == ""
-    assert TranscriptOrganizer._claim_text_for_evidence(analysis, blank_reason) == ""
-
-
 def test_fenced_abstract_does_not_swallow_warnings() -> None:
     markdown = DETAILED.replace(
         (

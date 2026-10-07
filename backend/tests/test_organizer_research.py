@@ -630,7 +630,7 @@ async def test_blocked_page_fails_alone_without_pausing_research(status_code) ->
 
     outcome, usage = await research(calibration_analysis(), client, fetcher)
 
-    assert (usage.research_state["status"], usage.research_state["temp_fail_streak"]) == ("completed", 0)
+    assert usage.research_state["status"] == "completed"
     assert outcome.evidence[0].status == "verified"
     after_read = [messages[1]["content"] for stage, messages, _ in client.requests if stage == "planner"][2]
     assert f"读页失败：{blocked}：" in after_read and READ_QUOTE in after_read

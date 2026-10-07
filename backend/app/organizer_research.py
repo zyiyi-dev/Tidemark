@@ -209,13 +209,7 @@ class _ResearchSession:
         self.state = total_usage.research_state
         self.incoming_status = str(self.state.get("status") or "")
         self.ledger = ResearchLedger(self.state)
-        self.ledger.reset_pause_streaks()
-        _seed_ledger(
-            analysis,
-            self.evidence,
-            self.ledger,
-            ground_citations="unit_passages" not in self.state,
-        )
+        _seed_ledger(analysis, self.evidence, self.ledger)
         self.skip_network = bool(control is not None and control.force_finish)
         if self.skip_network:
             self.provider = _requested_provider(control) or str(self.state.get("provider") or "") or "bailian"
@@ -694,18 +688,8 @@ class _ResearchSession:
             stored["truncated"] = "1"
 
 
-def _seed_ledger(
-    analysis: Analysis,
-    evidence: list[Evidence],
-    ledger: ResearchLedger,
-    *,
-    ground_citations: bool,
-) -> None:
-    """Rebuild page caches, allowed URLs and claim grounding from restored evidence.
-
-    ``ground_citations`` is set for states saved without ``unit_passages``: their
-    verified/conflicted excerpts also count as already-located citations.
-    """
+def _seed_ledger(analysis: Analysis, evidence: list[Evidence], ledger: ResearchLedger) -> None:
+    """Rebuild page caches, allowed URLs and claim grounding from restored evidence."""
     ledger.seed_from_evidence(evidence)
     for item in evidence:
         if item.status not in {"verified", "conflicted"}:
@@ -717,8 +701,6 @@ def _seed_ledger(
                 original = _query_source_text(analysis, item.query, [unit_id])
                 for passage in evidence_passages(str(excerpt.get("text") or "")):
                     if relevant_text(passage, [original]):
-                        if ground_citations:
-                            ledger.ground_units([unit_id], passage, status=item.status)
                         ledger.ground_units([unit_id], passage)
 
 
@@ -1472,11 +1454,7 @@ def _update_quotes(raw: dict[str, Any]) -> list[str]:
 def _quote_in_text(quote: str, text: str) -> bool:
     compact_quote = re.sub(r"\s+", "", normalize_text(quote))
     compact_body = re.sub(r"\s+", "", normalize_text(text))
-    if len(compact_quote) < 8 or not compact_body:
-        return False
-    if compact_quote in compact_body:
-        return True
-    return normalize_text(quote) in normalize_text(text)
+    return len(compact_quote) >= 8 and compact_quote in compact_body
 
 
 def _apply_evidence_updates(
