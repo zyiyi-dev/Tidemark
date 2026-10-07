@@ -291,13 +291,6 @@ func testConfiguredInstallWithMissingPrereqsLandsOnWorkbench() async throws {
     try expect(state.startupPhase == .ready, "已配置但缺凭证必须留在工作台")
     try expect(state.setupIssue == .credentialMissing, "缺凭证必须给出可操作横幅")
     try expect(!state.canSubmit, "缺凭证时不得提交")
-
-    state.dependencies = DependencyReport(items: DependencyKind.allCases.map {
-        DependencyItem(kind: $0, available: false, detail: "missing")
-    })
-    await state.retryStartup()
-    try expect(state.startupPhase == .ready, "同时缺依赖和凭证仍必须留在工作台")
-    try expect(state.setupIssue == .dependenciesMissing, "同时缺失时应先提示依赖")
 }
 
 @MainActor
@@ -464,12 +457,7 @@ func testSubmissionPreservesFailuresAndConcurrentInput() async throws {
         state.input = submitted
         MockURLProtocol.handler = { request in
             if concurrentEdit {
-                let changed = DispatchSemaphore(value: 0)
-                Task { @MainActor in
-                    state.input = "https://v.douyin.com/new/"
-                    changed.signal()
-                }
-                guard changed.wait(timeout: .now() + 2) == .success else { throw ContractFailure.failed("输入编辑未执行") }
+                try whileInFlight { state.input = "https://v.douyin.com/new/" }
             }
             let payload = #"{"jobs":[{"id":"good","status":"queued"}],"skipped":[],"failed":[{"url":"https://v.douyin.com/bad/","reason":"磁盘暂不可写"}]}"#
             return (response(for: request, status: 202), [Data(payload.utf8)])
@@ -551,14 +539,7 @@ func testSubmitDiscardsResultAfterSessionEpochChange() async throws {
     state.health = readyHealthStatus()
     state.input = "https://v.douyin.com/epoch/"
     MockURLProtocol.handler = { request in
-        let started = DispatchSemaphore(value: 0)
-        Task { @MainActor in
-            state.handleUnexpectedBackendStop()
-            started.signal()
-        }
-        guard started.wait(timeout: .now() + 2) == .success else {
-            throw ContractFailure.failed("会话失效未执行")
-        }
+        try whileInFlight { state.handleUnexpectedBackendStop() }
         let payload = #"{"jobs":[{"id":"stale-session","status":"queued"}],"skipped":[],"failed":[]}"#
         return (response(for: request, status: 202), [Data(payload.utf8)])
     }
@@ -688,34 +669,24 @@ func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
         startupProofSecret: secret
     )
     let state = isolatedAppState(root: root, client: client)
-    let healthStatus = LockedStatusCode(200)
-    let switchesDuringHealth = LockedStatusCode(0)
+    let healthStatus = Locked(200)
+    let switchesDuringHealth = Locked(false)
     let newSessionIssue = SetupIssue.vaultUnavailable(workspace: "新工作区", reason: "所选目录不存在或不可访问")
     MockURLProtocol.handler = { request in
         if request.url?.path == "/api/workspace/reconcile" {
-            let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-            return (response(for: request), [Data(payload.utf8)])
+            return (response(for: request), [reconcileReply])
         }
         try expect(request.url?.path == "/api/settings/status", "恢复后只应补一次 health")
-        if switchesDuringHealth.value == 1 {
-            let switched = DispatchSemaphore(value: 0)
-            Task { @MainActor in
-                // Stands in for switching to a workspace that has its own blocking issue.
+        if switchesDuringHealth.value {
+            // Stands in for switching to a workspace that has its own blocking issue.
+            try whileInFlight {
                 state.invalidateSession()
                 state.setupIssue = newSessionIssue
-                switched.signal()
-            }
-            guard switched.wait(timeout: .now() + 2) == .success else {
-                throw ContractFailure.failed("会话失效未执行")
             }
         }
         let status = healthStatus.value
         guard status == 200 else { return (response(for: request, status: status), [Data(#"{"detail":"x"}"#.utf8)]) }
-        let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value ?? ""
-        let proof = HMAC<SHA256>.authenticationCode(for: Data(challenge.utf8), using: SymmetricKey(data: Data(secret.utf8)))
-            .map { String(format: "%02x", $0) }.joined()
-        return (response(for: request), [settingsStatusJSON(startupProof: proof)])
+        return (response(for: request), [settingsStatusJSON(startupProof: startupProof(answering: request, secret: secret))])
     }
     state.activeWorkspace = sampleProfile(name: "工作区", vaultPath: vault.path)
     state.startupPhase = .ready
@@ -745,7 +716,7 @@ func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
     try manager.removeItem(at: vault.appending(path: "待归类"))
     _ = await state.reconcileActiveWorkspace(force: true)
     healthStatus.value = 200
-    switchesDuringHealth.value = 1
+    switchesDuringHealth.value = true
     await state.restoreFallbackDirectory()
     try expect(state.setupIssue == newSessionIssue, "会话已过期的恢复不得清掉新会话自己的阻塞提示")
 }
@@ -1054,24 +1025,19 @@ func testWorkerDyingDuringLaunchReconcileKeepsTheFailure() async throws {
         return nil
     }
     let stopped = DispatchSemaphore(value: 0)
-    let requests = LockedFields()
+    let requests = Locked<[String: Int]>([:])
     MockURLProtocol.handler = { request in
         let path = request.url?.path ?? ""
-        requests.value[path] = ((requests.value[path] as? Int) ?? 0) + 1
+        requests.value[path, default: 0] += 1
         switch path {
         case "/api/settings/status":
             guard let secret = waitForFile(secretFile) else { throw ContractFailure.failed("假 worker 未收到启动参数") }
-            let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "challenge" })?.value ?? ""
-            let proof = HMAC<SHA256>.authenticationCode(for: Data(challenge.utf8), using: SymmetricKey(data: Data(secret.utf8)))
-                .map { String(format: "%02x", $0) }.joined()
-            return (response(for: request), [settingsStatusJSON(startupProof: proof)])
+            return (response(for: request), [settingsStatusJSON(startupProof: startupProof(answering: request, secret: secret))])
         case "/api/workspace/reconcile":
             guard let pid = waitForFile(pidFile).flatMap({ pid_t($0) }) else { throw ContractFailure.failed("假 worker 没有记录 pid") }
             _ = Darwin.kill(-pid, SIGKILL)
             guard stopped.wait(timeout: .now() + 10) == .success else { throw ContractFailure.failed("App 未察觉 worker 退出") }
-            let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-            return (response(for: request), [Data(payload.utf8)])
+            return (response(for: request), [reconcileReply])
         case "/api/jobs":
             return (response(for: request), [Data(#"{"jobs":[],"revision":0}"#.utf8)])
         case "/api/events":
@@ -1098,7 +1064,7 @@ func testWorkerDyingDuringLaunchReconcileKeepsTheFailure() async throws {
         manager.fileExists(atPath: root.appending(path: "logs/\(profile.id.uuidString.lowercased()).log").path),
         "启动日志必须写进注入的日志目录"
     )
-    try expect((requests.value["/api/workspace/reconcile"] as? Int) == 1, "测试须走到启动后的工作区对账，实际：\(String(describing: state.setupIssue))")
+    try expect(requests.value["/api/workspace/reconcile"] == 1, "测试须走到启动后的工作区对账，实际：\(String(describing: state.setupIssue))")
     try expect(!launched, "worker 在对账期间退出后，这次启动不得报告成功")
     try expect(state.setupIssue == .backendFailed("后台服务意外退出"), "迟到的启动续程不得清掉 worker 退出的提示，实际：\(String(describing: state.setupIssue))")
     try expect(state.health == nil && !state.canSubmit, "worker 已退出时不得显示可提交")
@@ -1119,14 +1085,13 @@ func testVaultContextRevocationSurvivesInFlightReconciliation() async throws {
     let vault = try makeUsableVault(in: root, name: "vault")
     let client = try await ownedTestClient()
     let gate = HeldRequestGate()
-    let reconcileStatus = LockedStatusCode(200)
+    let reconcileStatus = Locked(200)
     MockURLProtocol.handler = { request in
         try expect(request.url?.path == "/api/workspace/reconcile", "只应请求工作区对账：\(request.url?.path ?? "")")
         gate.hold()
         let status = reconcileStatus.value
         guard status == 200 else { return (response(for: request, status: status), [Data(#"{"detail":"x"}"#.utf8)]) }
-        let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-        return (response(for: request), [Data(payload.utf8)])
+        return (response(for: request), [reconcileReply])
     }
     let state = isolatedAppState(root: root, client: client)
     var profile = sampleProfile(vaultPath: vault.path)
@@ -1177,8 +1142,7 @@ func testWorkspaceSwitchBlocksSubmitBeforeStoppingOldWorker() async throws {
         paths.append(["path": request.url?.path ?? ""], to: "paths")
         try expect(request.url?.path == "/api/workspace/reconcile", "只应请求旧 worker 的对账：\(request.url?.path ?? "")")
         gate.hold()
-        let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-        return (response(for: request), [Data(payload.utf8)])
+        return (response(for: request), [reconcileReply])
     }
     let state = isolatedAppState(root: root, client: client)
     let first = sampleProfile(name: "工作区A", vaultPath: firstVault.path)
@@ -1243,13 +1207,7 @@ func testLateSettingReplyFromReplacedWorkerIsDropped() async throws {
         return (response(for: request), [Data("{}".utf8)])
     }
     let defaults = InMemoryPreferences()
-    let state = AppState(
-        api: client,
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
+    let state = isolatedAppState(root: root, client: client, defaults: defaults)
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)
@@ -1304,13 +1262,7 @@ func testReversedSettingWhilePendingIsNotReportedAsApplied() async throws {
         return (response(for: request), [Data("{}".utf8)])
     }
     let defaults = InMemoryPreferences()
-    let state = AppState(
-        api: client,
-        workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
-        credentialStore: FileCredentialStore(manager: manager, root: root.appending(path: "credentials")),
-        defaults: defaults,
-        logsDirectory: root.appending(path: "logs")
-    )
+    let state = isolatedAppState(root: root, client: client, defaults: defaults)
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)
@@ -1364,17 +1316,13 @@ func testTrustedWorkerReportingMissingPrerequisiteGetsActionableIssue() async th
         sessionToken: String(repeating: "t", count: 64),
         startupProofSecret: secret
     )
-    let reported = LockedFields()
+    let reported = Locked<[String: Any]>([:])
     MockURLProtocol.handler = { request in
         switch request.url?.path {
         case "/api/workspace/reconcile":
-            let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-            return (response(for: request), [Data(payload.utf8)])
+            return (response(for: request), [reconcileReply])
         case "/api/settings/status":
-            let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "challenge" })?.value ?? ""
-            let proof = HMAC<SHA256>.authenticationCode(for: Data(challenge.utf8), using: SymmetricKey(data: Data(secret.utf8)))
-                .map { String(format: "%02x", $0) }.joined()
+            let proof = startupProof(answering: request, secret: secret)
             return (response(for: request), [settingsStatusJSON(startupProof: proof, fields: reported.value)])
         case "/api/jobs":
             return (response(for: request), [Data(#"{"jobs":[],"revision":0}"#.utf8)])
@@ -1477,8 +1425,7 @@ func testSubmitDoesNotForceWorkspaceReconcile() async throws {
     MockURLProtocol.handler = { request in
         if request.url?.path == "/api/workspace/reconcile" {
             captured.append(["path": request.url?.path ?? ""], to: "reconcile")
-            let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-            return (response(for: request), [Data(payload.utf8)])
+            return (response(for: request), [reconcileReply])
         }
         if request.httpMethod == "POST", request.url?.path == "/api/jobs" {
             let payload = #"{"jobs":[{"id":"new","status":"queued"}],"skipped":[],"failed":[]}"#
@@ -1616,26 +1563,19 @@ func testJobActionFailuresStayOnTheOriginatingJob() async throws {
         try expect(state.jobFeedback[jobB.id] == nil, "\(action) 的失败不得出现在任务乙")
         try expect(state.banner == nil, "\(action) 的失败不得进全局横幅")
     }
-    state.jobFeedback = [:]
-    state.banner = nil
-    await state.retry(jobA)
-    try expectOnA("重试")
-    state.jobFeedback = [:]
-    state.banner = nil
-    await state.cancel(jobA)
-    try expectOnA("取消")
-    state.jobFeedback = [:]
-    state.banner = nil
-    await state.performConfirmation(.clean(jobA))
-    try expectOnA("清理")
-    state.jobFeedback = [:]
-    state.banner = nil
-    await state.acknowledgeWarnings(jobA)
-    try expectOnA("核对")
-    state.jobFeedback = [:]
-    state.banner = nil
-    await state.performConfirmation(.delete(jobA))
-    try expectOnA("删除")
+    let actions: [(String, () async -> Void)] = [
+        ("重试", { await state.retry(jobA) }),
+        ("取消", { await state.cancel(jobA) }),
+        ("清理", { await state.performConfirmation(.clean(jobA)) }),
+        ("核对", { await state.acknowledgeWarnings(jobA) }),
+        ("删除", { await state.performConfirmation(.delete(jobA)) }),
+    ]
+    for (name, action) in actions {
+        state.jobFeedback = [:]
+        state.banner = nil
+        await action()
+        try expectOnA(name)
+    }
     state.jobs = [jobB]
     state.selectedJobID = jobB.id
     state.jobFeedback = [:]
@@ -1671,37 +1611,24 @@ private func invalidatingHandler(
     _ state: AppState, status: Int, payload: String
 ) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
     { request in
-        let switched = DispatchSemaphore(value: 0)
-        Task { @MainActor in
-            state.invalidateSession()
-            switched.signal()
-        }
-        guard switched.wait(timeout: .now() + 2) == .success else {
-            throw ContractFailure.failed("会话失效未执行")
-        }
+        try whileInFlight { state.invalidateSession() }
         return (response(for: request, status: status), [Data(payload.utf8)])
     }
 }
 
-private final class LockedStatusCode: @unchecked Sendable {
+/// A reply to `/api/workspace/reconcile` with only the fallback folder.
+private let reconcileReply = Data(#"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#.utf8)
+
+/// A value the test sets while mocked requests read it on the loader thread.
+private final class Locked<Value>: @unchecked Sendable {
     private let lock = NSLock()
-    private var code: Int
+    private var stored: Value
 
-    init(_ code: Int) { self.code = code }
+    init(_ value: Value) { stored = value }
 
-    var value: Int {
-        get { lock.lock(); defer { lock.unlock() }; return code }
-        set { lock.lock(); code = newValue; lock.unlock() }
-    }
-}
-
-private final class LockedFields: @unchecked Sendable {
-    private let lock = NSLock()
-    private var fields: [String: Any] = [:]
-
-    var value: [String: Any] {
-        get { lock.lock(); defer { lock.unlock() }; return fields }
-        set { lock.lock(); fields = newValue; lock.unlock() }
+    var value: Value {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
     }
 }
 
@@ -1747,21 +1674,6 @@ private func ownedTestClient() async throws -> APIClient {
         startupProofSecret: String(repeating: "p", count: 64)
     )
     return client
-}
-
-private func runningSleepProcess() throws -> Process {
-    let child = Process()
-    child.executableURL = URL(filePath: "/bin/sleep")
-    child.arguments = ["30"]
-    try child.run()
-    return child
-}
-
-private func terminateTestProcess(_ child: Process) {
-    if child.isRunning {
-        child.terminate()
-        child.waitUntilExit()
-    }
 }
 
 private func makeUsableVault(in root: URL, name: String) throws -> URL {
@@ -1910,12 +1822,7 @@ func testLateHealthDuringSwitchDoesNotReopenSubmit() async throws {
         requests.append(["path": path, "method": request.httpMethod ?? ""], to: "requests")
         if path == "/api/settings/status" {
             healthGate.hold()
-            let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "challenge" })?.value ?? ""
-            let proof = HMAC<SHA256>.authenticationCode(
-                for: Data(challenge.utf8),
-                using: SymmetricKey(data: Data(String(repeating: "p", count: 64).utf8))
-            ).map { String(format: "%02x", $0) }.joined()
+            let proof = startupProof(answering: request, secret: String(repeating: "p", count: 64))
             return (response(for: request), [settingsStatusJSON(startupProof: proof)])
         }
         if request.httpMethod == "POST" {

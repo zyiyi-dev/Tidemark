@@ -156,6 +156,55 @@ func settingsStatusJSON(
     return try! JSONSerialization.data(withJSONObject: object)
 }
 
+/// The proof a worker holding `secret` returns for the request's startup challenge.
+func startupProof(answering request: URLRequest, secret: String) -> String {
+    let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "challenge" })?.value ?? ""
+    let code = HMAC<SHA256>.authenticationCode(for: Data(challenge.utf8), using: SymmetricKey(data: Data(secret.utf8)))
+    return code.map { String(format: "%02x", $0) }.joined()
+}
+
+/// Runs `change` on the main actor from a mocked request's loader thread and
+/// waits for it, so the change lands while the request is in flight.
+func whileInFlight(_ change: @escaping @MainActor () async -> Void) throws {
+    let done = DispatchSemaphore(value: 0)
+    Task { @MainActor in
+        await change()
+        done.signal()
+    }
+    guard done.wait(timeout: .now() + 2) == .success else {
+        throw ContractFailure.failed("请求在途期间的改动未执行")
+    }
+}
+
+/// The view as PNG, drawn the way AppKit caches it for display.
+@MainActor
+func pngSnapshot(of view: NSView, name: String) throws -> Data {
+    guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+        throw ContractFailure.failed("\(name) 必须能离线渲染")
+    }
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    guard let png = bitmap.representation(using: .png, properties: [:]) else {
+        throw ContractFailure.failed("\(name) 预览导出失败")
+    }
+    return png
+}
+
+func runningSleepProcess() throws -> Process {
+    let child = Process()
+    child.executableURL = URL(filePath: "/bin/sleep")
+    child.arguments = ["30"]
+    try child.run()
+    return child
+}
+
+func terminateTestProcess(_ child: Process) {
+    if child.isRunning {
+        child.terminate()
+        child.waitUntilExit()
+    }
+}
+
 func readyDependencies() -> DependencyReport {
     DependencyReport(items: DependencyKind.allCases.map {
         DependencyItem(kind: $0, available: true, detail: "ok")

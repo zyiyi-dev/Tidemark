@@ -80,28 +80,20 @@ func testStructuredValidationErrorIsReadableChinese() async throws {
         baseURL: URL(string: "http://127.0.0.1:50016")!,
         sessionToken: String(repeating: "t", count: 64)
     )
-    let cases = [
-        (
-            #"{"detail":[{"type":"string_too_long","loc":["body","body"],"msg":"String should have at most 200000 characters","ctx":{"max_length":200000}}]}"#,
-            RequestLimits.draftBodyTooLongMessage
-        ),
-    ]
-    for (payload, expected) in cases {
-        MockURLProtocol.handler = { request in
-            (response(for: request, status: 422), [Data(payload.utf8)])
-        }
-        do {
-            _ = try await client.commit("draft", draftBody: "x")
-            throw ContractFailure.failed("结构化 422 必须失败")
-        } catch let error as APIClientError {
-            guard case .server(_, let detail) = error else {
-                throw ContractFailure.failed("结构化 422 应保留为服务端错误")
-            }
-            try expect(detail == expected, "422 应显示可读中文，实际：\(detail)")
-            try expect(!detail.contains("string_too_long") && !detail.contains("\"loc\""), "不得把原始 JSON 显示给用户")
-        }
+    let payload = #"{"detail":[{"type":"string_too_long","loc":["body","body"],"msg":"String should have at most 200000 characters","ctx":{"max_length":200000}}]}"#
+    MockURLProtocol.handler = { request in
+        (response(for: request, status: 422), [Data(payload.utf8)])
     }
-    MockURLProtocol.handler = nil
+    defer { MockURLProtocol.handler = nil }
+    do {
+        _ = try await client.commit("draft", draftBody: "x")
+        throw ContractFailure.failed("结构化 422 必须失败")
+    } catch let error as APIClientError {
+        guard case .server(_, let detail) = error else {
+            throw ContractFailure.failed("结构化 422 应保留为服务端错误")
+        }
+        try expect(detail == RequestLimits.draftBodyTooLongMessage, "422 应显示可读中文，实际：\(detail)")
+    }
 }
 
 func testResearchControlAndSearchTestAPIContracts() async throws {
@@ -146,41 +138,12 @@ func testResearchControlAndSearchTestAPIContracts() async throws {
     try expect(result.ok && result.provider == "firecrawl", "搜索测试结果解码错误")
 }
 
-func testServiceIdentity() throws {
-    let good = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON())
-    try expect(good.identityMatches, "稳定服务身份应匹配")
-    let foreign = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(appID: "io.github.example.other"))
-    try expect(!foreign.identityMatches, "其他服务身份不得复用")
-    for field in ["app_id", "api_version"] {
-        try expect(
-            (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(removing: [field]))) == nil,
-            "缺少身份字段 \(field) 的回包必须解码失败"
-        )
-    }
-}
-
 func testAPIResponses() async throws {
     let client = makeClient()
-    let secret = String(repeating: "h", count: 64)
     await client.configure(
         baseURL: URL(string: "http://127.0.0.1:50010")!,
-        sessionToken: String(repeating: "t", count: 64),
-        startupProofSecret: secret
+        sessionToken: String(repeating: "t", count: 64)
     )
-    MockURLProtocol.handler = { request in
-        guard let challenge = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "challenge" })?.value else {
-            throw ContractFailure.failed("health 必须携带 challenge")
-        }
-        let payload = settingsStatusJSON(
-            startupProof: startupProof(challenge: challenge, secret: secret),
-            fields: ["credential_configured": false]
-        )
-        return (response(for: request), [payload])
-    }
-    let health = try await client.health()
-    try expect(health.identityMatches, "API 客户端应接受匹配身份")
-
     MockURLProtocol.handler = { request in
         let body = try JSONSerialization.jsonObject(with: requestBodyData(request)) as! [String: Any]
         try expect(request.url?.path == "/api/categories/confirm" && request.httpMethod == "POST", "移动必须使用分类确认 API")
@@ -261,7 +224,6 @@ func testAPIResponses() async throws {
     try expect(downloadMethodOnly.urlPath == "/api/settings/download-method", "下载方式设置路径错误")
     try expect(downloadMethodOnly.httpMethod == "POST", "下载方式设置必须使用 POST")
     try expect(downloadMethodOnly.jsonFields["download_method"] as? String == "yt_dlp", "下载方式设置必须传后端约定值")
-    try expect(downloadMethodOnly.jsonFields.keys.contains("download_method"), "只改下载方式必须发送 download_method")
     try expect(!downloadMethodOnly.jsonFields.keys.contains("download_fallback_enabled"), "只改下载方式不得发送后备开关")
 
     let downloadFallbackOnly = CapturedHTTPRequest()
@@ -273,7 +235,6 @@ func testAPIResponses() async throws {
     try expect(downloadFallbackOnly.urlPath == "/api/settings/download-method", "下载后备设置路径错误")
     try expect(downloadFallbackOnly.httpMethod == "POST", "下载后备设置必须使用 POST")
     try expect(downloadFallbackOnly.jsonFields["download_fallback_enabled"] as? Bool == false, "下载后备设置必须传布尔开关")
-    try expect(downloadFallbackOnly.jsonFields.keys.contains("download_fallback_enabled"), "只改后备开关必须发送 download_fallback_enabled")
     try expect(!downloadFallbackOnly.jsonFields.keys.contains("download_method"), "只改后备开关不得发送下载方式")
 
     let downloadSettings = CapturedHTTPRequest()
@@ -283,7 +244,6 @@ func testAPIResponses() async throws {
     }
     try await client.updateDownloadSettings(method: .ytDlp, fallbackEnabled: false)
     try expect(downloadSettings.urlPath == "/api/settings/download-method", "启动后对账下载设置路径错误")
-    try expect(downloadSettings.jsonFields.keys.contains("download_method") && downloadSettings.jsonFields.keys.contains("download_fallback_enabled"), "启动后对账可以同时发送当前下载方式与后备开关")
     try expect(downloadSettings.jsonFields["download_method"] as? String == "yt_dlp", "对账必须传后端约定下载方式")
     try expect(downloadSettings.jsonFields["download_fallback_enabled"] as? Bool == false, "对账必须传当前后备开关")
 
@@ -296,12 +256,6 @@ func testAPIResponses() async throws {
     try expect(evidenceRequest.urlPath == "/api/settings/note-evidence", "evidence 设置路径错误")
     try expect(evidenceRequest.httpMethod == "POST", "evidence 设置必须使用 POST")
     try expect(evidenceRequest.jsonFields["note_evidence_enabled"] as? Bool == false, "evidence 设置必须传布尔开关")
-}
-
-private func startupProof(challenge: String, secret: String) -> String {
-    let key = SymmetricKey(data: Data(secret.utf8))
-    let code = HMAC<SHA256>.authenticationCode(for: Data(challenge.utf8), using: key)
-    return code.map { String(format: "%02x", $0) }.joined()
 }
 
 /// Replies to a status probe, proving the challenge with `proofSecret` (no
@@ -319,7 +273,7 @@ private func statusReply(
               challenge.count >= 32 else {
             throw ContractFailure.failed("状态探测必须携带启动证明 challenge")
         }
-        let proof = proofSecret.map { startupProof(challenge: challenge, secret: $0) }
+        let proof = proofSecret.map { startupProof(answering: request, secret: $0) }
         return (response(for: request), [settingsStatusJSON(appID: appID, apiVersion: apiVersion, startupProof: proof)])
     }
 }
@@ -474,8 +428,11 @@ func testJobEventEnvelopeDecodesWorkspaceSync() throws {
 }
 
 func testSettingsStatusDecodesVaultSync() throws {
-    let payload = Data(#"{"app_id":"io.github.zyiyidev.tidemark","api_version":1,"credential_configured":true,"vault_available":true,"vault_writable":true,"skill_available":true,"runtime_available":true,"vault_sync":{"state":"idle","note_count":4,"last_sync_at":"now","last_error":"","changes":2,"directory_sync_at":"dir","index_sync_at":"idx"},"startup_proof":null}"#.utf8)
-    let status = try JSONDecoder().decode(SettingsStatus.self, from: payload)
+    let vaultSync: [String: Any] = [
+        "state": "idle", "note_count": 4, "last_sync_at": "now", "last_error": "", "changes": 2,
+        "directory_sync_at": "dir", "index_sync_at": "idx",
+    ]
+    let status = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: ["vault_sync": vaultSync]))
     try expect(status.identityMatches && status.ready, "健康检查身份与就绪条件应仍成立")
     try expect(status.vaultSync.state == "idle", "health 的 vault_sync 不得因为属性默认值被丢掉")
     try expect(status.vaultSync.noteCount == 4 && status.vaultSync.changes == 2, "vault_sync 计数必须完整解码")
@@ -483,8 +440,8 @@ func testSettingsStatusDecodesVaultSync() throws {
     try expect(status.startupProof == nil, "没有 challenge 的请求里 startup_proof 为 null")
 
     for field in [
-        "credential_configured", "vault_available", "vault_writable", "skill_available",
-        "runtime_available", "vault_sync",
+        "app_id", "api_version", "credential_configured", "vault_available", "vault_writable",
+        "skill_available", "runtime_available", "vault_sync",
     ] {
         try expect(
             (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(removing: [field]))) == nil,

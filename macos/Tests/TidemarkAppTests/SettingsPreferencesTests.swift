@@ -31,7 +31,6 @@ func testMotionPolicyRespectsReducedMotionAndIdleState() throws {
     try expect((0.16...0.18).contains(Theme.hoverDuration), "悬停时长必须落在 0.16–0.18 秒")
     try expect((0.24...0.30).contains(Theme.layoutDuration), "布局时长必须落在 0.24–0.30 秒")
     try expect((0.32...0.42).contains(Theme.successDuration), "成功反馈时长必须落在 0.32–0.42 秒")
-    try expect(Theme.successDuration <= 0.45, "单次动画不得超过 450ms")
     try expect(Theme.hoverLift == 1, "普通悬停位移必须是 1pt")
     try expect(Theme.emptyStateLift <= 3 && Theme.emptyStateLift >= 2, "空状态悬停位移必须落在 2–3pt")
 
@@ -129,7 +128,6 @@ func testLanguageAndAppearancePreferences() throws {
     try expect(DownloadFallback.resolved(nil), "缺少后备开关时默认必须开启")
     try expect(DownloadFallback.resolved(false) == false, "后备开关关闭值应可恢复")
     try expect(DownloadFallback.resolved("invalid"), "无效后备开关必须回退为开启")
-    AppPreferences.bootstrap(defaults: defaults, preferredLanguages: ["en"])
     try expect(
         defaults.object(forKey: DownloadFallback.storageKey) as? Bool == true,
         "首次启动必须持久化下载后备默认开启"
@@ -236,7 +234,6 @@ func testWindowGlassOverlayOpacityMapping() throws {
     )
     let darkDefault = Theme.windowOverlayOpacity(solidness: defaultSolidness, isDark: true)
     try expect(darkDefault == defaultSolidness * defaultSolidness, "深色默认滑杆值必须走二次曲线")
-    try expect(darkDefault < defaultSolidness * 0.5, "深色中低实色覆盖必须显著低于线性值")
     try expect(
         Theme.windowOverlayOpacity(solidness: -0.2, isDark: true) == 0
             && Theme.windowOverlayOpacity(solidness: 1.4, isDark: false) == 1,

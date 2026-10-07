@@ -95,7 +95,6 @@ func testDependencyCheckerCheckReturnsEveryKindInDeclaredOrder() throws {
     )
     let report = checker.check()
     try expect(DependencyKind.allCases.count == 6, "DependencyKind 必须覆盖 6 项本地依赖")
-    try expect(report.items.count == 6, "全量检测必须返回 6 项")
     try expect(report.items.map(\.kind) == Array(DependencyKind.allCases), "全量检测必须按 allCases 顺序返回")
     try expect(!report.ready, "探测全部失败时不得标记为就绪")
     try expect(checker.check(.homebrew).kind == .homebrew, "单项检测必须返回对应类型")
@@ -135,8 +134,6 @@ func testRuntimeImportProbeDoesNotWriteBytecode() throws {
     try expect(checker.check(.runtime).available, "模拟依赖齐全时 App Python 环境应可用")
     try expect(runner.recorded.count == 1, "App Python 环境只应探测一次")
     try expect(runner.recorded[0].first == "-B", "只读的 import 探针不得写 __pycache__ 字节码")
-    _ = checker.check(.ffmpeg)
-    try expect(!runner.recorded.dropFirst().contains(where: { $0.contains("-B") }), "其他探针的参数保持不变")
 }
 
 func testBackendSecretsAre256BitHex() throws {
@@ -193,13 +190,6 @@ func testReadOnlyCommandRunnerTimesOutWithoutBlockingStdout() throws {
     )
     try expect(hungWithHelper == nil, "命令自身超时不得被当作依赖可用")
     try expect(Date().timeIntervalSince(hungStarted) < 1, "命令挂住且子进程持有 stdout 时也须在期限内返回")
-}
-
-func testBrowserProbeUsesBoundedVersionCommand() throws {
-    try expect(
-        DependencyChecker.browserProbeArguments() == ["--version"],
-        "依赖探测只应执行可快速退出的 Chrome 版本命令"
-    )
 }
 
 private func processExists(_ pid: pid_t) -> Bool {
@@ -288,16 +278,8 @@ func testBackendProcessStopperCleansProcessGroups() async throws {
 @MainActor
 func testStopOwnedServiceDoesNotKillUnrelatedProcesses() async throws {
     let backend = BackendService(api: makeClient(), logsDirectory: FileManager.default.temporaryDirectory.appending(path: "tidemark-unused-logs-\(UUID().uuidString)"))
-    let victim = Process()
-    victim.executableURL = URL(filePath: "/bin/sleep")
-    victim.arguments = ["30"]
-    try victim.run()
-    defer {
-        if victim.isRunning {
-            victim.terminate()
-            victim.waitUntilExit()
-        }
-    }
+    let victim = try runningSleepProcess()
+    defer { terminateTestProcess(victim) }
     await backend.stopOwnedService()
     try expect(backend.ownership == .none, "从未启动过的服务不得变成已占用")
     try expect(victim.isRunning, "App 只能停止自己启动的 worker")

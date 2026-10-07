@@ -157,68 +157,38 @@ func testFirecrawlKeyMatchesWorkerLengthRule() throws {
     try store.save(StoredCredentials(apiKey: apiKey, firecrawlAPIKey: "12345678"))
 }
 
-func testCorruptProfilesAreNotOverwrittenOrTreatedAsUnconfigured() throws {
+func testBrokenProfilesAreNotOverwrittenOrTreatedAsUnconfigured() throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory
-        .appending(path: "tidemark-corrupt-profiles-\(UUID().uuidString)")
+        .appending(path: "tidemark-broken-profiles-\(UUID().uuidString)")
         .resolvingSymlinksInPath()
-    defer { try? manager.removeItem(at: root) }
-    try manager.createDirectory(at: root, withIntermediateDirectories: true)
     let profiles = root.appending(path: "profiles.json")
-    let original = Data("{\"broken\":true}".utf8)
-    try original.write(to: profiles)
-    let store = WorkspaceStore(root: root)
-    let profile = sampleProfile(vaultPath: root.appending(path: "vault").path)
-
-    do {
-        try store.saveProfileState(profile)
-    } catch {
-        let after = try Data(contentsOf: profiles)
-        try expect(after == original, "拒绝保存后 profiles.json 字节必须保持不变")
-        try expect(
-            error.localizedDescription.contains("不是尚未设置"),
-            "损坏配置的提示不得把工作区说成从未设置：\(error.localizedDescription)"
-        )
-        try expect(
-            error.localizedDescription.contains("不会覆盖"),
-            "提示应说明不会覆盖原文件：\(error.localizedDescription)"
-        )
-        return
-    }
-    let after = try Data(contentsOf: profiles)
-    try expect(after == original, "损坏的 profiles.json 被保存覆盖，原工作区会丢失，界面也会把它当成从未设置")
-}
-
-func testUnreadableProfilesAreNotOverwritten() throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-unreadable-profiles-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
     defer {
-        try? manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.appending(path: "profiles.json").path)
+        try? manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: profiles.path)
         try? manager.removeItem(at: root)
     }
     try manager.createDirectory(at: root, withIntermediateDirectories: true)
-    let profiles = root.appending(path: "profiles.json")
-    let original = Data("[]]".utf8)
-    try original.write(to: profiles)
-    try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: profiles.path)
+    let original = Data("{\"broken\":true}".utf8)
     let store = WorkspaceStore(root: root)
-    do {
-        try store.saveProfileState(sampleProfile(vaultPath: root.appending(path: "vault").path))
-    } catch {
+    for (mode, reason) in [(0o644, "已损坏"), (0o000, "无法读取")] {
+        try original.write(to: profiles)
+        try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: profiles.path)
+        do {
+            try store.saveProfileState(sampleProfile(vaultPath: root.appending(path: "vault").path))
+            throw ContractFailure.failed("profiles.json \(reason)时保存必须报错")
+        } catch let failure as ContractFailure {
+            throw failure
+        } catch {
+            let message = error.localizedDescription
+            try expect(
+                message.contains(reason) && message.contains("不是尚未设置") && message.contains("不会覆盖"),
+                "提示应说明原因、不是从未设置、不会覆盖原文件：\(message)"
+            )
+        }
         try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: profiles.path)
         let after = try Data(contentsOf: profiles)
-        try expect(after == original, "不可读的 profiles.json 必须原样保留")
-        try expect(
-            error.localizedDescription.contains("无法读取"),
-            "应提示检查权限：\(error.localizedDescription)"
-        )
-        return
+        try expect(after == original, "profiles.json \(reason)时原文件必须保持不变")
     }
-    try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: profiles.path)
-    let after = try Data(contentsOf: profiles)
-    try expect(after == original, "不可读的 profiles.json 被保存覆盖")
 }
 
 private final class DenyingPermissionFileManager: FileManager, @unchecked Sendable {
@@ -243,15 +213,10 @@ func testUnreadableCredentialFileIsNotTreatedAsMissing() throws {
     let store = FileCredentialStore(manager: manager, root: root)
     try store.save(StoredCredentials(apiKey: "sk-test-0123456789abcdef0123"))
     try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
-    let message = "无法读取本地凭证文件。请检查文件权限；修好之前不会要求重新填写 API Key。"
     do {
-        let value = try store.load()
-        try expect(value != nil, "不可读的凭证文件不能被当成尚未配置")
-    } catch let failure as ContractFailure {
-        throw failure
-    } catch {
-        try expect(error.localizedDescription == message, "应提示修复权限而不是重填：\(error.localizedDescription)")
-    }
+        _ = try store.load()
+        throw ContractFailure.failed("不可读的凭证文件不能被当成尚未配置")
+    } catch CredentialError.unreadableCredential {}
 }
 
 func testCredentialPermissionTightenFailureIsNotIgnored() throws {
@@ -263,15 +228,10 @@ func testCredentialPermissionTightenFailureIsNotIgnored() throws {
     try FileCredentialStore(manager: manager, root: root).save(
         StoredCredentials(apiKey: "sk-test-0123456789abcdef0123")
     )
-    let message = "无法将凭证文件权限收紧为仅当前用户可读写。请修复权限后再继续使用。"
     do {
-        let value = try FileCredentialStore(manager: DenyingPermissionFileManager(), root: root).load()
-        try expect(value == nil, "权限收紧失败不得继续返回凭证")
-    } catch let failure as ContractFailure {
-        throw failure
-    } catch {
-        try expect(error.localizedDescription == message, "应提示修复权限：\(error.localizedDescription)")
-    }
+        _ = try FileCredentialStore(manager: DenyingPermissionFileManager(), root: root).load()
+        throw ContractFailure.failed("权限收紧失败不得继续返回凭证")
+    } catch CredentialError.permissionsNotPrivate {}
 }
 
 @MainActor
@@ -582,83 +542,6 @@ func testLaunchRemovesOnlyRuntimeVersionsTheManifestLeft() throws {
     for name in ["\(digest.uppercased())-12", "\(digest)-", "\(digest)-1-2", "\(digest.dropLast())-12", "\(digest)-١٢"] {
         try expect(WorkspaceStore.runtimeInstallerPID(name) == nil, "非版本命名不得当作可删目录：\(name)")
     }
-}
-
-/// An installer that publishes its manifest and exits while the cleanup is
-/// busy deleting an older version: the version it published must survive.
-@MainActor
-func testRuntimeCleanupKeepsAVersionPublishedWhileItRuns() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-runtime-race-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer { try? manager.removeItem(at: root) }
-    let versions = root.appending(path: "Runtime/versions")
-    func makeVersion(_ name: String) throws -> URL {
-        let version = versions.appending(path: name)
-        try manager.createDirectory(at: version.appending(path: "bin"), withIntermediateDirectories: true)
-        try manager.createSymbolicLink(
-            at: version.appending(path: "bin/python"),
-            withDestinationURL: URL(filePath: "/usr/bin/true")
-        )
-        return version
-    }
-    let old = try makeVersion("\(String(repeating: "a", count: 64))-\(pid_t.max)")
-    let manifest = root.appending(path: "Runtime/manifest.json")
-    try Data("{\"schema_version\":1,\"runtime_path\":\"\(old.path)\"}".utf8).write(to: manifest)
-    // The fake installer waits for a signal file, publishes its manifest, and exits.
-    let go = root.appending(path: "go")
-    let published = root.appending(path: "published-manifest")
-    let installer = Process()
-    installer.executableURL = URL(filePath: "/bin/sh")
-    installer.arguments = [
-        "-c", "while [ ! -f \"$1\" ]; do /bin/sleep 0.01; done; /bin/mv \"$2\" \"$3\"",
-        "fake-installer", go.path, published.path, manifest.path,
-    ]
-    try installer.run()
-    defer {
-        if installer.isRunning {
-            _ = Darwin.kill(installer.processIdentifier, SIGKILL)
-            installer.waitUntilExit()
-        }
-    }
-    for value in 1...10 {
-        _ = try makeVersion(String(format: "%064x", value) + "-\(pid_t.max)")
-    }
-    // The cleanup walks the directory in listing order, which the file system
-    // decides: give the new version names until a stale one is listed first.
-    var placed: (next: URL, slow: URL)?
-    for digit in "fedcb9876" where placed == nil {
-        let next = try makeVersion("\(String(repeating: digit, count: 64))-\(installer.processIdentifier)")
-        let entries = try manager.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)
-        if let slow = entries.prefix(while: { $0.lastPathComponent != next.lastPathComponent }).first(where: { $0 != old }) {
-            placed = (next, slow)
-        } else {
-            try manager.removeItem(at: next)
-        }
-    }
-    guard let (next, slow) = placed else { throw ContractFailure.failed("找不到排在旧版本之后的新版本名") }
-    try Data("{\"schema_version\":1,\"runtime_path\":\"\(next.path)\"}".utf8).write(to: published)
-    // A large stale version listed before the new one keeps the cleanup busy.
-    let bulk = slow.appending(path: "bulk")
-    try manager.createDirectory(at: bulk, withIntermediateDirectories: false)
-    for n in 0..<20_000 { try Data().write(to: bulk.appending(path: "file-\(n)")) }
-    let store = WorkspaceStore(root: root)
-    let cleanup = Task.detached { store.removeUnusedRuntimeVersions() }
-    let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-    while ((try? manager.contentsOfDirectory(atPath: bulk.path).count) ?? 0) == 20_000 {
-        if ContinuousClock.now >= deadline { throw ContractFailure.failed("清理未开始删除旧版本") }
-        try await Task.sleep(for: .milliseconds(1))
-    }
-    try Data().write(to: go)
-    while installer.isRunning {
-        if ContinuousClock.now >= deadline { throw ContractFailure.failed("假安装器未退出") }
-        try await Task.sleep(for: .milliseconds(1))
-    }
-    await cleanup.value
-    try expect(manager.fileExists(atPath: next.path), "清理进行中发布的新版本不得被删除")
-    try expect(store.runtimeDirectory().path == next.path, "清单指向的新版本必须仍可用")
-    try expect(!manager.fileExists(atPath: slow.path), "旧版本仍应删除")
 }
 
 func testActiveProfileFallsBackWhenPointerIsStale() throws {

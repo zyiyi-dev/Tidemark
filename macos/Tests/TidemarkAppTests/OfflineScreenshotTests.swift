@@ -219,13 +219,7 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
         window.backgroundColor = .windowBackgroundColor
         window.contentView = host
         settle(host)
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw ContractFailure.failed("\(name) 必须能离线渲染")
-        }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
-            throw ContractFailure.failed("\(name) 预览导出失败")
-        }
+        let png = try pngSnapshot(of: host, name: name)
         try expect(png.count > 1000, "\(name) 内容异常")
         let path = root.appending(path: "\(name).png")
         try png.write(to: path)
@@ -364,8 +358,7 @@ func testHiddenSettingsPagesLeaveTheFocusChain() throws {
 /// failed job's error was once shown upside down while its icon stayed
 /// upright. SwiftUI transitions must never write a transform onto that
 /// view's backing layer. While capturing, also exports the failed-job detail
-/// with its error text in both appearances (printed apart from the 18
-/// baseline shots).
+/// with its error text in both appearances.
 @MainActor
 func testFailedJobErrorTextStaysUntransformed() throws {
     _ = NSApplication.shared
@@ -423,14 +416,7 @@ func testFailedJobErrorTextStaysUntransformed() throws {
     let directory = manager.temporaryDirectory.appending(path: "tidemark-failed-shots-\(UUID().uuidString)")
     try manager.createDirectory(at: directory, withIntermediateDirectories: true)
     for scheme in [ColorScheme.dark, .light] {
-        let host = install(scheme)
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw ContractFailure.failed("失败任务详情必须能离线渲染")
-        }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
-            throw ContractFailure.failed("失败任务详情预览导出失败")
-        }
+        let png = try pngSnapshot(of: install(scheme), name: "失败任务详情")
         let path = directory.appending(path: "failed-error-\(scheme == .dark ? "dark" : "light").png")
         try png.write(to: path)
         print("失败任务截图：\(path.path)")
@@ -491,12 +477,8 @@ func testCategoryMapPickerRendersInBothAppearances() throws {
             try expect(size.height < 640, "目录多时地图应滚动而不是无限变高：\(size)")
         }
         guard capture else { continue }
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw ContractFailure.failed("移动目录地图必须能离线渲染")
-        }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
         let path = root.appending(path: "\(name).png")
-        try bitmap.representation(using: .png, properties: [:])?.write(to: path)
+        try pngSnapshot(of: host, name: "移动目录地图").write(to: path)
         print("移动目录地图检查图：\(path.path)")
     }
 }
@@ -594,13 +576,7 @@ func testLivelyScenesRenderInBothAppearances() throws {
         host.layoutSubtreeIfNeeded()
         // Long enough for every panel and stop to finish drawing itself in.
         RunLoop.current.run(until: Date().addingTimeInterval(1.8))
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw ContractFailure.failed("\(name) 必须能离线渲染")
-        }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
-            throw ContractFailure.failed("\(name) 预览导出失败")
-        }
+        let png = try pngSnapshot(of: host, name: name)
         let path = root.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png")
         try png.write(to: path)
         print("场景检查图：\(path.path)")

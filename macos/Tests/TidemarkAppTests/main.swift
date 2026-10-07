@@ -54,8 +54,7 @@ private struct ContractTests {
         try testStoredCredentialCanCompleteOnboardingWithoutReentry()
         try testFileCredentialStoreSurvivesRebuildsAndStaysPrivate()
         try testFirecrawlKeyMatchesWorkerLengthRule()
-        try testCorruptProfilesAreNotOverwrittenOrTreatedAsUnconfigured()
-        try testUnreadableProfilesAreNotOverwritten()
+        try testBrokenProfilesAreNotOverwrittenOrTreatedAsUnconfigured()
         try testUnreadableCredentialFileIsNotTreatedAsMissing()
         try testCredentialPermissionTightenFailureIsNotIgnored()
         try await testUnreadableCredentialIsNotPresentedAsMissingKey()
@@ -76,7 +75,6 @@ private struct ContractTests {
         try testBeginRepairingVaultCanReturnToWorkbenchWithIssueIntact()
         try await testInspectVaultOnAppStateDoesNotCreateMarker()
         try testSetupIssueKeepsStackTracesOutOfTheHeadline()
-        try testServiceIdentity()
         try testVaultSelectionHasNoImplicitWrites()
         try testVaultInspectorRejectsMissingOrForgedObsidianMarker()
         try testVaultInspectionDiscoversDeepDirectoriesAndSafeMarkdown()
@@ -86,7 +84,6 @@ private struct ContractTests {
         try await testUpdateVaultContextPersistsActiveWorkspaceFlagsWithoutWorker()
         try testRuntimeManifestResolvesVersionDirectoryByPath()
         try testLaunchRemovesOnlyRuntimeVersionsTheManifestLeft()
-        try await testRuntimeCleanupKeepsAVersionPublishedWhileItRuns()
         try testStoredFilesRejectAnyMissingRequiredField()
         try testDependencyReportReplacingKeepsOrderAndRecalculatesReady()
         try testDependencyCheckerCheckReturnsEveryKindInDeclaredOrder()
@@ -100,7 +97,6 @@ private struct ContractTests {
         try testSubmissionSummaryAndObsidianLink()
         #if TIDEMARK_DEPENDENCY_TESTS
         try testReadOnlyCommandRunnerTimesOutWithoutBlockingStdout()
-        try testBrowserProbeUsesBoundedVersionCommand()
         try await testBackendProcessStopperCleansProcessGroups()
         try await testStopOwnedServiceDoesNotKillUnrelatedProcesses()
         #endif

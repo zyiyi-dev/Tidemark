@@ -197,7 +197,7 @@ struct DependencyChecker: @unchecked Sendable {
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
         ]
         guard let browser = browserPaths.first(where: manager.isExecutableFile(atPath:)),
-              runner.output(executable: URL(filePath: browser), arguments: Self.browserProbeArguments()) != nil
+              runner.output(executable: URL(filePath: browser), arguments: ["--version"]) != nil
         else { return nil }
         return browser
     }
@@ -224,10 +224,6 @@ struct DependencyChecker: @unchecked Sendable {
         }
         guard obsidianApp != nil, let obsidianHandler else { return nil }
         return obsidianHandler.path
-    }
-
-    static func browserProbeArguments() -> [String] {
-        ["--version"]
     }
 }
 

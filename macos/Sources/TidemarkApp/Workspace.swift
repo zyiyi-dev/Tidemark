@@ -511,6 +511,7 @@ final class WorkspaceStore: Sendable {
             guard let installer = Self.runtimeInstallerPID(entry.lastPathComponent),
                   isRealDirectory(entry),
                   !processExists(installer) else { continue }
+            // Read the manifest again for each entry: an installer may publish a new version meanwhile.
             guard let current = currentRuntimeVersion(in: versions) else { return }
             guard entry.lastPathComponent != current else { continue }
             try? manager.removeItem(at: entry)
