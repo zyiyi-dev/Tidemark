@@ -14,6 +14,7 @@ import time
 import httpx
 import pytest
 
+from app.config import APP_IDENTIFIER
 from app.service_instance_lock import ServiceInstanceLock
 from tests.fakes import bootstrap_fields
 
@@ -171,7 +172,7 @@ def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path) -> None:
         ready = _wait_http(port, proc, stderr_path)
         expected = hmac.new(TEST_PROOF.encode("utf-8"), b"c" * 32, hashlib.sha256).hexdigest()
         body = ready.json()
-        assert body["app_id"] == "io.github.zyiyidev.tidemark"
+        assert body["app_id"] == APP_IDENTIFIER
         assert body["startup_proof"] == expected
         assert httpx.get(f"http://127.0.0.1:{port}/api/jobs", timeout=2.0).status_code == 401
         authorized = httpx.get(

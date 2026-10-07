@@ -44,7 +44,7 @@
   - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
-- `Database.initialize` 在建表和写入分类之后才写版本号；中途失败会留下版本为 0 的库，下次启动补齐。“有表但版本为 0”不是异常。
+- `Database.initialize` 在建表和写入分类之后才写版本号；中途失败会留下版本为 0 的库，下次启动补齐。“有表但版本为 0”不是异常，但已有的表仍须与当前 `SCHEMA` 一致，否则拒绝打开。
 - 定向跑 pytest 要带隔离环境变量，见 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口)。
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`；颜色和动效放 `Theme.swift`。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。
