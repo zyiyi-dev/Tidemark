@@ -485,12 +485,10 @@ private struct SettingsGeneralPage: View {
                     Text((method == .ytDlp ? "yt-dlp" : "匿名 Chrome").localizedDisplay(for: appLanguage))
                 }
                 .accessibilityLabel("视频下载方式".localizedDisplay(for: appLanguage))
-                .disabled(state.pendingSettings.contains(.downloadMethod))
             } label: {
                 Text("视频下载方式".localizedDisplay(for: appLanguage))
             }
             Toggle("失败时尝试另一种方式", isOn: downloadFallbackBinding)
-                .disabled(state.pendingSettings.contains(.downloadFallback))
             Text("所选方式始终优先。关闭后，失败不再改用另一种方式。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -551,7 +549,6 @@ private struct SettingsWorkspacePage: View {
 
         Section {
             Toggle("在笔记中保留 evidence", isOn: noteEvidenceBinding)
-                .disabled(state.pendingSettings.contains(.noteEvidence))
             Text("关闭后，新写入的笔记不含 evidence 元数据；核实、来源和质量提示不受影响，也不改写已保存笔记。")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -635,6 +632,7 @@ private struct SettingsWorkspacePage: View {
                         }
                     } else {
                         Button("切换") { Task { await state.switchWorkspace(profile) } }
+                            .disabled(!state.canBeginSetupFlow)
                     }
                 }
             }

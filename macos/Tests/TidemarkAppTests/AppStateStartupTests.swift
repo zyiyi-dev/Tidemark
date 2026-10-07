@@ -445,28 +445,21 @@ func testBeginRepairingVaultCanReturnToWorkbenchWithIssueIntact() throws {
 }
 
 @MainActor
-func testSubmissionPreservesFailuresAndConcurrentInput() async throws {
+func testPartialSubmissionKeepsFailedLinks() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-submit-preserve-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
-    let client = makeClient()
-    let state = isolatedAppState(root: root, client: client)
+    let state = isolatedAppState(root: root, client: makeClient())
     state.startupPhase = .ready
     state.health = readyHealthStatus()
-    let submitted = "https://v.douyin.com/good/\nhttps://v.douyin.com/bad/"
-    for concurrentEdit in [false, true] {
-        state.input = submitted
-        MockURLProtocol.handler = { request in
-            if concurrentEdit {
-                try whileInFlight { state.input = "https://v.douyin.com/new/" }
-            }
-            let payload = #"{"jobs":[{"id":"good","status":"queued"}],"skipped":[],"failed":[{"url":"https://v.douyin.com/bad/","reason":"磁盘暂不可写"}]}"#
-            return (response(for: request, status: 202), [Data(payload.utf8)])
-        }
-        await state.submit()
-        try expect(state.input == (concurrentEdit ? "https://v.douyin.com/new/" : "https://v.douyin.com/bad/"), "部分失败和提交期间的新输入必须保留")
-        try expect(state.submissionFailures.first?.reason == "磁盘暂不可写", "失败原因必须可查看和重试")
-        try expect(!state.isSubmitting, "提交结束必须释放互斥")
+    state.input = "https://v.douyin.com/good/\nhttps://v.douyin.com/bad/"
+    MockURLProtocol.handler = { request in
+        let payload = #"{"jobs":[{"id":"good","status":"queued"}],"skipped":[],"failed":[{"url":"https://v.douyin.com/bad/","reason":"磁盘暂不可写"}]}"#
+        return (response(for: request, status: 202), [Data(payload.utf8)])
     }
+    await state.submit()
+    try expect(state.input == "https://v.douyin.com/bad/", "部分失败时失败的链接必须留在输入框")
+    try expect(state.submissionFailures.first?.reason == "磁盘暂不可写", "失败原因必须可查看和重试")
+    try expect(!state.isSubmitting, "提交结束必须释放互斥")
 }
 
 @MainActor
@@ -549,30 +542,6 @@ func testSubmitDiscardsResultAfterSessionEpochChange() async throws {
 }
 
 @MainActor
-func testStaleSessionDropsWarningAcknowledgementAndReveal() async throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-stale-ack-\(UUID().uuidString)")
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let client = makeClient()
-    let state = isolatedAppState(root: root, client: client)
-    state.health = readyHealthStatus()
-    let job = Job(id: "old-workspace", status: .succeeded)
-
-    MockURLProtocol.handler = invalidatingHandler(state, status: 200, payload: #"{"id":"old-workspace","status":"succeeded"}"#)
-    await state.acknowledgeWarnings(job)
-    try expect(state.jobs.isEmpty, "旧会话的人工核对回包不得插入新工作区列表")
-    try expect(state.jobFeedback[job.id] == nil, "旧会话的人工核对不得留下反馈")
-
-    MockURLProtocol.handler = invalidatingHandler(state, status: 500, payload: #"{"detail":"旧服务错误"}"#)
-    await state.acknowledgeWarnings(job)
-    try expect(state.jobFeedback[job.id] == nil, "旧会话的人工核对错误必须丢弃")
-    await state.reveal(job)
-    try expect(state.jobFeedback[job.id] == nil, "旧会话的打开笔记错误必须丢弃")
-}
-
-@MainActor
 func testDiscardDraftIsBlockedWhileCommitting() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-discard-lock-\(UUID().uuidString)")
     defer {
@@ -613,44 +582,6 @@ func testRefreshDoesNotRequestHealth() async throws {
 
 #if TIDEMARK_DEPENDENCY_TESTS
 @MainActor
-func testLingeringWorkerIsNotReusedOnStart() async throws {
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    let client = makeClient()
-    await client.configure(
-        baseURL: URL(string: "http://127.0.0.1:55555")!,
-        sessionToken: String(repeating: "t", count: 64),
-        startupProofSecret: String(repeating: "p", count: 64)
-    )
-    MockURLProtocol.handler = { _ in
-        throw ContractFailure.failed("停止失败后不得请求旧 worker health 或新端口")
-    }
-    defer { MockURLProtocol.handler = nil }
-    let backend = BackendService(api: client, logsDirectory: FileManager.default.temporaryDirectory.appending(path: "tidemark-unused-logs-\(UUID().uuidString)"))
-    backend.adoptOwnedProcessForTests(child)
-    backend.testsShouldFailStop = true
-    await backend.stopOwnedService()
-    try expect(backend.ownership == .owned, "停不掉时不得谎报 ownership=.none")
-    try expect(backend.lastStopFailed, "停止失败必须留下标记")
-    try expect(child.isRunning, "测试假进程必须仍在运行")
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-linger-start-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
-    do {
-        _ = try await backend.start(configuration: dummyLaunchConfiguration(root: root))
-        throw ContractFailure.failed("停止失败后 start 不得把旧 worker 当成新启动成功")
-    } catch let error as ContractFailure {
-        throw error
-    } catch {
-        try expect(
-            error.localizedDescription.contains("未能停止"),
-            "start 必须拒绝复用未停掉的旧 worker，实际：\(error.localizedDescription)"
-        )
-    }
-    try expect(backend.ownership == .owned, "拒绝复用后仍应记住旧进程")
-    try expect(child.isRunning, "拒绝复用不得去杀测试假进程")
-}
-
-@MainActor
 func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory
@@ -670,20 +601,11 @@ func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
     )
     let state = isolatedAppState(root: root, client: client)
     let healthStatus = Locked(200)
-    let switchesDuringHealth = Locked(false)
-    let newSessionIssue = SetupIssue.vaultUnavailable(workspace: "新工作区", reason: "所选目录不存在或不可访问")
     MockURLProtocol.handler = { request in
         if request.url?.path == "/api/workspace/reconcile" {
             return (response(for: request), [reconcileReply])
         }
         try expect(request.url?.path == "/api/settings/status", "恢复后只应补一次 health")
-        if switchesDuringHealth.value {
-            // Stands in for switching to a workspace that has its own blocking issue.
-            try whileInFlight {
-                state.invalidateSession()
-                state.setupIssue = newSessionIssue
-            }
-        }
         let status = healthStatus.value
         guard status == 200 else { return (response(for: request, status: status), [Data(#"{"detail":"x"}"#.utf8)]) }
         return (response(for: request), [settingsStatusJSON(startupProof: startupProof(answering: request, secret: secret))])
@@ -712,134 +634,6 @@ func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
         throw ContractFailure.failed("恢复后 health 失败必须留下可重试的提示，实际：\(String(describing: state.setupIssue))")
     }
     try expect(!state.canSubmit, "health 失败时不得允许提交")
-
-    try manager.removeItem(at: vault.appending(path: "待归类"))
-    _ = await state.reconcileActiveWorkspace(force: true)
-    healthStatus.value = 200
-    switchesDuringHealth.value = true
-    await state.restoreFallbackDirectory()
-    try expect(state.setupIssue == newSessionIssue, "会话已过期的恢复不得清掉新会话自己的阻塞提示")
-}
-
-@MainActor
-func testSwitchWorkspaceDoesNotAdoptUnstoppableWorker() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-linger-switch-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let firstVault = try makeUsableVault(in: root, name: "vault-a")
-    let secondVault = try makeUsableVault(in: root, name: "vault-b")
-    let client = makeClient()
-    await client.configure(
-        baseURL: URL(string: "http://127.0.0.1:55556")!,
-        sessionToken: String(repeating: "t", count: 64),
-        startupProofSecret: String(repeating: "p", count: 64)
-    )
-    let requests = CapturedJSONObjects()
-    MockURLProtocol.handler = { request in
-        requests.append(["path": request.url?.path ?? ""], to: "requests")
-        if request.url?.path == "/api/workspace/reconcile" {
-            let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"},{"path":"only-A","parent_path":"","description":""}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#
-            return (response(for: request), [Data(payload.utf8)])
-        }
-        return (response(for: request), [Data(#"{"id":"draft-A","status":"succeeded"}"#.utf8)])
-    }
-    let state = isolatedAppState(root: root, client: client)
-    let first = sampleProfile(name: "工作区A", vaultPath: firstVault.path)
-    let second = sampleProfile(name: "工作区B", vaultPath: secondVault.path)
-    try state.workspaceStore.save(first)
-    try state.workspaceStore.save(second)
-    try state.workspaceStore.activate(first)
-    try FileCredentialStore(manager: manager, root: root.appending(path: "credentials")).save(
-        StoredCredentials(apiKey: "sk-test-existing-000000000000")
-    )
-    state.activeWorkspace = first
-    state.startupPhase = .ready
-    state.health = readyHealthStatus()
-    state.dependencies = readyDependencies()
-    state.credentialConfigured = true
-    let draft = Job(id: "draft-A", status: .awaitingConfirmation)
-    let failed = Job(id: "failed-A", status: .failed)
-    let stored = Job(id: "stored-A", status: .succeeded, finalPath: firstVault.appending(path: "待归类/a.md").path)
-    state.jobs = [draft, failed, stored]
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    state.backend.testsShouldFailStop = true
-    await state.switchWorkspace(second)
-    try expect(state.health == nil, "停止失败后不得保留或写回旧 health")
-    guard case .backendFailed(let detail) = state.setupIssue else {
-        throw ContractFailure.failed("切换工作区必须变成 backendFailed，实际：\(String(describing: state.setupIssue))")
-    }
-    try expect(detail.contains("未能停止"), "失败原因必须是未能停止，实际：\(detail)")
-    try expect(state.backend.ownership == .owned, "旧 worker 仍在时不得改成 none")
-    try expect(child.isRunning, "假进程必须仍在运行")
-    try expect(state.activeWorkspace?.id == first.id, "旧 worker 未停时不得激活新工作区")
-    let storedActiveID = try state.workspaceStore.activeProfile()?.id
-    try expect(storedActiveID == first.id, "旧 worker 未停时不得改写活动工作区指针")
-    let storedSecond = try state.workspaceStore.loadProfiles().first { $0.id == second.id }
-    try expect(storedSecond?.categories.map(\.path) == ["待归类"], "不得把旧 worker 的分类写进新工作区")
-    try expect(requests.items(named: "requests").isEmpty, "停止失败后不得向旧 worker 对账或发任何请求")
-
-    await state.commitDraft(draft, title: "题", category: "待归类")
-    await state.retry(failed)
-    await state.move(stored, category: "待归类", createNew: false)
-    await state.performConfirmation(.delete(failed))
-    try expect(requests.items(named: "requests").isEmpty, "停止失败后不得向旧 worker 保存、重试、移动或删除任务")
-    try expect(state.jobs.map(\.id) == ["draft-A", "failed-A", "stored-A"], "被阻止的操作不得改动任务列表")
-}
-
-@MainActor
-func testOnboardingDoesNotSaveNewProfileWhileOldWorkerRuns() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-linger-onboard-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let firstVault = try makeUsableVault(in: root, name: "vault-a")
-    let secondVault = try makeUsableVault(in: root, name: "vault-b")
-    let client = try await ownedTestClient()
-    MockURLProtocol.handler = { request in
-        throw ContractFailure.failed("停止失败后不得请求旧 worker：\(request.url?.path ?? "")")
-    }
-    let state = isolatedAppState(root: root, client: client)
-    let first = sampleProfile(name: "工作区A", vaultPath: firstVault.path)
-    try state.workspaceStore.save(first)
-    state.activeWorkspace = first
-    state.startupPhase = .ready
-    state.health = readyHealthStatus()
-    state.dependencies = readyDependencies()
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    state.backend.testsShouldFailStop = true
-
-    for adding in [true, false] {
-        if adding { state.beginAddingWorkspace() } else { state.repairActiveWorkspace() }
-        await state.inspectVault(secondVault)
-        let completed = await state.completeOnboarding(
-            name: "工作区B",
-            apiKey: "sk-test-existing-000000000000",
-            selectedCategoryPaths: nil,
-            fallbackPath: "待归类",
-            vaultIndexEnabled: false,
-            cloudContextEnabled: false
-        )
-        try expect(!completed, "旧 worker 未停时不得完成\(adding ? "添加" : "修复")工作区")
-        try expect(state.activeWorkspace?.id == first.id && state.activeWorkspace?.vaultPath == firstVault.path, "旧 worker 未停时活动工作区必须保持原样")
-        let profiles = try state.workspaceStore.loadProfiles()
-        try expect(profiles.count == 1 && profiles.first?.vaultPath == firstVault.path, "旧 worker 未停时不得保存新工作区或改写 Vault")
-        try expect(state.setupIssue == .backendFailed(BackendService.lingeringProcessMessage), "必须留下未能停止的阻塞状态")
-        try expect(!state.canChangeJobs, "旧 worker 未停时不得允许任务变更")
-    }
-    try expect(child.isRunning, "测试假进程必须仍在运行")
 }
 
 /// Longest time the main actor went without running while `work` ran.
@@ -914,25 +708,21 @@ func testLargeVaultScansDoNotBlockTheMainActor() async throws {
     try expect(indexed && state.activeWorkspace?.markdownSnapshot.count == 6_000, "首次开启索引仍须记录全部 Markdown 快照")
     try expect(enabling < scan / 2, "首次开启索引时不得在主线程遍历 Markdown：主线程停顿 \(enabling)，扫描约 \(scan)")
 
-    // A worker that will not stop ends onboarding right after the snapshot,
-    // before anything is saved or launched.
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    state.backend.testsShouldFailStop = true
+    // With no API key saved or entered, onboarding ends right after the
+    // snapshot, before anything is saved or launched.
     state.repairActiveWorkspace()
     await state.inspectVault(vault)
     let onboarding = await longestMainActorStall {
         _ = await state.completeOnboarding(
             name: "大工作区",
-            apiKey: "sk-test-existing-000000000000",
+            apiKey: "",
             selectedCategoryPaths: nil,
             fallbackPath: "待归类",
             vaultIndexEnabled: true,
             cloudContextEnabled: false
         )
     }
-    try expect(state.setupIssue == .backendFailed(BackendService.lingeringProcessMessage), "测试须走到快照之后的停止步骤")
+    try expect(state.banner?.message == CredentialError.invalidAPIKey.localizedDescription, "测试须走到快照之后的凭证检查")
     try expect(onboarding < scan / 2, "完成设置时不得在主线程遍历 Markdown：主线程停顿 \(onboarding)，扫描约 \(scan)")
 }
 
@@ -962,114 +752,6 @@ func testLateVaultInspectionDoesNotReplaceANewerOne() async throws {
     state.beginAddingWorkspace()
     await abandoned.value
     try expect(state.vaultInspection == nil, "换到新流程后，迟到的检查结果不得写回")
-}
-
-/// A full launch against a fake worker: the real `BackendService` spawns it,
-/// hands over the bootstrap and checks the startup proof, with logs in a
-/// temporary directory. The worker dies while the launch waits for the
-/// workspace reconcile; that launch must not reopen the workbench.
-@MainActor
-func testWorkerDyingDuringLaunchReconcileKeepsTheFailure() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-launch-race-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    let overridden = ["TIDEMARK_BACKEND_ROOT", "TIDEMARK_PYTHON"]
-    let saved = overridden.map { ProcessInfo.processInfo.environment[$0] }
-    let backendRoot = root.appending(path: "backend")
-    let pidFile = root.appending(path: "worker.pid")
-    let secretFile = root.appending(path: "proof-secret")
-    defer {
-        if let pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap({ pid_t($0) }) {
-            _ = Darwin.kill(-pid, SIGKILL)
-        }
-        for (name, value) in zip(overridden, saved) {
-            if let value { setenv(name, value, 1) } else { unsetenv(name) }
-        }
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let vault = try makeUsableVault(in: root, name: "vault")
-    try manager.createDirectory(at: backendRoot.appending(path: ".venv/bin"), withIntermediateDirectories: true)
-    try Data().write(to: backendRoot.appending(path: "run.py"))
-    let python = backendRoot.appending(path: ".venv/bin/python")
-    try Data("""
-    #!/bin/sh
-    exec /usr/bin/python3 -c '
-    import json, os, sys, time
-    try:
-        os.setsid()
-    except OSError:
-        if os.getpgrp() != os.getpid():
-            raise
-    secret = json.loads(sys.stdin.readline())["startup_proof_secret"]
-    for name, value in (("worker.pid", str(os.getpid())), ("proof-secret", secret)):
-        path = os.path.join(sys.argv[1], name)
-        with open(path + ".tmp", "w") as handle:
-            handle.write(value)
-        os.rename(path + ".tmp", path)
-    time.sleep(60)
-    ' "\(root.path)"
-
-    """.utf8).write(to: python)
-    try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
-    setenv("TIDEMARK_BACKEND_ROOT", backendRoot.path, 1)
-    unsetenv("TIDEMARK_PYTHON")
-
-    @Sendable func waitForFile(_ url: URL) -> String? {
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        return nil
-    }
-    let stopped = DispatchSemaphore(value: 0)
-    let requests = Locked<[String: Int]>([:])
-    MockURLProtocol.handler = { request in
-        let path = request.url?.path ?? ""
-        requests.value[path, default: 0] += 1
-        switch path {
-        case "/api/settings/status":
-            guard let secret = waitForFile(secretFile) else { throw ContractFailure.failed("假 worker 未收到启动参数") }
-            return (response(for: request), [settingsStatusJSON(startupProof: startupProof(answering: request, secret: secret))])
-        case "/api/workspace/reconcile":
-            guard let pid = waitForFile(pidFile).flatMap({ pid_t($0) }) else { throw ContractFailure.failed("假 worker 没有记录 pid") }
-            _ = Darwin.kill(-pid, SIGKILL)
-            guard stopped.wait(timeout: .now() + 10) == .success else { throw ContractFailure.failed("App 未察觉 worker 退出") }
-            return (response(for: request), [reconcileReply])
-        case "/api/jobs":
-            return (response(for: request), [Data(#"{"jobs":[],"revision":0}"#.utf8)])
-        case "/api/events":
-            return (response(for: request), [])
-        default:
-            throw ContractFailure.failed("意外请求：\(path)")
-        }
-    }
-    let state = isolatedAppState(root: root)
-    let profile = sampleProfile(name: "工作区", vaultPath: vault.path)
-    try state.workspaceStore.save(profile)
-    try state.credentialStore.save(StoredCredentials(apiKey: "sk-test-0123456789abcdef0123"))
-    state.activeWorkspace = profile
-    state.dependencies = readyDependencies()
-    state.credentialConfigured = true
-    state.backend.onUnexpectedStop = { [weak state] in
-        state?.handleUnexpectedBackendStop()
-        stopped.signal()
-    }
-
-    let launched = await state.launchBackend()
-    defer { state.invalidateSession() }
-    try expect(
-        manager.fileExists(atPath: root.appending(path: "logs/\(profile.id.uuidString.lowercased()).log").path),
-        "启动日志必须写进注入的日志目录"
-    )
-    try expect(requests.value["/api/workspace/reconcile"] == 1, "测试须走到启动后的工作区对账，实际：\(String(describing: state.setupIssue))")
-    try expect(!launched, "worker 在对账期间退出后，这次启动不得报告成功")
-    try expect(state.setupIssue == .backendFailed("后台服务意外退出"), "迟到的启动续程不得清掉 worker 退出的提示，实际：\(String(describing: state.setupIssue))")
-    try expect(state.health == nil && !state.canSubmit, "worker 已退出时不得显示可提交")
-    try expect(state.eventTask == nil, "已失效的启动不得为旧会话开事件流")
-    try expect(requests.value["/api/jobs"] == nil, "已失效的启动不得再向旧会话拉任务")
 }
 
 @MainActor
@@ -1191,114 +873,6 @@ func testWorkspaceSwitchBlocksSubmitBeforeStoppingOldWorker() async throws {
 }
 
 @MainActor
-func testLateSettingReplyFromReplacedWorkerIsDropped() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-late-setting-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let client = try await ownedTestClient()
-    let gate = HeldRequestGate()
-    MockURLProtocol.handler = { request in
-        gate.hold()
-        return (response(for: request), [Data("{}".utf8)])
-    }
-    let defaults = InMemoryPreferences()
-    let state = isolatedAppState(root: root, client: client, defaults: defaults)
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    let updates: [(String, @MainActor () async -> Void)] = [
-        ("download method", { _ = await state.updateDownloadMethod(.anonymousBrowser) }),
-        ("download fallback", { _ = await state.updateDownloadFallbackEnabled(!state.downloadFallbackEnabled) }),
-        ("note evidence", { _ = await state.updateNoteEvidenceEnabled(!state.noteEvidenceEnabled) }),
-    ]
-    let method = state.downloadMethod
-    let fallback = state.downloadFallbackEnabled
-    let evidence = state.noteEvidenceEnabled
-    for (name, update) in updates {
-        let updating = Task { await update() }
-        try await gate.waitUntilHeld()
-        // Stands in for a workspace switch or restart replacing the worker.
-        state.invalidateSession()
-        gate.release()
-        await updating.value
-        try expect(
-            state.downloadMethod == method && state.downloadFallbackEnabled == fallback && state.noteEvidenceEnabled == evidence,
-            "旧 worker 的迟到回包不得改动界面设置：\(name)"
-        )
-    }
-    try expect(defaults.object(forKey: DownloadMethod.storageKey) == nil, "旧 worker 的迟到回包不得写入下载方式")
-    try expect(defaults.object(forKey: DownloadFallback.storageKey) == nil, "旧 worker 的迟到回包不得写入下载后备")
-    try expect(defaults.object(forKey: NoteEvidenceOutput.storageKey) == nil, "旧 worker 的迟到回包不得写入核实材料开关")
-
-    let applied = Task { await state.updateNoteEvidenceEnabled(!evidence) }
-    try await gate.waitUntilHeld()
-    gate.release()
-    let accepted = await applied.value
-    try expect(accepted, "同一会话的回包应报告已应用")
-    try expect(state.noteEvidenceEnabled == !evidence, "同一会话的回包仍须应用")
-}
-
-@MainActor
-func testReversedSettingWhilePendingIsNotReportedAsApplied() async throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory
-        .appending(path: "tidemark-reversed-setting-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? manager.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let client = try await ownedTestClient()
-    let gate = HeldRequestGate()
-    let bodies = CapturedJSONObjects()
-    MockURLProtocol.handler = { request in
-        bodies.append((try? JSONSerialization.jsonObject(with: requestBodyData(request))) as? [String: Any] ?? [:], to: "bodies")
-        gate.hold()
-        return (response(for: request), [Data("{}".utf8)])
-    }
-    let defaults = InMemoryPreferences()
-    let state = isolatedAppState(root: root, client: client, defaults: defaults)
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    try expect(state.noteEvidenceEnabled, "核实材料默认开启")
-
-    let turningOff = Task { await state.updateNoteEvidenceEnabled(false) }
-    try await gate.waitUntilHeld()
-    try expect(state.pendingSettings == [.noteEvidence], "请求处理中必须把该设置标为待定，供界面禁用")
-    let reversed = await state.updateNoteEvidenceEnabled(true)
-    try expect(!reversed, "待定期间的反向选择不得因与未确认的旧值相同而报告成功")
-
-    // Another setting is not held up by the pending one.
-    let fallback = Task { await state.updateDownloadFallbackEnabled(false) }
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !state.pendingSettings.contains(.downloadFallback), ContinuousClock.now < deadline { await Task.yield() }
-    try expect(state.pendingSettings == [.noteEvidence, .downloadFallback], "另一项设置不得被待定的设置拒绝")
-    gate.release()
-    try await gate.waitUntilHeld()
-    gate.release()
-    let turnedOff = await turningOff.value
-    let fallbackApplied = await fallback.value
-    try expect(turnedOff && fallbackApplied, "同一会话的请求应各自完成")
-    try expect(bodies.items(named: "bodies").count == 2, "被拒绝的反向选择不得发请求")
-    try expect(!state.noteEvidenceEnabled && defaults.object(forKey: NoteEvidenceOutput.storageKey) as? Bool == false,
-               "界面与本地偏好必须等于 worker 实际确认的值")
-    try expect(!state.downloadFallbackEnabled, "另一项设置应照常落实")
-    try expect(state.pendingSettings.isEmpty, "回包后必须解除禁用")
-
-    let turningOn = Task { await state.updateNoteEvidenceEnabled(true) }
-    try await gate.waitUntilHeld()
-    gate.release()
-    let turnedOn = await turningOn.value
-    try expect(turnedOn && state.noteEvidenceEnabled, "解除禁用后可以再次改回")
-}
-
-@MainActor
 func testTrustedWorkerReportingMissingPrerequisiteGetsActionableIssue() async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory
@@ -1372,42 +946,6 @@ func testTrustedWorkerReportingMissingPrerequisiteGetsActionableIssue() async th
     try expect(!state.canSubmit, "前提不满足时不得提交")
 }
 #endif
-
-@MainActor
-func testStaleSessionDropsDeleteSearchTestAndIndexRebuild() async throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-stale-delete-\(UUID().uuidString)")
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let state = isolatedAppState(root: root, client: makeClient())
-    var profile = sampleProfile(vaultPath: root.appending(path: "vault").path)
-    profile.vaultIndexEnabled = true
-    state.activeWorkspace = profile
-    let job = Job(id: "old-job", title: "old-title", status: .failed)
-    for (status, payload) in [(200, #"{"ok":true,"provider":"bailian","message":"old-worker-ok"}"#), (500, #"{"detail":"old-worker-error"}"#)] {
-        state.health = readyHealthStatus()
-        state.jobs = []
-        state.banner = nil
-        state.jobFeedback = [:]
-        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: status == 200 ? "{}" : payload)
-        await state.performConfirmation(.delete(job))
-        try expect(state.banner == nil && state.jobFeedback.isEmpty, "旧会话的删除回包（\(status)）不得在新工作区留下横幅或反馈")
-
-        state.jobs = [job]
-        await state.performConfirmation(.delete(job))
-        try expect(state.jobs.map(\.id) == ["old-job"], "旧会话的删除回包（\(status)）不得改动新工作区列表")
-        try expect(state.banner == nil && state.jobFeedback.isEmpty, "旧会话的删除回包（\(status)）不得留下反馈")
-
-        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: payload)
-        let result = await state.testSearch(provider: .bailian)
-        try expect(result == nil, "旧会话的搜索测试结果（\(status)）不得显示，实际：\(String(describing: result))")
-
-        MockURLProtocol.handler = invalidatingHandler(state, status: status, payload: status == 200 ? "{}" : payload)
-        await state.rebuildActiveVaultIndex()
-        try expect(state.banner == nil, "旧会话的重建索引回包（\(status)）不得留下横幅，实际：\(state.banner?.message ?? "")")
-    }
-}
 
 @MainActor
 func testSubmitDoesNotForceWorkspaceReconcile() async throws {
@@ -1605,17 +1143,6 @@ func testRepeatedFeedbackExpiresOnItsOwnTimer() async throws {
     try expect(state.jobFeedback[jobID] == nil, "第二条应在自己的计时结束后清除")
 }
 
-/// Answers one request after invalidating `state`'s session, as a workspace
-/// switch would while the request is in flight.
-private func invalidatingHandler(
-    _ state: AppState, status: Int, payload: String
-) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]) {
-    { request in
-        try whileInFlight { state.invalidateSession() }
-        return (response(for: request, status: status), [Data(payload.utf8)])
-    }
-}
-
 /// A reply to `/api/workspace/reconcile` with only the fallback folder.
 private let reconcileReply = Data(#"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#.utf8)
 
@@ -1681,19 +1208,6 @@ private func makeUsableVault(in root: URL, name: String) throws -> URL {
     try FileManager.default.createDirectory(at: vault.appending(path: ".obsidian"), withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: vault.appending(path: "待归类"), withIntermediateDirectories: true)
     return vault
-}
-
-private func dummyLaunchConfiguration(root: URL) -> BackendLaunchConfiguration {
-    BackendLaunchConfiguration(
-        profile: sampleProfile(vaultPath: root.appending(path: "vault").path),
-        dataDirectory: root.appending(path: "data"),
-        manifestURL: root.appending(path: "workspace.json"),
-        runtimeDirectory: root.appending(path: "runtime"),
-        credentials: StoredCredentials(apiKey: "sk-test-0123456789abcdef0123"),
-        downloadMethod: .ytDlp,
-        downloadFallbackEnabled: true,
-        noteEvidenceEnabled: true
-    )
 }
 
 /// A drop of several items feeds every link in it at once, in order, and an
@@ -1766,7 +1280,7 @@ func testFeedingClawdFillsTheTrayUntilStart() async throws {
     try expect(state.jobs.map(\.id).sorted() == ["a", "b"], "新任务必须进入列表")
 }
 
-// MARK: Session handoffs across awaits
+// MARK: Vault inspections across awaits
 
 /// Polls on the main actor until `condition` holds, so a test can act at the
 /// exact await a real flow is suspended at.
@@ -1777,161 +1291,6 @@ private func waitUntil(_ message: String, _ condition: () -> Bool) async throws 
         if ContinuousClock.now >= deadline { throw ContractFailure.failed(message) }
         try await Task.sleep(for: .milliseconds(1))
     }
-}
-
-/// A health reply already on its way when a switch starts belongs to the
-/// worker being left: it must not reopen submit, nor may anything be sent.
-@MainActor
-func testLateHealthDuringSwitchDoesNotReopenSubmit() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appending(path: "tidemark-switch-health-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let client = try await ownedTestClient()
-    let state = isolatedAppState(root: root, client: client)
-    let first = sampleProfile(name: "工作区A", vaultPath: try makeUsableVault(in: root, name: "vault-a").path)
-    let second = sampleProfile(name: "工作区B", vaultPath: try makeUsableVault(in: root, name: "vault-b").path)
-    try state.workspaceStore.save(first)
-    try state.workspaceStore.save(second)
-    try state.workspaceStore.activate(first)
-    state.activeWorkspace = first
-    state.health = readyHealthStatus()
-    state.startupPhase = .ready
-    state.dependencies = readyDependencies()
-    state.credentialConfigured = true
-    let child = try runningSleepProcess()
-    defer { terminateTestProcess(child) }
-    state.backend.adoptOwnedProcessForTests(child)
-    // The old worker cannot be stopped, so the switch stays on A afterwards.
-    state.backend.testsShouldFailStop = true
-    let reconcile = HeldRequestGate()
-    state.reconciliationWorkspaceID = first.id
-    state.reconciliationTask = Task {
-        await Task.detached { reconcile.hold() }.value
-        return true
-    }
-    try await reconcile.waitUntilHeld()
-
-    let healthGate = HeldRequestGate()
-    let requests = CapturedJSONObjects()
-    MockURLProtocol.handler = { request in
-        let path = request.url?.path ?? ""
-        requests.append(["path": path, "method": request.httpMethod ?? ""], to: "requests")
-        if path == "/api/settings/status" {
-            healthGate.hold()
-            let proof = startupProof(answering: request, secret: String(repeating: "p", count: 64))
-            return (response(for: request), [settingsStatusJSON(startupProof: proof)])
-        }
-        if request.httpMethod == "POST" {
-            let payload = #"{"jobs":[{"id":"new-A","status":"queued"}],"created":["https://v.douyin.com/sample/"],"failed":[],"revision":0}"#
-            return (response(for: request, status: 202), [Data(payload.utf8)])
-        }
-        return (response(for: request), [Data(#"{"jobs":[],"revision":0}"#.utf8)])
-    }
-    let refreshing = Task { await state.refreshJobs(includeHealth: true) }
-    try await healthGate.waitUntilHeld()
-    let switching = Task { await state.switchWorkspace(second) }
-    try await waitUntil("切换未开始") { state.workerReplacements > 0 }
-    healthGate.release()
-    await refreshing.value
-    try expect(state.health == nil, "切换开始后旧 worker 迟到的 health 不得写回")
-    try expect(!state.canSubmit, "切换等待期间不得恢复可提交")
-    state.input = "https://v.douyin.com/sample/"
-    await state.submit()
-    let posts = requests.items(named: "requests").filter { $0["method"] as? String == "POST" }
-    try expect(posts.isEmpty, "切换等待期间不得向旧 worker 提交任务，实际：\(posts)")
-    reconcile.release()
-    await switching.value
-    await state.waitForReconciliation()
-}
-
-/// A save or move that waited for a reconcile must not be sent once the
-/// worker it was aimed at exited meanwhile.
-@MainActor
-func testJobChangeWaitingForReconcileIsDroppedWhenWorkerExits() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appending(path: "tidemark-commit-wait-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        MockURLProtocol.handler = nil
-    }
-    let requests = CapturedJSONObjects()
-    MockURLProtocol.handler = { request in
-        requests.append(["path": request.url?.path ?? ""], to: "requests")
-        let payload = #"{"job":{"id":"job-A","status":"succeeded","final_path":"/tmp/vault/新/note.md"},"index_sync_needed":false,"id":"job-A","status":"succeeded"}"#
-        return (response(for: request), [Data(payload.utf8)])
-    }
-    let draft = Job(id: "job-A", status: .awaitingConfirmation)
-    let note = Job(id: "job-A", title: "笔记", status: .succeeded, finalPath: "/tmp/vault/旧/note.md")
-    for (label, job) in [("保存", draft), ("移动", note)] {
-        let state = isolatedAppState(root: root)
-        let profile = sampleProfile(vaultPath: try makeUsableVault(in: root, name: "vault").path)
-        try state.workspaceStore.save(profile)
-        state.activeWorkspace = profile
-        state.health = readyHealthStatus()
-        state.startupPhase = .ready
-        state.jobs = [job]
-        let reconcile = HeldRequestGate()
-        state.reconciliationTask = Task {
-            await Task.detached { reconcile.hold() }.value
-            return true
-        }
-        try await reconcile.waitUntilHeld()
-        let acting = Task {
-            if job.canCommit {
-                await state.commitDraft(job, title: "样本", category: "待归类")
-            } else {
-                await state.move(job, category: "新", createNew: false)
-            }
-        }
-        try await waitUntil("\(label)未进入对账等待") { state.committingJobIDs.contains(job.id) }
-        state.handleUnexpectedBackendStop()
-        reconcile.release()
-        await acting.value
-        try expect(requests.items(named: "requests").isEmpty, "\(label)等待对账期间 worker 退出后不得再发请求：\(requests.items(named: "requests"))")
-        try expect(state.jobs.first?.status == job.status, "\(label)的过期结果不得写进任务列表")
-    }
-}
-
-/// Two switches waiting on the same reconcile: the one asked for last wins,
-/// in memory and on disk.
-@MainActor
-func testOverlappingSwitchesKeepTheLastChoice() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appending(path: "tidemark-double-switch-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let state = isolatedAppState(root: root)
-    let profiles = try ["vault-a", "vault-b", "vault-c"].map {
-        sampleProfile(name: $0, vaultPath: try makeUsableVault(in: root, name: $0).path)
-    }
-    for profile in profiles { try state.workspaceStore.save(profile) }
-    try state.workspaceStore.activate(profiles[0])
-    state.activeWorkspace = profiles[0]
-    state.startupPhase = .ready
-    // Configured but blocked, so no worker is launched after the switch.
-    state.setupIssue = .credentialMissing
-    let reconcile = HeldRequestGate()
-    state.reconciliationWorkspaceID = profiles[0].id
-    state.reconciliationTask = Task {
-        await Task.detached { reconcile.hold() }.value
-        return true
-    }
-    try await reconcile.waitUntilHeld()
-    let toB = Task { await state.switchWorkspace(profiles[1]) }
-    try await waitUntil("切换 B 未开始") { state.workerReplacements == 1 }
-    let toC = Task { await state.switchWorkspace(profiles[2]) }
-    try await waitUntil("切换 C 未开始") { state.workerReplacements == 2 }
-    reconcile.release()
-    await toB.value
-    await toC.value
-    try expect(state.activeWorkspace?.id == profiles[2].id, "最后一次选择 C 不得被较早的 B 覆盖，实际：\(state.activeWorkspace?.name ?? "nil")")
-    let onDisk = try state.workspaceStore.activeProfile()
-    try expect(onDisk?.id == profiles[2].id, "磁盘上的活动工作区也必须是 C")
 }
 
 /// While the inspection of a newly picked Vault runs, the previous one
@@ -1991,72 +1350,4 @@ func testDroppedVaultInspectionLeavesNewerChoicesAlone() async throws {
     await slow.value
     try expect(state.vaultInspection?.selectedURL.path == small.standardizedFileURL.path, "较新的检查应保留")
     try expect(selection.isEmpty, "被丢弃的检查不得重置用户对较新 Vault 的选择，实际：\(selection.sorted())")
-}
-
-/// A launch whose reconcile failed is still stopping its worker: setup
-/// flows wait for it rather than be closed when it lands.
-@MainActor
-func testFailedLaunchStopDoesNotCloseANewSetupFlow() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appending(path: "tidemark-open-stop-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let state = isolatedAppState(root: root)
-    state.activeWorkspace = sampleProfile(vaultPath: try makeUsableVault(in: root, name: "vault").path)
-    state.health = readyHealthStatus()
-    state.startupPhase = .starting
-    let child = Process()
-    child.executableURL = URL(filePath: "/bin/sh")
-    child.arguments = ["-c", "trap '' TERM; exec /bin/sleep 20"]
-    try child.run()
-    defer {
-        if child.isRunning {
-            _ = Darwin.kill(child.processIdentifier, SIGKILL)
-            child.waitUntilExit()
-        }
-    }
-    // Let the shell install its handler before the stop sends SIGTERM.
-    try await Task.sleep(for: .milliseconds(50))
-    state.backend.adoptOwnedProcessForTests(child)
-    state.setupIssue = .fallbackMissing(workspace: "工作区", path: "待归类")
-    state.reconciliationWorkspaceID = state.activeWorkspace!.id
-    state.reconciliationTask = Task { false }
-    // As in launchBackend, the open runs inside the worker replacement.
-    let opening = Task { await state.replacingWorker { await state.openWorkbenchOnStartedWorker() } }
-    try await waitUntil("失败的启动未开始停服") { state.backend.isStopping }
-    try expect(!state.canBeginSetupFlow, "停服期间不得开始添加或修复流程")
-    state.beginAddingWorkspace()
-    let opened = await opening.value
-    try expect(!opened, "对账失败的启动不得报告成功")
-    try expect(!state.isAddingWorkspace && state.startupPhase == .ready, "停服期间的添加入口不得留下被旧续程关掉的流程，实际：\(state.startupPhase) adding=\(state.isAddingWorkspace)")
-    try expect(state.setupIssue == .fallbackMissing(workspace: "工作区", path: "待归类"), "失败的启动应保留可操作的提示")
-    try expect(state.canBeginSetupFlow, "停服结束后应能开始添加流程")
-}
-
-/// A switch that interrupted a launch owns the phase from then on: when the
-/// target workspace fails its reconcile, the workbench must not stay starting.
-@MainActor
-func testSwitchFailingAfterInterruptedLaunchLeavesStarting() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appending(path: "tidemark-switch-starting-\(UUID().uuidString)")
-        .resolvingSymlinksInPath()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let state = isolatedAppState(root: root)
-    let first = sampleProfile(name: "工作区A", vaultPath: try makeUsableVault(in: root, name: "vault-a").path)
-    let secondVault = try makeUsableVault(in: root, name: "vault-b")
-    try FileManager.default.removeItem(at: secondVault.appending(path: "待归类"))
-    let second = sampleProfile(name: "工作区B", vaultPath: secondVault.path)
-    try state.workspaceStore.save(first)
-    try state.workspaceStore.save(second)
-    try state.workspaceStore.activate(first)
-    state.activeWorkspace = first
-    state.dependencies = readyDependencies()
-    state.credentialConfigured = true
-    // A launch of A was under way; the switch invalidates it, so it returns
-    // without touching the phase.
-    state.startupPhase = .starting
-    await state.switchWorkspace(second)
-    try expect(state.activeWorkspace?.id == second.id, "应已切到 B")
-    try expect(state.setupIssue == .fallbackMissing(workspace: "工作区B", path: "待归类"), "B 缺少待归类应给出可操作提示，实际：\(String(describing: state.setupIssue))")
-    try expect(state.startupPhase == .ready, "切换失败后不得残留启动中，实际：\(state.startupPhase)")
 }

@@ -72,9 +72,6 @@ final class AppState: ObservableObject {
     @Published private(set) var downloadMethod: DownloadMethod
     @Published private(set) var downloadFallbackEnabled: Bool
     @Published private(set) var noteEvidenceEnabled: Bool
-    /// Settings whose change is still waiting for the worker; each stays
-    /// locked until its reply settles, so a reversed choice is never lost.
-    @Published private(set) var pendingSettings: Set<PendingSetting> = []
     /// Stops and relaunches in progress. Job changes wait for them to settle.
     @Published private(set) var workerReplacements = 0
 
@@ -186,7 +183,7 @@ final class AppState: ObservableObject {
     /// while it is being stopped or replaced: a request sent then could land
     /// in the Vault of the workspace being left.
     var canChangeJobs: Bool {
-        health != nil && workerReplacements == 0 && !backend.isStopping && !backend.lastStopFailed
+        health != nil && workerReplacements == 0 && !backend.isStopping
     }
 
     func jobActionsLocked(_ job: Job) -> Bool {
@@ -351,7 +348,7 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func updateDownloadMethod(_ method: DownloadMethod) async -> Bool {
-        await persistSetting(.downloadMethod, unchanged: method == downloadMethod) {
+        await persistSetting(unchanged: method == downloadMethod) {
             if backend.ownership == .owned,
                try await inCurrentSession({ try await api.updateDownloadSettings(method: method) }) == nil { return }
             defaults.set(method.rawValue, forKey: DownloadMethod.storageKey)
@@ -361,7 +358,7 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func updateDownloadFallbackEnabled(_ enabled: Bool) async -> Bool {
-        await persistSetting(.downloadFallback, unchanged: enabled == downloadFallbackEnabled) {
+        await persistSetting(unchanged: enabled == downloadFallbackEnabled) {
             if backend.ownership == .owned,
                try await inCurrentSession({ try await api.updateDownloadSettings(fallbackEnabled: enabled) }) == nil { return }
             defaults.set(enabled, forKey: DownloadFallback.storageKey)
@@ -371,7 +368,7 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func updateNoteEvidenceEnabled(_ enabled: Bool) async -> Bool {
-        await persistSetting(.noteEvidence, unchanged: enabled == noteEvidenceEnabled) {
+        await persistSetting(unchanged: enabled == noteEvidenceEnabled) {
             if backend.ownership == .owned,
                try await inCurrentSession({ try await api.updateNoteEvidenceEnabled(enabled) }) == nil { return }
             defaults.set(enabled, forKey: NoteEvidenceOutput.storageKey)
@@ -381,17 +378,8 @@ final class AppState: ObservableObject {
 
     /// A reply from a worker that was replaced meanwhile proves nothing about
     /// the new one, which launched with the stored value: keep that value.
-    /// While a change is pending, the shown value is not yet confirmed, so a
-    /// second choice is refused rather than compared against it.
-    private func persistSetting(
-        _ setting: PendingSetting,
-        unchanged: Bool,
-        apply: () async throws -> Void
-    ) async -> Bool {
-        guard !pendingSettings.contains(setting) else { return false }
+    private func persistSetting(unchanged: Bool, apply: () async throws -> Void) async -> Bool {
         guard !unchanged else { return true }
-        pendingSettings.insert(setting)
-        defer { pendingSettings.remove(setting) }
         do {
             try await apply()
             return true
@@ -474,10 +462,6 @@ final class AppState: ObservableObject {
         }
         show(error.localizedDescription)
     }
-}
-
-enum PendingSetting: Hashable, Sendable {
-    case downloadMethod, downloadFallback, noteEvidence
 }
 
 enum StartupPhase: Equatable {

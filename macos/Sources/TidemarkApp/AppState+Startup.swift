@@ -62,10 +62,6 @@ extension AppState {
         let epoch = sessionEpoch
         await backend.stopOwnedService()
         guard epoch == sessionEpoch else { return false }
-        guard !backend.lastStopFailed else {
-            enterWorkbench(with: .backendFailed(BackendService.lingeringProcessMessage))
-            return false
-        }
         let credentials: StoredCredentials?
         do { credentials = try credentialStore.load() }
         catch {

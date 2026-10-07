@@ -76,11 +76,6 @@ final class BackendService: ObservableObject {
     var onUnexpectedStop: (@MainActor () -> Void)?
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
-    private var stopFailed = false
-    #if TIDEMARK_DEPENDENCY_TESTS
-    /// Contract tests only: skip SIGTERM/SIGKILL so a living child can simulate an unstoppable worker.
-    var testsShouldFailStop = false
-    #endif
 
     private let api: APIClient
     private let logsDirectory: URL
@@ -89,9 +84,6 @@ final class BackendService: ObservableObject {
     private var logHandle: FileHandle?
 
     var hasManagedProcess: Bool { isStarting || process != nil }
-    var lastStopFailed: Bool { stopFailed }
-
-    static let lingeringProcessMessage = "后台服务未能停止，请稍后重试"
 
     /// The user's real log directory. Only the App entry point reads it;
     /// tests pass a temporary one.
@@ -140,36 +132,10 @@ final class BackendService: ObservableObject {
         while isStarting {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        guard let process else {
-            stopFailed = false
-            return
-        }
-        let processGroupID = self.processGroupID
+        guard let process else { return }
         isStopping = true
         statusText = "正在安全停止任务"
-        #if TIDEMARK_DEPENDENCY_TESTS
-        if testsShouldFailStop {
-            stopFailed = true
-            statusText = "后台服务未能停止"
-            isStopping = false
-            return
-        }
-        #endif
-        let stopper = BackendProcessStopper()
-        var stopped = await stopper.stop(process, verifiedProcessGroup: processGroupID)
-        if !stopped {
-            stopped = await BackendProcessStopper(terminationGrace: 0, killGrace: 2).stop(
-                process,
-                verifiedProcessGroup: processGroupID
-            )
-        }
-        if !stopped, stopper.isAlive(process, verifiedProcessGroup: processGroupID) {
-            stopFailed = true
-            statusText = "后台服务未能停止"
-            isStopping = false
-            return
-        }
-        stopFailed = false
+        await BackendProcessStopper().stop(process, verifiedProcessGroup: processGroupID)
         closeLog()
         self.process = nil
         self.processGroupID = nil
@@ -183,7 +149,6 @@ final class BackendService: ObservableObject {
         process = child
         processGroupID = BackendProcessStopper.isolatedProcessGroup(for: child)
         ownership = .owned
-        stopFailed = false
         statusText = "自有服务已就绪"
     }
     #endif
@@ -204,15 +169,11 @@ final class BackendService: ObservableObject {
     /// new worker must be launched.
     private func healthOfCurrentService() async throws -> SettingsStatus? {
         if let process, BackendProcessStopper().isAlive(process, verifiedProcessGroup: processGroupID) {
-            if stopFailed {
-                throw MessageError.message(Self.lingeringProcessMessage)
-            }
             if ownership == .owned {
                 return try await api.health()
             }
             throw MessageError.message("后台服务仍在退出，请稍后重试")
         }
-        stopFailed = false
         if process != nil {
             closeLog()
             self.process = nil
@@ -348,7 +309,6 @@ final class BackendService: ObservableObject {
                 self.closeLog()
                 self.process = nil
                 self.processGroupID = nil
-                self.stopFailed = false
                 let wasOwned = self.ownership == .owned
                 self.ownership = .none
                 if !self.isStopping {

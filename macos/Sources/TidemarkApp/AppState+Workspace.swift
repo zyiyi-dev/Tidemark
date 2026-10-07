@@ -122,12 +122,6 @@ extension AppState {
                 guard epoch == sessionEpoch else { return }
                 await backend.stopOwnedService()
                 guard epoch == sessionEpoch else { return }
-                // A worker that is still running holds this workspace's Vault:
-                // stay on it, blocked, rather than adopt the next one.
-                guard !backend.lastStopFailed else {
-                    enterWorkbench(with: .backendFailed(BackendService.lingeringProcessMessage))
-                    return
-                }
                 try workspaceStore.activate(profile)
                 activeWorkspace = profile
                 vaultInspection = inspection
@@ -201,10 +195,6 @@ extension AppState {
                 health = nil
                 invalidateSession()
                 await backend.stopOwnedService()
-                guard !backend.lastStopFailed else {
-                    setupIssue = .backendFailed(BackendService.lingeringProcessMessage)
-                    throw MessageError.message(BackendService.lingeringProcessMessage)
-                }
                 try credentialStore.save(credentials)
                 try workspaceStore.save(profile)
                 activeWorkspace = profile

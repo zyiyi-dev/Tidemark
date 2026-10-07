@@ -58,8 +58,6 @@
 "未找到 Obsidian，请先安装后再试。" = "Obsidian was not found. Install it and try again.";
 "工作区已同步" = "Workspace synced";
 "本地索引已完整重建" = "Local index rebuilt";
-"后台服务未能停止，请稍后重试" = "The worker could not stop. Try again shortly.";
-"后台服务未能停止" = "The worker could not stop";
 "Vault 目录不可写" = "The Vault folder is not writable";
 "后台服务缺少笔记规则文件，请重新安装 Tidemark。" = "The worker is missing its note rules file. Reinstall Tidemark.";
 "后台服务仍在退出，请稍后重试" = "The worker is still stopping. Try again shortly.";
