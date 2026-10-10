@@ -328,6 +328,9 @@ def test_dependency_installer_pins_hashes_and_never_runs_destructive_commands() 
         assert forbidden not in script
     assert "--require-hashes" in script and "requirements.runtime.lock" in script
     assert 'mv "$manifest_tmp" "$runtime_manifest"' in script
+    # DependencyChecker compares this name prefix with the App's own lock.
+    assert 'shasum -a 256 "$backend_dir/requirements.runtime.lock"' in script
+    assert 'version_dir="${versions_dir}/${lock_digest}-$$"' in script
 
 
 def test_dependency_installer_log_redacts_home_and_app_location() -> None:

@@ -88,6 +88,7 @@ private struct ContractTests {
         try testDependencyReportReplacingKeepsOrderAndRecalculatesReady()
         try testDependencyCheckerCheckReturnsEveryKindInDeclaredOrder()
         try testRuntimeImportProbeDoesNotWriteBytecode()
+        try testRuntimeBuiltFromAnotherLockNeedsReinstall()
         try testResourceBundleIsFoundInPackagedAndDevelopmentLayouts()
         try testMissingResourceBundleIsNil()
         try testWorkspaceSyncReconcilesProfilesWithoutLosingDescriptions()

@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -117,15 +118,19 @@ struct DependencyChecker: @unchecked Sendable {
     let manager: FileManager
     let runner: any ReadOnlyCommandRunning
     let workspaceStore: WorkspaceStore
+    /// The dependency lock this App ships; the installer builds the runtime from it.
+    let runtimeLock: URL?
 
     init(
         manager: FileManager = .default,
         runner: any ReadOnlyCommandRunning = SystemReadOnlyCommandRunner(),
-        workspaceStore: WorkspaceStore
+        workspaceStore: WorkspaceStore,
+        runtimeLock: URL? = Bundle.main.resourceURL?.appending(path: "Backend/requirements.runtime.lock")
     ) {
         self.manager = manager
         self.runner = runner
         self.workspaceStore = workspaceStore
+        self.runtimeLock = runtimeLock
     }
 
     func check() -> DependencyReport {
@@ -133,6 +138,9 @@ struct DependencyChecker: @unchecked Sendable {
     }
 
     func check(_ kind: DependencyKind) -> DependencyItem {
+        if kind == .runtime, runtimeBuiltFromAnotherLock() {
+            return DependencyItem(kind: kind, available: false, detail: "App 更新了运行依赖，需要重新安装 App Python 环境")
+        }
         let found = switch kind {
         case .homebrew: homebrew()
         case .python: python()
@@ -212,6 +220,18 @@ struct DependencyChecker: @unchecked Sendable {
         let available = manager.isExecutableFile(atPath: runtimePython.path)
             && runner.output(executable: runtimePython, arguments: ["-B", "-c", "import fastapi, uvicorn, websockets, yt_dlp"]) != nil
         return available ? runtimePython.path : nil
+    }
+
+    /// The installer names each runtime version `<sha256 of the lock>-<pid>`. A
+    /// runtime built from an older App's lock still passes the import probe, so
+    /// only the name shows it. Without a shipped lock (development runs) or an
+    /// installer-named version there is nothing to compare.
+    private func runtimeBuiltFromAnotherLock() -> Bool {
+        guard let runtimeLock, let lock = try? Data(contentsOf: runtimeLock) else { return false }
+        let version = workspaceStore.runtimeDirectory().lastPathComponent
+        guard WorkspaceStore.runtimeInstallerPID(version) != nil else { return false }
+        let digest = SHA256.hash(data: lock).map { String(format: "%02x", $0) }.joined()
+        return !version.hasPrefix(digest + "-")
     }
 
     private func obsidian() -> String? {

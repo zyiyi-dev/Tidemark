@@ -136,6 +136,40 @@ func testRuntimeImportProbeDoesNotWriteBytecode() throws {
     try expect(runner.recorded[0].first == "-B", "只读的 import 探针不得写 __pycache__ 字节码")
 }
 
+func testRuntimeBuiltFromAnotherLockNeedsReinstall() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory
+        .appending(path: "tidemark-runtime-lock-\(UUID().uuidString)")
+        .resolvingSymlinksInPath()
+    defer { try? manager.removeItem(at: root) }
+    let lock = root.appending(path: "requirements.runtime.lock")
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data("fastapi==1.0 --hash=sha256:00\n".utf8).write(to: lock)
+    let digest = SHA256.hash(data: try Data(contentsOf: lock)).map { String(format: "%02x", $0) }.joined()
+
+    func install(_ name: String) throws {
+        let runtime = root.appending(path: "Runtime/versions/\(name)")
+        try manager.createDirectory(at: runtime.appending(path: "bin"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: runtime.appending(path: "bin/python"), withDestinationURL: URL(filePath: "/usr/bin/true"))
+        try Data("{\"schema_version\":1,\"runtime_path\":\"\(runtime.path)\"}".utf8)
+            .write(to: root.appending(path: "Runtime/manifest.json"))
+    }
+    func checker(lock: URL?, runner: RecordingCommandRunner) -> DependencyChecker {
+        DependencyChecker(runner: runner, workspaceStore: WorkspaceStore(root: root), runtimeLock: lock)
+    }
+
+    try install(String(repeating: "0", count: 64) + "-101")
+    let staleRunner = RecordingCommandRunner()
+    let stale = checker(lock: lock, runner: staleRunner).check(.runtime)
+    try expect(!stale.available, "按旧依赖锁安装的运行环境必须要求重新安装")
+    try expect(stale.detail.contains("重新安装"), "提示必须说明需要重新安装")
+    try expect(staleRunner.recorded.isEmpty, "已知过期时不必再跑 import 探针")
+    try expect(checker(lock: nil, runner: RecordingCommandRunner()).check(.runtime).available, "没有自带依赖锁的开发运行不做比对")
+
+    try install(digest + "-102")
+    try expect(checker(lock: lock, runner: RecordingCommandRunner()).check(.runtime).available, "按当前依赖锁安装的运行环境应可用")
+}
+
 func testBackendSecretsAre256BitHex() throws {
     let first = BackendSecrets.randomHex()
     let second = BackendSecrets.randomHex()
