@@ -13,8 +13,8 @@ extension View {
     /// behind the window to see through, only black.  There the page takes
     /// the system window colour whatever the dark tone, because AppKit fills
     /// the full-screen toolbar with that colour and nothing public turns it
-    /// off; matching it is what joins toolbar and page.  The page gets a
-    /// pencil dot grid, like a notebook opened flat.
+    /// off; matching it is what joins toolbar and page.  There the page also
+    /// gets a pencil dot grid, like a notebook opened flat.
     func windowGlass(solidness: Double, blur: Double, darkTone: WindowDarkTone) -> some View {
         modifier(WindowGlassModifier(solidness: solidness, blur: blur, darkTone: darkTone))
     }
@@ -75,7 +75,7 @@ extension EnvironmentValues {
 
 /// A notebook's dot grid in pencil, each dot a touch off the grid as if
 /// placed by hand.  With `spreads`, it spreads out from the middle like ink
-/// into paper when the window goes full screen.
+/// into paper when it appears: as full screen opens, or the Settings card.
 struct NotebookDots: View {
     var spreads = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

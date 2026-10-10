@@ -484,7 +484,8 @@ private struct StoryPanel: View {
 // MARK: - Speech bubble
 
 /// Words in a pen speech bubble, its tail `tail` points in from the leading
-/// edge.  A new text draws a new bubble.
+/// edge.  Changing the text in place does not draw the outline in again; callers
+/// give a new line its own view to draw a new bubble.
 struct SpeechBubble: View {
     let text: String
     var tail: CGFloat? = nil

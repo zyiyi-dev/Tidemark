@@ -178,7 +178,8 @@ enum Theme {
     static let storyLandingInset: CGFloat = 16
     /// How far the panel Clawd stands under lifts off the page.
     static let storyPanelLift: CGFloat = 3
-    /// The dot grid spreading out from the middle as full screen opens.
+    /// The dot grid spreading out from the middle as full screen or the
+    /// Settings card opens.
     static let pageRevealDuration: Double = 0.9
     static let pageReveal: Animation = .smooth(duration: pageRevealDuration)
 
@@ -262,8 +263,8 @@ enum Theme {
     /// an ellipsis, which is what "处…" looked like.
     static let segmentLabelMinimumScale: CGFloat = 0.85
 
-    /// Pressed compression for a single option.  Small: the glass already
-    /// answers the pointer, the label only needs to acknowledge the click.
+    /// Pressed compression for a single option.  Small: the hover highlight
+    /// already answers the pointer, the label only needs to acknowledge the click.
     static let segmentPressScale: CGFloat = 0.97
 
     /// Squash & stretch while the selection travels.  `segmentStretch` is the
@@ -317,7 +318,7 @@ enum Theme {
     static let hoverDuration: Double = 0.17
     /// Layout shifts: banners, track advancement, Clawd's scrap pile.
     static let layoutDuration: Double = 0.28
-    /// Success hold: green fill, checkmark pop, spark pulse.  Play once.
+    /// Success hold of a saved setting: green tint and checkmark pop.  Play once.
     static let successDuration: Double = 0.36
     /// Breathing and launch glow.  Only while something is genuinely live.
     static let loopDuration: Double = 1.6
@@ -363,7 +364,8 @@ enum Theme {
     static let clawdFrameInterval: Double = 1.0 / 12
     /// Points per second Clawd scuttles at full pace.
     static let clawdWalkSpeed: Double = 34
-    /// How long Clawd cheers after a video lands or a batch is submitted.
+    /// How long one of Clawd's one-off acts plays: a cheer, eating a link,
+    /// fretting, a greeting.
     static let clawdCheerDuration: Double = 1.6
     /// Points per second Clawd trots at when he crosses to something new,
     /// and the shortest and longest such trip.

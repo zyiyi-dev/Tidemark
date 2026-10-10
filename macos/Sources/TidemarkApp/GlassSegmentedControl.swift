@@ -218,7 +218,7 @@ enum GlassSegmentMetrics {
     }
 }
 
-/// Short compression on click.  The glass supplies the pointer highlight, so
+/// Short compression on click.  The control paints the pointer highlight, so
 /// the button only has to answer the press itself.
 private struct SegmentButtonStyle: ButtonStyle {
     let reduceMotion: Bool

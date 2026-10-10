@@ -122,7 +122,8 @@ struct ClawdPose: Equatable {
 /// they are wide, like a terminal's, so he keeps his squat shape.
 struct ClawdSprite: View {
     let pose: ClawdPose
-    /// Width of one cell; the sprite is 18 cells wide and 10 tall.
+    /// Width of one cell; the sprite is 18 cells wide and 5 rows, 10 cell
+    /// widths, tall.
     var cell: CGFloat = 4
 
     static let columns: CGFloat = 18
@@ -228,7 +229,7 @@ struct ClawdStage: View {
         case storing
         /// Holds the draft up and waves for a decision.
         case asking
-        /// Hops with both claws in the air.
+        /// Hops, raising one claw and then the other.
         case cheering
         /// Strolls, with the odd twinkle.
         case done
