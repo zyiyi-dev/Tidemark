@@ -191,7 +191,7 @@ extension AppState {
             )
             return try await replacingWorker {
                 // The running worker holds the previous Vault; the new profile
-                // is saved only once it has stopped.
+                // is saved only after `stopOwnedService()` returns.
                 health = nil
                 invalidateSession()
                 await backend.stopOwnedService()

@@ -36,7 +36,7 @@
 
 ## 容易踩的坑
 
-- HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
+- HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`、`Research.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
 - 升级不能让用户丢数据。改落盘格式时把旧数据升级到新格式，升级逻辑集中在一处，不在各个读取点散落默认值、回退或兼容分支（以前就是这样变臃肿的）：
   - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 2），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时旧库在一个事务里升级，失败则原样保留；比当前新的版本或表结构对不上时拒绝打开。
   - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
@@ -49,6 +49,6 @@
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`；颜色和动效放 `Theme.swift`。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。
 - App 包运行时不能写。`__pycache__` 会破坏签名；包内不放 agent 文档或 `.local-dev`。
-- 状态转换只在 `pipeline.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新。
+- 状态转换只在 `pipeline.py`、`job_processor.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新。
 - `backend/requirements.lock` 与 `backend/requirements.runtime.lock` 一起更新。
 - 用户可见变化写入 [CHANGELOG.md](CHANGELOG.md) 未发布段：写成能力说明，同一功能并进原条目。

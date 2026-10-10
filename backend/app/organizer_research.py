@@ -10,8 +10,8 @@ attempts on a completed or deterministic read. Timeouts, 429/5xx and network
 errors do not spend that quota; they stop after ``_MAX_TRANSIENT_PAGE_REREADS``.
 Vault categories, the note index and excerpts never go to search. A
 site that refuses or omits one page fails only that page. Authentication
-failure, or repeated temporary failures, pauses this run and does not switch
-provider.
+failure, repeated temporary failures, any other provider error, or repeated
+invalid plans pause this run and do not switch provider.
 """
 
 from __future__ import annotations

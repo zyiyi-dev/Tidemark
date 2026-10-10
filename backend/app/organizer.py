@@ -66,8 +66,8 @@ DraftCheckpoint = Callable[[str], Awaitable[None]]
 
 _ANALYSIS_STAGE = "分析字幕与核实需求"
 _LISTED_CONFLICT_SUMMARY = "公开来源与视频说法不一致：部分说法与查到的来源不符，见正文“未核实”提示"
-# One alignment retry, and each of those two requests may repeat once after a
-# length truncation. One analysis therefore calls the model at most 4 times.
+# One alignment retry, and each of those two requests is one `_complete` call
+# of at most 3 requests. One analysis therefore calls the model at most 6 times.
 _ANALYSIS_RETRY_RULE = (
     "上次账本为空或原句无法与字幕对齐。这是唯一一次重试；"
     "每条内容必须填写连续的 source_segment_ids（只写编号）。"

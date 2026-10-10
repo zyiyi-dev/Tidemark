@@ -784,7 +784,7 @@ func testVaultContextRevocationSurvivesInFlightReconciliation() async throws {
     state.activeWorkspace = profile
     state.startupPhase = .ready
     state.dependencies = readyDependencies()
-    // No saved credential: the relaunch stops at the credential check instead of spawning a worker.
+    // No saved credential: readiness lands on .credentialMissing, so nothing is stopped or launched.
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)

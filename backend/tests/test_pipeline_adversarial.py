@@ -164,9 +164,6 @@ async def test_duplicate_after_success_does_not_rewrite_existing_note(tmp_path: 
     assert committed["status"] == "succeeded"
 
 
-# --- 3. Crash between checkpoint save and vault write ---
-
-
 # --- 4. Crash between vault write and DB success mark ---
 
 
@@ -594,9 +591,6 @@ async def test_commit_does_not_rewrite_preexisting_different_note(tmp_path: Path
     assert committed["status"] == "succeeded"
 
 
-# --- 8. Partial / corrupt checkpoints ---
-
-
 # --- 9 / 10. Concurrent submits ---
 
 
@@ -879,6 +873,9 @@ async def test_commit_confirm_suggested_top_level_category_updates_manifest(
     }
     top_level = next(item for item in saved["categories"] if item["path"] == "软件工程")
     assert top_level["parent_path"] == ""
+
+
+# --- 12. Progress must not lower the search count ---
 
 
 @pytest.mark.asyncio

@@ -276,8 +276,8 @@ def _worker_stage_labels() -> tuple[set[str], set[str]]:
                     if isinstance(key, ast.Constant) and key.value == "stage":
                         collect(value, constants)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                # ProgressCallback(stage, value, extra), ResearchLoop.report(stage, value)
-                # and ResearchLoop.finish(status, stop_reason, stage).
+                # ProgressCallback(stage, value, extra), _ResearchSession.report(stage, value)
+                # and _ResearchSession.finish(status, stop_reason, stage).
                 index = {"progress": 0, "report": 0, "finish": 2}.get(node.func.attr)
                 if index is not None and len(node.args) > index:
                     collect(node.args[index], constants)

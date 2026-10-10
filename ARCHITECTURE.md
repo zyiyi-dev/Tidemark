@@ -13,7 +13,7 @@ stdin 注入会话凭据和模型密钥，再用 HMAC 确认身份。Swift 不�
 
 - **快照与增量**：SSE 先发 `ready`，丢弃订阅后已入队的旧事件，再取样 revision 并发出 `snapshot`，之后的 `job` / `reset` 按序投递。客户端用快照替换列表，丢掉 revision 不更大的事件。`GET /api/jobs` 和重试、取消、清理、提交等动作的回包都带动作前取样的 revision；同一任务已收到更新的流式事件时不采用回包。超过 1 MiB 的事件由 `SSEParser` 丢弃并按 `reset` 重取；60 秒无数据（keepalive 15 秒）就重连。
 - **会话代次**：切换工作区、停服或意外退出会让代次失效，在途结果和旧 worker 迟到的回包（含健康检查）一律丢弃。启动流程每一步完成后核对代次，变了就放手。
-- **切换与停服**：先停旧 worker，再激活新工作区或保存新档案。切换、重启期间或 worker 未通过身份校验时，提交和任务变更在入口被阻止，也不能再次切换或进入添加、修复工作区流程。worker 可信但前提缺失（Vault 不可写、工具缺失等）时给出带修复入口的提示，worker 照常保留。
+- **切换与停服**：先停旧 worker，再激活新工作区或保存新档案。切换、重启期间或 worker 未通过身份校验时，提交和任务变更在入口被阻止；切换、重启期间也不能再次切换或进入添加、修复工作区流程。身份校验失败时仍可切换或修复工作区。worker 可信但前提缺失（Vault 不可写、工具缺失等）时给出带修复入口的提示，worker 照常保留。
 - **主线程**：选择 Vault、开启索引和完成设置时的目录遍历都在主线程之外；迟到的检查结果不覆盖更新的选择，新检查在途时不能完成设置。
 
 ## 模块定位
@@ -40,9 +40,9 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 
 ## 任务与草稿
 
-状态转换以 `pipeline.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新为准。`succeeded` 的删除是软删除；`cancelled` 与 `failed` 先认领清理、删临时目录，再写 `deleted_at`；`needs_action` 不可删。失败记录的终态维护不改 `updated_at`。过期清理用 `cleanup_pending` 认领，并在事务内重验状态和截止日期。历史按有效完成时间归档，顺序是 `completed_at` → `updated_at` → `created_at`，窗口为最近五个自然月（公历月、本机时区，与系统历法无关）；`database.py` 的查询与 `HistoryArchive.swift` 的分桶用同一顺序，改一边必须改另一边。
+状态转换以 `pipeline.py`、`job_processor.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新为准；各阶段的推进由 `job_processor.py` 决定，经 `pipeline.py` 写入。`succeeded` 的删除是软删除；`cancelled` 与 `failed` 先认领清理、删临时目录，再写 `deleted_at`；`needs_action` 不可删。失败记录的终态维护不改 `updated_at`。过期清理用 `cleanup_pending` 认领，并在事务内重验状态和截止日期。历史按有效完成时间归档，顺序是 `completed_at` → `updated_at` → `created_at`，窗口为最近五个自然月（公历月、本机时区，与系统历法无关）；`database.py` 的查询与 `HistoryArchive.swift` 的分桶用同一顺序，改一边必须改另一边。
 
-需要下载时先取得下载槽，才从 `queued` 认领，所以还在等待下载的任务仍可取消；从已完成阶段恢复的任务不占下载槽。并发默认值在 `config.py`（`StageLimiter`）。写入路径由后端重校验。新笔记独占创建；链接前先把临时文件的 inode 与摘要记入任务，崩溃恢复和丢弃草稿只认这份记录，不认领 Vault 里已有的同字节笔记。`async_utils.py` 把取消推迟到文件操作结束，这不是事务。库和索引用 WAL 与 `busy_timeout`。
+需要下载时先取得下载槽，才从 `queued` 认领，所以还在等待下载的任务仍可取消；从已完成阶段恢复的任务不占下载槽。并发默认值在 `config.py`，由 `pipeline.py` 的 `StageLimiter` 使用。写入路径由后端重校验。新笔记独占创建；链接前先把临时文件的 inode 与摘要记入任务，崩溃恢复和丢弃草稿只认这份记录，不认领 Vault 里已有的同字节笔记。`async_utils.py` 把取消推迟到文件操作结束，这不是事务。库和索引用 WAL 与 `busy_timeout`。
 
 ## 下载
 

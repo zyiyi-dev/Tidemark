@@ -73,7 +73,7 @@ def test_gitignore_covers_every_category_the_gates_reject(tmp_path: Path) -> Non
         for sidecar in ("wal", "shm", "journal")
     ]
     for name in names:
-        # Every such file is refused by the worktree gate and the release scan alike.
+        # Every such file is refused by the worktree gate.
         assert check_worktree.is_forbidden(repo / name, Path(name)), name
     result = subprocess.run(
         ["git", "check-ignore", "--no-index", *names],

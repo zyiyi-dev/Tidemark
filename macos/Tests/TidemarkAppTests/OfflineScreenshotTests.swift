@@ -144,7 +144,8 @@ func testDraftPreviewSetsUnverifiedCalloutsApart() throws {
 }
 
 /// Offline renders of the settings pages and first-launch setup. Runs only
-/// while capturing baselines; the pixels are compared outside this process.
+/// with `TIDEMARK_CAPTURE_UI=1` and exports preview images for manual review;
+/// nothing compares them automatically.
 ///
 /// `ImageRenderer` leaves `Form` empty, so these pages use the same hosted
 /// window snapshot as the workbench. Onboarding hides its form scroll
