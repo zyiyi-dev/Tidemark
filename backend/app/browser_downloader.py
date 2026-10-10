@@ -149,6 +149,8 @@ class AnonymousChromeDownloader:
                     f"--user-data-dir={profile}",
                     "--no-first-run",
                     "--no-default-browser-check",
+                    "--disable-background-networking",
+                    "--disable-component-update",
                     "--disable-sync",
                     "--disable-extensions",
                     "--mute-audio",

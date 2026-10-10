@@ -190,6 +190,8 @@ def test_cdp_failure_cleans_up_chrome_then_uses_ytdlp_fallback(
 
     class FakeProcess:
         def __init__(self, command, **_kwargs) -> None:
+            assert "--disable-background-networking" in command
+            assert "--disable-component-update" in command
             profiles.append(
                 next(arg for arg in command if arg.startswith("--user-data-dir=")).split("=", 1)[1]
             )
@@ -204,7 +206,9 @@ def test_cdp_failure_cleans_up_chrome_then_uses_ytdlp_fallback(
         raise ConnectionClosedError(None, None)
 
     monkeypatch.setattr(browser_downloader, "CHROME_PATHS", (chrome,))
+    monkeypatch.setattr(browser_downloader.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(browser_downloader.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(AnonymousChromeDownloader, "_free_port", staticmethod(lambda: 12345))
     monkeypatch.setattr(AnonymousChromeDownloader, "_new_page", lambda _self, _port: "ws://fake")
     monkeypatch.setattr(browser_downloader, "connect", closed)
     downloader = DouyinDownloader()
