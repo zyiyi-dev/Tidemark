@@ -1005,7 +1005,7 @@ def two_external_units() -> Analysis:
 
 
 @pytest.mark.asyncio
-async def test_user_stop_keeps_evidence_and_resume_continues_from_it() -> None:
+async def test_user_stop_keeps_evidence_and_a_retry_does_not_search_again() -> None:
     control = ResearchControl(provider="bailian")
 
     def stop_after_first(_messages, **_kwargs):
@@ -1018,15 +1018,15 @@ async def test_user_stop_keeps_evidence_and_resume_continues_from_it() -> None:
     assert first_client.calls.count("search") == 1
     assert (first.search_attempts, first_usage.research_state["status"]) == (1, "stopped")
 
-    resumed_client = planner(search("q2"), sources=[SearchSource("恢复后的官方来源", "https://official.example/q2")])
-    resumed, usage = await research(
-        calibration_analysis(), resumed_client,
+    retry_client = StageClient()
+    retried, usage = await research(
+        calibration_analysis(), retry_client,
         usage=Usage(search_rounds=1, research_state=json.loads(json.dumps(first_usage.research_state))),
-        initial_search_attempts=1, initial_evidence=first.evidence,
+        initial_search_attempts=1, initial_evidence=first.evidence, control=ResearchControl(provider="bailian"),
     )
-    assert [item.query for item in resumed.evidence] == ["q1", "q2"]
-    assert "q1" in usage.research_state["query_cache"]
-    assert usage.research_state["status"] == "completed"
+    assert retry_client.calls == []
+    assert [item.query for item in retried.evidence] == ["q1"]
+    assert (retried.search_attempts, usage.research_state["status"]) == (1, "stopped")
 
 
 @pytest.mark.asyncio

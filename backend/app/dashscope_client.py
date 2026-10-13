@@ -449,7 +449,7 @@ class DashScopeClient:
                 attempts=1 if enable_search else self._generation_attempts,
                 secret=self.api_key,
                 label="DeepSeek",
-                stream=enable_thinking,
+                stream=not enable_search,
             )
         except DashScopeError as exc:
             # Bailian answers a retired or unknown model name with "Model not exist."
@@ -496,7 +496,6 @@ class DashScopeClient:
     ) -> tuple[str, list[SearchSource], Usage]:
         request_format = config.request_format
         # Only the DashScope format carries enable_thinking; the others ignore it.
-        thinking = enable_thinking and request_format == "dashscope_native"
         bearer = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
         payload: dict[str, Any]
         if request_format == "dashscope_native":
@@ -571,7 +570,7 @@ class DashScopeClient:
             payload,
             attempts=self._generation_attempts,
             secret=config.api_key,
-            stream=thinking,
+            stream=request_format == "dashscope_native",
         )
         return self._checked_generation(response, parse, usage_of, allow_truncated=allow_truncated)
 
@@ -598,9 +597,9 @@ class DashScopeClient:
     ) -> httpx.Response:
         client = _generation_http_client()
         if stream:
-            # A thinking request reasons for minutes before answering. Unstreamed, the
-            # connection stays silent that long and gets dropped; a stream keeps it busy,
-            # and the pool's 180s read timeout then applies between events.
+            # Thinking or a long article can take minutes. Unstreamed, the connection
+            # stays silent that long and gets dropped; a stream keeps it busy, and the
+            # pool's 180s read timeout then applies between events.
             headers = {**headers, "X-DashScope-SSE": "enable"}
             payload = {**payload, "parameters": {**payload["parameters"], "incremental_output": True}}
         transport_attempt = 0
@@ -612,7 +611,8 @@ class DashScopeClient:
                     response = await _collect_native_stream(client, url, headers, payload)
                 else:
                     response = await client.post(url, headers=headers, json=payload)
-            except httpx.TransportError as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # The request never reached the server, so nothing was billed.
                 if transport_attempt + 1 >= attempts:
                     raise DashScopeError(
                         f"调用{label}时网络连接中断，已尝试 {attempts} 次：{exc.__class__.__name__}"
@@ -620,6 +620,9 @@ class DashScopeClient:
                 await asyncio.sleep(0.5 * (2**transport_attempt))
                 transport_attempt += 1
                 continue
+            except httpx.TransportError as exc:
+                # The model may already be generating and billing; the user retries by hand.
+                raise DashScopeError(f"调用{label}时网络连接中断：{exc.__class__.__name__}") from exc
             waited = await _status_retry_delay(response, status_retries, budget)
             if waited is None:
                 break

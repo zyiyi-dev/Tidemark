@@ -96,6 +96,9 @@ _EXPANDED_PAGE_CHARS = 24_000
 _EMPTY_SEARCH_SUMMARY = "没有可追溯来源。"
 _UNPARSED_SEARCH_SUMMARY = "检索摘要不可用。"
 _REPEATED_ACTION = "连续两次重复同一检索动作"
+_SKIPPED_BY_USER = "用户要求跳过检索并生成草稿"
+_STOPPED_BY_USER = "用户停止检索并生成草稿"
+_STOPPED_IN_FLIGHT = "用户停止检索；有未确认的进行中请求，已用现有材料生成草稿"
 _PLANNER_SYSTEM = (
     "你是视频字幕核实器。只根据给定的内容单元和已有证据决定下一步工具。"
     "不得使用、索取或引用 Vault 分类、笔记索引或私人摘录。"
@@ -210,7 +213,11 @@ class _ResearchSession:
         self.incoming_status = str(self.state.get("status") or "")
         self.ledger = ResearchLedger(self.state)
         _seed_ledger(analysis, self.evidence, self.ledger)
-        self.skip_network = bool(control is not None and control.force_finish)
+        # A retry keeps the user's earlier stop instead of searching again.
+        stopped_by_user = self.incoming_status == "stopped" and self.state.get("stop_reason") in {
+            _SKIPPED_BY_USER, _STOPPED_BY_USER, _STOPPED_IN_FLIGHT,
+        }
+        self.skip_network = bool(control is not None and control.force_finish) or stopped_by_user
         if self.skip_network:
             self.provider = _requested_provider(control) or str(self.state.get("provider") or "") or "bailian"
         else:
@@ -337,7 +344,7 @@ class _ResearchSession:
     async def run(self) -> ResearchOutcome:
         self.snapshot(self.resting_status)
         if self.skip_network:
-            return await self.finish("stopped", "用户要求跳过检索并生成草稿", "联网核实 已停止")
+            return await self.finish("stopped", _SKIPPED_BY_USER, "联网核实 已停止")
         if not _open_research_items(self.analysis, self.evidence) and not self.evidence:
             return await self.finish("completed", "没有需要联网核实的外部事实", "联网核实 已完成")
         try:
@@ -350,11 +357,7 @@ class _ResearchSession:
         except FinishRequested as exc:
             self.snapshot(
                 "stopped",
-                stop_reason=(
-                    "用户停止检索；有未确认的进行中请求，已用现有材料生成草稿"
-                    if exc.in_flight
-                    else "用户停止检索并生成草稿"
-                ),
+                stop_reason=_STOPPED_IN_FLIGHT if exc.in_flight else _STOPPED_BY_USER,
             )
             if exc.in_flight:
                 self.state["unconfirmed_in_flight"] = True

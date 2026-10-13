@@ -152,7 +152,7 @@ async def test_custom_request_formats(generation_http, request_format, base_url,
         assert request["json"] == payload
     else:
         assert request["json"]["model"] == "custom"
-    # Only the DashScope format carries the thinking switch, so only it streams.
+    # Only the DashScope format carries the thinking switch and has a stream reader.
     assert ("enable_thinking" in json.dumps(request["json"])) is (request_format == "dashscope_native")
     assert request.get("stream", False) is (request_format == "dashscope_native")
 
@@ -176,7 +176,7 @@ async def test_search_always_routes_to_native_provider_without_custom_secret(gen
 
 
 @pytest.mark.asyncio
-async def test_thinking_generation_streams_and_returns_only_the_answer(generation_http) -> None:
+async def test_native_generation_streams_except_search_and_returns_only_the_answer(generation_http) -> None:
     def event(reasoning: str, content: str, reason: str = "null", output_tokens: int = 0) -> dict:
         return {"output": {"choices": [{"finish_reason": reason, "message": {
             "reasoning_content": reasoning, "content": content}}]},
@@ -190,14 +190,17 @@ async def test_thinking_generation_streams_and_returns_only_the_answer(generatio
 
     text, _, usage = await client.generate(user(), enable_thinking=True)
     await client.generate(user(), enable_thinking=False)
+    await client.generate(user(), enable_search=True)
 
-    thinking, plain = http.requests
+    thinking, plain, search = http.requests
     assert text == "# 成品文章"
     assert (usage.input_tokens, usage.output_tokens) == (20, 7)
-    assert thinking["stream"] is True and thinking["headers"]["X-DashScope-SSE"] == "enable"
-    assert thinking["json"]["parameters"]["enable_thinking"] is thinking["json"]["parameters"]["incremental_output"] is True
-    assert "stream" not in plain and "incremental_output" not in plain["json"]["parameters"]
-    assert plain["json"]["parameters"]["enable_thinking"] is False
+    for streamed in (thinking, plain):
+        assert streamed["stream"] is True and streamed["headers"]["X-DashScope-SSE"] == "enable"
+        assert streamed["json"]["parameters"]["incremental_output"] is True
+    assert (thinking["json"]["parameters"]["enable_thinking"], plain["json"]["parameters"]["enable_thinking"]) == (True, False)
+    # Search sources arrive with the reply, so search stays one response.
+    assert "stream" not in search and "incremental_output" not in search["json"]["parameters"]
 
 
 @pytest.mark.asyncio
@@ -230,10 +233,10 @@ async def test_thinking_stream_errors_and_length_stops_report_like_single_respon
         ([status(429, "Request throttled", "120"), NATIVE_OK], 2, [0.5], None),
         ([status(429, "Request throttled", "8"), status(429), NATIVE_OK], 2, [8.0], 429),
         ([status(400, "Invalid parameter")], 1, [], 400),
-        ([httpx.RemoteProtocolError("Server disconnected"), httpx.ConnectError("x"), NATIVE_OK], 3, [0.5, 1.0], None),
+        ([httpx.ConnectTimeout("x"), httpx.ConnectError("x"), NATIVE_OK], 3, [0.5, 1.0], None),
     ],
 )
-async def test_generation_retries_transport_errors_and_429_5xx_within_eight_seconds(generation_http, replies, calls, slept, error):
+async def test_generation_retries_connect_errors_and_429_5xx_within_eight_seconds(generation_http, replies, calls, slept, error):
     http, waited = generation_http(*replies)
 
     if error is None:
@@ -244,6 +247,16 @@ async def test_generation_retries_transport_errors_and_429_5xx_within_eight_seco
         assert (exc_info.value.status_code, exc_info.value.retryable) == (error, error == 429)
     assert len(http.requests) == calls
     assert waited == slept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("Server disconnected")])
+async def test_generation_does_not_resend_a_request_that_reached_the_server(generation_http, failure) -> None:
+    # The model may already be generating and billing; the user decides whether to retry.
+    http, slept = generation_http(failure, NATIVE_OK)
+    with pytest.raises(DashScopeError, match=f"^调用DeepSeek时网络连接中断：{type(failure).__name__}$"):
+        await DashScopeClient("key").generate(user())
+    assert (len(http.requests), slept) == (1, [])
 
 
 @pytest.mark.asyncio

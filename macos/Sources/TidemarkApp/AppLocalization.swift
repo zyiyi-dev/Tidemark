@@ -93,6 +93,7 @@ enum AppLocalization {
             (#"^转写任务失败：(.+)$"#, "Transcription task failed: $1"),
             (#"^转写任务等待超过 ([0-9]+) 分钟，请稍后重试$"#, "The transcription task waited more than $1 minutes. Try again later."),
             (#"^调用(.+)时网络连接中断，已尝试 ([0-9]+) 次：(.+)$"#, "The network connection to {1} was interrupted after $2 attempts: $3"),
+            (#"^调用(.+)时网络连接中断：(.+)$"#, "The network connection to {1} was interrupted: $2"),
             (#"^调用(.+)失败$"#, "Request to {1} failed"),
             (#"^百炼搜索使用的内置模型 (.+) 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。$"#, "The built-in model $1 used by Bailian search is no longer available. Configure Firecrawl in Settings, or update Tidemark."),
             (#"^内置整理模型 (.+) 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。$"#, "The built-in organization model $1 is no longer available. Configure a custom organization model in Settings, or update Tidemark."),
