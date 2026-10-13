@@ -18,6 +18,7 @@ from app.runtime_credentials import (
     _ingestion_model_config,
     _require_firecrawl_api_key,
 )
+from app.search_tools import _PROBE_ERROR_MESSAGES
 from app.security import DOUYIN_PUBLIC_DOMAINS, TRAILING_PUNCTUATION, URL_RE, extract_douyin_urls
 from app.workspace import discover_workspace_categories
 
@@ -777,6 +778,10 @@ def test_explicit_swift_ui_text_has_an_english_translation() -> None:
         "工作台启动失败\n\nService exited\n\n完整日志：\n/tmp/worker.log",
         "没有找到 Python 环境：\n/tmp/python\n请先按 README 安装依赖。",
         "没有找到后端启动文件：\n/tmp/run.py",
+        # The search test summary joins a provider, a status and a fixed message.
+        "百炼搜索 可用：百炼联网搜索可用",
+        "Firecrawl 失败：请先填写 Firecrawl API Key",
+        *(f"百炼搜索 失败：{message}" for message in (*_PROBE_ERROR_MESSAGES.values(), "搜索服务调用失败")),
     ]
     english = _english_display(samples)
     missing = [

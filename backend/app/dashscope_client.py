@@ -27,7 +27,8 @@ class DashScopeError(RuntimeError):
         super().__init__(message)
         # Tokens a rejected but billed response consumed; callers add them to the job.
         self.usage = usage
-        # "length" is an output-limit stop. Callers branch on this, not on the message.
+        # "length" is an output-limit stop; "model_unavailable" means Bailian no longer
+        # serves the built-in model. Callers branch on this, not on the message.
         self.kind = kind
         # Independent of the constructor arguments so existing DashScopeError(message)
         # and DashScopeError(message, usage=...) calls stay valid.
@@ -398,15 +399,28 @@ class DashScopeClient:
             model=model,
         )
         # The research loop owns search retries and their visible call counts.
-        response = await self._post_generation(
-            f"{settings.dashscope_api_root}/services/aigc/text-generation/generation",
-            {**self.auth_headers, "Content-Type": "application/json"},
-            payload,
-            attempts=1 if enable_search else self._generation_attempts,
-            secret=self.api_key,
-            label="DeepSeek",
-            timeout=_THINKING_GENERATION_TIMEOUT_SECONDS if enable_thinking else None,
-        )
+        try:
+            response = await self._post_generation(
+                f"{settings.dashscope_api_root}/services/aigc/text-generation/generation",
+                {**self.auth_headers, "Content-Type": "application/json"},
+                payload,
+                attempts=1 if enable_search else self._generation_attempts,
+                secret=self.api_key,
+                label="DeepSeek",
+                timeout=_THINKING_GENERATION_TIMEOUT_SECONDS if enable_thinking else None,
+            )
+        except DashScopeError as exc:
+            # Bailian answers a retired or unknown model name with "Model not exist."
+            if "model not exist" not in str(exc).casefold():
+                raise
+            name = payload["model"]
+            # No status code: a retry with other parameters cannot bring the model back.
+            raise DashScopeError(
+                f"百炼搜索使用的内置模型 {name} 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"
+                if enable_search
+                else f"内置整理模型 {name} 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。",
+                kind="model_unavailable",
+            ) from exc
         return self._checked_generation(
             response, self._parse_native_generation, self._native_usage, allow_truncated=allow_truncated
         )

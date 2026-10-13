@@ -310,7 +310,10 @@ class _ResearchSession:
     async def handle_tool_error(self, exc: Exception) -> None:
         kind = classify_exception(exc)
         message = ""
-        if kind == "temp":
+        if getattr(exc, "kind", "") == "model_unavailable":
+            # A fixed message that names the model and the way out; no request content.
+            message = str(exc)
+        elif kind == "temp":
             if self.ledger.note_temp_fail():
                 message = "检索服务连续三次临时失败，未切换其他服务"
         elif kind == "auth":

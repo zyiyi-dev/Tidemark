@@ -93,7 +93,7 @@ struct OnboardingView: View {
                     .localizedDisplay(for: appLanguage),
                 text: $apiKey
             )
-            Text("此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。凭证只在启动时通过私有管道交给自有后端。")
+            Text("此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。凭证只在启动时通过私有管道交给自有后端。")
                 .font(.caption).foregroundStyle(.secondary)
         } header: {
             Text("音频转写")

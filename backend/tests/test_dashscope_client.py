@@ -8,7 +8,7 @@ import pytest
 from app.config import settings
 from app.dashscope_client import DashScopeClient, DashScopeError, aclose_generation_http_client, client_from_credentials
 from app.runtime_credentials import ModelConfig, RuntimeCredentialStore
-from app.search_tools import FirecrawlError, classify_exception
+from app.search_tools import FirecrawlError, _probe_error_message, classify_exception
 
 LENGTH_MESSAGE = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
 NATIVE_OK = {"output": {"choices": [{"message": {"content": "完成"}}]}}
@@ -365,6 +365,38 @@ async def test_custom_provider_error_cannot_echo_api_key(generation_http) -> Non
         await custom_client("openai_chat_completions", api_key=secret).generate(user())
     assert secret not in str(captured.value)
     assert "<secret>" in str(captured.value)
+
+
+MODEL_NOT_EXIST = httpx.Response(400, json={"code": "InvalidParameter", "message": "Model not exist."})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enable_search", "message"), [
+    (True, "百炼搜索使用的内置模型 {} 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"),
+    (False, "内置整理模型 {} 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。"),
+])
+async def test_retired_builtin_model_names_the_model_and_the_way_out(generation_http, enable_search, message):
+    http, _slept = generation_http(MODEL_NOT_EXIST)
+
+    with pytest.raises(DashScopeError) as captured:
+        await DashScopeClient("key").generate(user(), enable_search=enable_search)
+
+    assert str(captured.value) == message.format(settings.organizer_model)
+    assert captured.value.kind == "model_unavailable"
+    # Without a 400 status the organizer does not retry with thinking off.
+    assert captured.value.status_code is None
+    assert len(http.requests) == 1
+    assert _probe_error_message(captured.value) == str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_custom_model_not_exist_keeps_the_provider_message(generation_http) -> None:
+    generation_http(MODEL_NOT_EXIST)
+
+    with pytest.raises(DashScopeError) as captured:
+        await custom_client("dashscope_native").generate(user())
+    assert str(captured.value) == "调用自定义模型失败：Model not exist."
+    assert captured.value.kind == ""
 
 
 # Transcription

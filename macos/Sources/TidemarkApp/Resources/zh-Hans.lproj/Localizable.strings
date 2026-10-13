@@ -92,8 +92,8 @@
 "音频转写" = "音频转写";
 "整理模型" = "整理模型";
 "搜索服务" = "搜索服务";
-"此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。" = "此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。";
-"此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。凭证只在启动时通过私有管道交给自有后端。" = "此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。凭证只在启动时通过私有管道交给自有后端。";
+"此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。" = "此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。";
+"此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。凭证只在启动时通过私有管道交给自有后端。" = "此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。凭证只在启动时通过私有管道交给自有后端。";
 "全部留空时，默认通过阿里云百炼 API 调用 DeepSeek V4 Flash 进行整理、分类与证据判断。" = "全部留空时，默认通过阿里云百炼 API 调用 DeepSeek V4 Flash 进行整理、分类与证据判断。";
 "此模型用于整理与分类；联网核实使用下方配置的搜索服务。" = "此模型用于整理与分类；联网核实使用下方配置的搜索服务。";
 "清除已保存的 Firecrawl Key" = "清除已保存的 Firecrawl Key";
@@ -116,7 +116,7 @@
 "未保存：保存后改用百炼搜索" = "未保存：保存后改用百炼搜索";
 "未保存：保存后改用 Firecrawl" = "未保存：保存后改用 Firecrawl";
 "未保存输入；留空保持已保存服务" = "未保存输入；留空保持已保存服务";
-"未配置 Firecrawl 时生效百炼原生搜索；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。" = "未配置 Firecrawl 时生效百炼原生搜索；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。";
+"未配置 Firecrawl 时生效百炼原生搜索，固定使用 deepseek-v4-flash-0731，不使用自定义整理模型；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。" = "未配置 Firecrawl 时生效百炼原生搜索，固定使用 deepseek-v4-flash-0731，不使用自定义整理模型；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。";
 "暂无检索证据" = "暂无检索证据";
 "继续检索" = "继续检索";
 "继续当前服务" = "继续当前服务";

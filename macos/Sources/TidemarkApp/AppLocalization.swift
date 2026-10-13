@@ -94,6 +94,8 @@ enum AppLocalization {
             (#"^转写任务等待超过 ([0-9]+) 分钟，请稍后重试$"#, "The transcription task waited more than $1 minutes. Try again later."),
             (#"^调用(.+)时网络连接中断，已尝试 ([0-9]+) 次：(.+)$"#, "The network connection to {1} was interrupted after $2 attempts: $3"),
             (#"^调用(.+)失败$"#, "Request to {1} failed"),
+            (#"^百炼搜索使用的内置模型 (.+) 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。$"#, "The built-in model $1 used by Bailian search is no longer available. Configure Firecrawl in Settings, or update Tidemark."),
+            (#"^内置整理模型 (.+) 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。$"#, "The built-in organization model $1 is no longer available. Configure a custom organization model in Settings, or update Tidemark."),
             (#"^模型服务处理失败（(.+)）$"#, "The model service failed to process the request ($1)"),
             (#"^模型服务按内容安全策略拒绝了本次请求（(.+)）$"#, "The model service refused the request under its content safety policy ($1)"),
             (#"^模型服务按内容安全策略中止了输出（(.+)），内容不完整$"#, "The model service stopped the output under its content safety policy ($1); the content is incomplete"),
@@ -156,6 +158,9 @@ enum AppLocalization {
             (#"^目录同步 (.+)$"#, "Folder sync $1"),
             (#"^索引同步 (.+)$"#, "Index sync $1"),
             (#"^最近同步 (.+)$"#, "Last synced $1"),
+            // Search test results: the provider label and the worker's message are fixed text.
+            (#"^(百炼搜索|Firecrawl) 可用：(.+)$"#, "{1} available: {2}"),
+            (#"^(百炼搜索|Firecrawl) 失败：(.+)$"#, "{1} failed: {2}"),
             (#"^(.+) 可用：(.+)$"#, "$1 available: $2"),
             (#"^(.+) 失败：(.+)$"#, "$1 failed: $2"),
             (#"^(.+) 可用$"#, "$1 available"),

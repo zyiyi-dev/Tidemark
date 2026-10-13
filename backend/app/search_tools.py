@@ -665,6 +665,8 @@ _PROBE_ERROR_MESSAGES = {"auth": "认证或额度失败", "temp": "服务暂时�
 
 
 def _probe_error_message(exc: Exception) -> str:
+    if getattr(exc, "kind", "") == "model_unavailable":
+        return str(exc)
     return _PROBE_ERROR_MESSAGES.get(classify_exception(exc), "搜索服务调用失败")
 
 

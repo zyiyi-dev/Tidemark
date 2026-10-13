@@ -375,8 +375,8 @@
 "音频转写" = "Audio Transcription";
 "整理模型" = "Organization Model";
 "搜索服务" = "Search Service";
-"此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。" = "This API Key is used for qwen3-asr-flash-filetrans audio transcription, and always for Bailian search even when a custom organization model is configured. Without a custom organization model, it is also used for deepseek-v4-flash.";
-"此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。凭证只在启动时通过私有管道交给自有后端。" = "This key is used for qwen3-asr-flash-filetrans audio transcription, and always for Bailian search even when a custom organization model is configured. Without a custom organization model, it is also used for deepseek-v4-flash. Credentials are passed to the private worker only at startup.";
+"此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。" = "This API Key is used for qwen3-asr-flash-filetrans audio transcription, and always for Bailian search even when a custom organization model is configured. Without a custom organization model, it is also used for deepseek-v4-flash-0731.";
+"此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。凭证只在启动时通过私有管道交给自有后端。" = "This key is used for qwen3-asr-flash-filetrans audio transcription, and always for Bailian search even when a custom organization model is configured. Without a custom organization model, it is also used for deepseek-v4-flash-0731. Credentials are passed to the private worker only at startup.";
 "全部留空时，默认通过阿里云百炼 API 调用 DeepSeek V4 Flash 进行整理、分类与证据判断。" = "Leave all fields empty to use DeepSeek V4 Flash through Alibaba Cloud Model Studio for organization, classification, and evidence judgment.";
 "此模型用于整理与分类；联网核实使用下方配置的搜索服务。" = "This model handles organization and classification. Web verification uses the search service configured below.";
 "清除已保存的 Firecrawl Key" = "Clear stored Firecrawl key";
@@ -399,7 +399,7 @@
 "未保存：保存后改用百炼搜索" = "Unsaved: saving will switch to Bailian Search";
 "未保存：保存后改用 Firecrawl" = "Unsaved: saving will switch to Firecrawl";
 "未保存输入；留空保持已保存服务" = "Unsaved input; leave empty to keep the saved service";
-"未配置 Firecrawl 时生效百炼原生搜索；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。" = "Bailian native search is in effect without a saved Firecrawl key. Firecrawl Search/Scrape is in effect after a key is saved. Failures do not silently switch.";
+"未配置 Firecrawl 时生效百炼原生搜索，固定使用 deepseek-v4-flash-0731，不使用自定义整理模型；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。" = "Bailian native search is in effect without a saved Firecrawl key; it always uses deepseek-v4-flash-0731, not the custom organization model. Firecrawl Search/Scrape is in effect after a key is saved. Failures do not silently switch.";
 "暂无检索证据" = "No research findings yet";
 "继续检索" = "Resume research";
 "继续当前服务" = "Continue with current service";
@@ -645,6 +645,10 @@
 "不支持的搜索服务" = "Unsupported search service";
 "未配置 Firecrawl API Key" = "No Firecrawl API Key is configured";
 "未配置百炼 API Key" = "No Bailian API Key is configured";
+"认证或额度失败" = "Authentication failed or the quota ran out";
+"服务暂时不可用" = "The service is temporarily unavailable";
+"搜索请求无效" = "The search request is invalid";
+"搜索服务调用失败" = "The search service call failed";
 "Firecrawl 页面结果无效" = "The Firecrawl page result is invalid";
 "Firecrawl 搜索结果格式无效" = "The Firecrawl search result format is invalid";
 "Firecrawl 请求超时" = "The Firecrawl request timed out";

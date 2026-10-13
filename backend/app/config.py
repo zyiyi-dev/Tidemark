@@ -122,8 +122,10 @@ class Settings:
     note_evidence_enabled: bool = _note_evidence_enabled_from_environment()
     dashscope_api_root: str = "https://dashscope.aliyuncs.com/api/v1"
     asr_model: str = "qwen3-asr-flash-filetrans"
-    organizer_model: str = "deepseek-v4-flash"
-    review_model: str = "deepseek-v4-flash"
+    # Bailian search also runs on this model, so a replacement must be one
+    # Model Studio lists for web search. Settings and onboarding text name it too.
+    organizer_model: str = "deepseek-v4-flash-0731"
+    review_model: str = "deepseek-v4-flash-0731"
     download_concurrency: int = _positive_int_from_environment(
         "TIDEMARK_DOWNLOAD_CONCURRENCY", 2
     )

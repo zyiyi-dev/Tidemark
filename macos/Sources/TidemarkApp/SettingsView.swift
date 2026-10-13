@@ -155,7 +155,7 @@ private struct SettingsAPIPage: View {
         Section {
             RevealableAPIKeyField(title: "API Key", text: $apiKey, revealed: $revealAPIKey)
                 .disabled(isSaving)
-            Text("此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash。")
+            Text("此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。")
                 .font(.caption).foregroundStyle(.secondary)
             Text("凭证保存在 Application Support 目录下权限 0600 的文件里，不进入代码、SQLite 或 UserDefaults。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -213,7 +213,7 @@ private struct SettingsAPIPage: View {
                     .localizedDisplay(for: appLanguage)
             )
             .font(.callout)
-            Text("未配置 Firecrawl 时生效百炼原生搜索；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。")
+            Text("未配置 Firecrawl 时生效百炼原生搜索，固定使用 deepseek-v4-flash-0731，不使用自定义整理模型；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。")
                 .font(.caption).foregroundStyle(.secondary)
             RevealableAPIKeyField(
                 title: "Firecrawl API Key",
@@ -379,13 +379,11 @@ private struct SettingsAPIPage: View {
             TextField(
                 "模型名",
                 text: $ingestionModel,
-                prompt: Text("默认：".localizedDisplay(for: appLanguage) + "deepseek-v4-flash")
+                prompt: Text("默认：".localizedDisplay(for: appLanguage) + "deepseek-v4-flash-0731")
             )
-            if ingestionRequestFormat != .dashscope {
-                Text("此模型用于整理与分类；联网核实使用下方配置的搜索服务。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text("此模型用于整理与分类；联网核实使用下方配置的搜索服务。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Text(
                 "全部留空时，默认通过阿里云百炼 API 调用 DeepSeek V4 Flash 进行整理、分类与证据判断。".localizedDisplay(for: appLanguage)
                     + " "

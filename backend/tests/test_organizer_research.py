@@ -938,6 +938,16 @@ async def test_repeated_illegal_plans_and_non_temporary_search_errors_pause(plan
 
 
 @pytest.mark.asyncio
+async def test_retired_search_model_pauses_with_the_way_out() -> None:
+    message = "百炼搜索使用的内置模型 retired-model 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"
+    client = StageClient(planner=search(), search=DashScopeError(message, kind="model_unavailable"))
+
+    with pytest.raises(ResearchPaused) as paused:
+        await research(calibration_analysis(), client)
+    assert str(paused.value) == message
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "kind", "message"),
     [

@@ -208,6 +208,16 @@ func testLocalizedDurationsAndNestedMessages() throws {
         "嵌套的固定前缀应翻译，状态码保留"
     )
     try expect(
+        AppLocalization.text("百炼搜索使用的内置模型 deepseek-v4-flash-0731 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。", language: .english)
+            == "The built-in model deepseek-v4-flash-0731 used by Bailian search is no longer available. Configure Firecrawl in Settings, or update Tidemark.",
+        "内置搜索模型下线的提示应翻译，模型名保留"
+    )
+    try expect(
+        AppLocalization.text("内置整理模型 deepseek-v4-flash-0731 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。", language: .english)
+            == "The built-in organization model deepseek-v4-flash-0731 is no longer available. Configure a custom organization model in Settings, or update Tidemark.",
+        "内置整理模型下线的提示应翻译，模型名保留"
+    )
+    try expect(
         AppLocalization.text("视频时长超过限制（最大 30 分钟）", language: .english)
             == "The video exceeds the duration limit (maximum 30 min)",
         "嵌在错误里的时长上限应翻译"
