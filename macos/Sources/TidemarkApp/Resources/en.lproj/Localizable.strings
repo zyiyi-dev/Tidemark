@@ -90,6 +90,8 @@
 "质量提示" = "Quality warnings";
 "重新尝试" = "Try Again";
 "取消排队" = "Cancel Queue";
+"停止" = "Stop";
+"停止后任务记为失败；重新尝试时保留已完成的步骤。" = "Stopping marks the job as failed. A retry keeps the steps already completed.";
 "清理临时文件" = "Clean Temporary Files";
 "删除记录" = "Delete Record";
 "删除任务" = "Delete Job";
@@ -317,6 +319,10 @@
 "任务已成功完成，无法取消" = "The job completed successfully and cannot be cancelled";
 "任务已处理完毕，无需取消" = "The job has finished and does not need to be cancelled";
 "任务已取消" = "The job is already cancelled";
+"已手动停止；重新尝试时保留已完成的步骤" = "Stopped manually; a retry keeps the steps already completed";
+"排队中的任务请使用取消排队" = "Use Cancel Queue for a queued job";
+"核实中请使用停止检索" = "While verifying, use Stop research";
+"任务当前不在处理中，无需停止" = "The job is not processing, so there is nothing to stop";
 "当前任务状态不允许取消" = "The current job state does not allow cancellation";
 "任务还在排队，请先取消再删除" = "The job is still queued. Cancel it before deleting.";
 "任务正在处理，无法删除" = "The job is processing and cannot be deleted";

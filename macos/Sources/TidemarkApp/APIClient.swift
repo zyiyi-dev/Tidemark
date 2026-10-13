@@ -93,6 +93,10 @@ actor APIClient {
         try await request(path: "/api/jobs/\(id)/cancel", method: "POST")
     }
 
+    func stop(_ id: String) async throws -> JobActionResponse {
+        try await request(path: "/api/jobs/\(id)/stop", method: "POST")
+    }
+
     func clean(_ id: String) async throws -> JobActionResponse {
         try await request(path: "/api/jobs/\(id)/temp", method: "DELETE")
     }

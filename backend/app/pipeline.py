@@ -58,6 +58,10 @@ from app.vault import (
 from app.vault_index import VaultIndex
 from app.workspace import WorkspaceCategory, append_confirmed_categories, save_author_category
 
+# Verifying has its own stop that keeps the evidence and goes on to a draft.
+STOPPABLE_STATUSES = frozenset({"downloading", "transcribing", "analyzing", "organizing"})
+STOPPED_MESSAGE = "已手动停止；重新尝试时保留已完成的步骤"
+
 
 def confirm_user_category(
     registry: CategoryRegistry,
@@ -167,6 +171,9 @@ class JobManager:
         self.broker = EventBroker()
         self.workers: list[asyncio.Task[None]] = []
         self._inflight: set[str] = set()
+        # Each worker runs its job in a task of its own, so a stop cancels the job, not the worker.
+        self._running: dict[str, asyncio.Task[None]] = {}
+        self._stopping: set[str] = set()
         self._lifecycle_lock = asyncio.Lock()
         self._retention_task: asyncio.Task[None] | None = None
         self._instance_lock = ServiceInstanceLock(self.db.path.resolve().parent)
@@ -333,6 +340,24 @@ class JobManager:
             raise ValueError("任务已开始处理，无法取消")
         await self.broker.publish({"type": "job", "job": updated})
         return updated
+
+    async def stop_job(self, job_id: str) -> dict[str, Any]:
+        """Cancel a processing job; the worker then records it as failed and retryable."""
+        job = self.db.get_job(job_id)
+        status = str(job["status"])
+        if status == "queued":
+            raise ValueError("排队中的任务请使用取消排队")
+        if status == "verifying":
+            raise ValueError("核实中请使用停止检索")
+        if status not in STOPPABLE_STATUSES:
+            raise ValueError("任务当前不在处理中，无需停止")
+        task = self._running.get(job_id)
+        if task is None or task.done():
+            raise ValueError("任务状态已变化，请刷新后重试")
+        self._stopping.add(job_id)
+        # A download or file write finishes first; cancellation lands after it.
+        task.cancel()
+        return job
 
     @staticmethod
     def _cancel_rejected_message(status: str) -> str:
@@ -752,7 +777,7 @@ class JobManager:
                 if job_id not in self._inflight:
                     self._inflight.add(job_id)
                     try:
-                        await self._process(job_id)
+                        await self._run_stoppable(job_id)
                     finally:
                         self._inflight.discard(job_id)
             except asyncio.CancelledError:
@@ -764,6 +789,20 @@ class JobManager:
                 if inflight_held:
                     self.stages.release("inflight")
                 self.queue.task_done()
+
+    async def _run_stoppable(self, job_id: str) -> None:
+        task = asyncio.create_task(self._process(job_id), name=f"job-{job_id}")
+        self._running[job_id] = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            # A shutdown cancels the worker too and leaves the job for startup recovery.
+            if job_id not in self._stopping or asyncio.current_task().cancelling():
+                raise
+            await self._fail(job_id, STOPPED_MESSAGE)
+        finally:
+            self._running.pop(job_id, None)
+            self._stopping.discard(job_id)
 
     async def _process(self, job_id: str) -> None:
         details = dict(self.db.get_job(job_id).get("details") or {})

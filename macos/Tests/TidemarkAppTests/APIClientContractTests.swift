@@ -74,6 +74,14 @@ func testStopResearchFollowsBackendFinishWindow() throws {
     try expect(!job(.needsAction, research: "paused").canStopResearch, "暂停检索不得走停止按钮")
 }
 
+func testStopFollowsBackendStoppableStatuses() throws {
+    let stoppable = JobStatus.allCases.filter { Job(id: "stop", status: $0).canStop }
+    try expect(
+        stoppable == [.downloading, .transcribing, .analyzing, .organizing],
+        "停止按钮只给 stop_job 接受的处理中状态；排队用取消排队，核实用停止检索"
+    )
+}
+
 func testStructuredValidationErrorIsReadableChinese() async throws {
     let client = makeClient()
     await client.configure(

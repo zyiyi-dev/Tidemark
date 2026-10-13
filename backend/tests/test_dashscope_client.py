@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -35,6 +36,10 @@ class GenerationHttp:
             raise reply
         return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
 
+    @asynccontextmanager
+    async def stream(self, _method, url, **kwargs):
+        yield await self.post(url, stream=True, **kwargs)
+
     async def aclose(self) -> None:
         self.is_closed = True
 
@@ -62,6 +67,15 @@ def status(code: int, message: str = "Service unavailable", retry_after: str | N
 
 def user(content: str = "整理") -> list[dict[str, str]]:
     return [{"role": "user", "content": content}]
+
+
+def sse(*events: dict, status: int = 200) -> httpx.Response:
+    """A DashScope event stream: each event repeats its HTTP status as a comment."""
+    body = "".join(
+        f"id:{index}\n:HTTP_STATUS/{status}\ndata:{json.dumps(event, ensure_ascii=False)}\n\n"
+        for index, event in enumerate(events, 1)
+    )
+    return httpx.Response(200, content=body.encode(), headers={"Content-Type": "text/event-stream"})
 
 
 # Routing, credentials and payloads
@@ -104,7 +118,7 @@ def test_native_payloads() -> None:
          "https://models.example/v1/chat/completions", {"Authorization": "Bearer custom-secret"},
          {"model": "custom", "messages": user(), "max_tokens": 321}, (12, 4)),
         ("dashscope_native", "https://gateway.example/api/v1/", user(),
-         {"output": {"choices": [{"message": {"content": "结果"}}]}},
+         sse({"output": {"choices": [{"message": {"content": "结果"}}]}}),
          "https://gateway.example/api/v1/services/aigc/text-generation/generation", {"Authorization": "Bearer custom-secret"},
          None, (0, 0)),
         ("anthropic_messages", "https://api.anthropic.com/v1", [{"role": "system", "content": "系统说明"}, *user()],
@@ -138,9 +152,9 @@ async def test_custom_request_formats(generation_http, request_format, base_url,
         assert request["json"] == payload
     else:
         assert request["json"]["model"] == "custom"
-    # Only the DashScope format carries the thinking switch and its longer timeout.
+    # Only the DashScope format carries the thinking switch, so only it streams.
     assert ("enable_thinking" in json.dumps(request["json"])) is (request_format == "dashscope_native")
-    assert ("timeout" in request) is (request_format == "dashscope_native")
+    assert request.get("stream", False) is (request_format == "dashscope_native")
 
 
 @pytest.mark.asyncio
@@ -162,18 +176,47 @@ async def test_search_always_routes_to_native_provider_without_custom_secret(gen
 
 
 @pytest.mark.asyncio
-async def test_thinking_generation_returns_only_the_answer_and_waits_longer(generation_http) -> None:
-    http, _slept = generation_http({"output": {"choices": [{"finish_reason": "stop", "message": {
-        "reasoning_content": "PRIVATE_REASONING", "content": "# 成品文章"}}]}})
+async def test_thinking_generation_streams_and_returns_only_the_answer(generation_http) -> None:
+    def event(reasoning: str, content: str, reason: str = "null", output_tokens: int = 0) -> dict:
+        return {"output": {"choices": [{"finish_reason": reason, "message": {
+            "reasoning_content": reasoning, "content": content}}]},
+            "usage": {"input_tokens": 20, "output_tokens": output_tokens}}
+
+    http, _slept = generation_http(
+        sse(event("PRIVATE_", ""), event("REASONING", ""), event("", "# 成品"), event("", "文章", "stop", 7)),
+        NATIVE_OK,
+    )
     client = DashScopeClient("key")
 
-    text, _, _ = await client.generate(user(), enable_thinking=True)
+    text, _, usage = await client.generate(user(), enable_thinking=True)
     await client.generate(user(), enable_thinking=False)
 
     thinking, plain = http.requests
     assert text == "# 成品文章"
-    assert thinking["json"]["parameters"]["enable_thinking"] is True and thinking["timeout"] > 180
-    assert plain["json"]["parameters"]["enable_thinking"] is False and "timeout" not in plain
+    assert (usage.input_tokens, usage.output_tokens) == (20, 7)
+    assert thinking["stream"] is True and thinking["headers"]["X-DashScope-SSE"] == "enable"
+    assert thinking["json"]["parameters"]["enable_thinking"] is thinking["json"]["parameters"]["incremental_output"] is True
+    assert "stream" not in plain and "incremental_output" not in plain["json"]["parameters"]
+    assert plain["json"]["parameters"]["enable_thinking"] is False
+
+
+@pytest.mark.asyncio
+async def test_thinking_stream_errors_and_length_stops_report_like_single_responses(generation_http) -> None:
+    generation_http(sse({"code": "InvalidParameter", "message": "Model not exist."}, status=400))
+    with pytest.raises(DashScopeError) as missing:
+        await DashScopeClient("key").generate(user(), enable_thinking=True)
+    assert missing.value.kind == "model_unavailable"
+
+    generation_http(sse({"output": {"choices": [{"finish_reason": "length", "message": {"content": "半篇"}}]},
+                         "usage": {"input_tokens": 9, "output_tokens": 8}}))
+    with pytest.raises(DashScopeError) as truncated:
+        await DashScopeClient("key").generate(user(), enable_thinking=True)
+    assert truncated.value.kind == "length"
+    assert (truncated.value.usage.input_tokens, truncated.value.usage.output_tokens) == (9, 8)
+
+    # A gateway that ignores the SSE header still answers with one body.
+    generation_http(NATIVE_OK)
+    assert (await custom_client("dashscope_native").generate(user(), enable_thinking=True))[0] == "完成"
 
 
 # Retries

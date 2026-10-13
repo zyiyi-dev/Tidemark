@@ -164,6 +164,7 @@ private struct ContractTests {
         try await testJobActionFailuresStayOnTheOriginatingJob()
         try await testRepeatedFeedbackExpiresOnItsOwnTimer()
         try testStopResearchFollowsBackendFinishWindow()
+        try testStopFollowsBackendStoppableStatuses()
         print("Swift 契约测试通过")
     }
 }

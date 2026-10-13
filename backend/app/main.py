@@ -300,6 +300,12 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
         return await _with_revision(manager.cancel(job_id))
 
 
+@app.post("/api/jobs/{job_id}/stop")
+async def stop_job(job_id: str) -> dict[str, Any]:
+    with _job_action_errors():
+        return await _with_revision(manager.stop_job(job_id))
+
+
 @app.delete("/api/jobs/{job_id}/temp")
 async def cleanup_job_temp(job_id: str) -> dict[str, Any]:
     with _job_action_errors():

@@ -5,8 +5,8 @@ import pytest
 
 from app.database import Database
 from app.models import Analysis, OrganizedNote, Usage, VideoMetadata
-from app.pipeline import JobManager, StageLimiter
-from tests.fakes import FakeRuntimeCredentials, FakeWriter, make_pipeline_job
+from app.pipeline import STOPPED_MESSAGE, JobManager, StageLimiter
+from tests.fakes import FakeRuntimeCredentials, FakeWriter, fake_transcriber, make_pipeline_job
 
 
 class FastOrganizer:
@@ -199,3 +199,53 @@ async def test_redownload_after_unusable_checkpoint_holds_a_download_slot(tmp_pa
     await manager._process(job_id)
 
     assert held == [True, True]
+
+
+async def wait_for_status(manager: JobManager, job_id: str, status: str) -> dict:
+    async def reached() -> dict:
+        while (job := manager.db.get_job(job_id))["status"] != status:
+            await asyncio.sleep(0.01)
+        return job
+
+    return await asyncio.wait_for(reached(), timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_stop_fails_a_processing_job_and_frees_its_worker_and_slots(tmp_path: Path, monkeypatch) -> None:
+    organizing = asyncio.Event()
+
+    class HangingOrganizer(FastOrganizer):
+        async def organize(self, *_args, **_kwargs):
+            organizing.set()
+            await asyncio.Event().wait()
+
+    class Downloader:
+        async def download(self, source_url: str, work_dir: Path):
+            return write_audio(source_url, work_dir, source_url.rsplit("/", 1)[-1])
+
+    client = fake_transcriber(transcript="字幕", asr_seconds=1)
+    manager = make_manager(tmp_path, monkeypatch, client=client, downloader=Downloader())
+    monkeypatch.setattr("app.pipeline.TranscriptOrganizer", HangingOrganizer)
+    # One in-flight slot: a slot the stop failed to release would hold up the next job.
+    manager.stages = StageLimiter(download=1, asr=1, organize=1, inflight=1)
+    await manager.start()
+    try:
+        (stuck,), _skipped, _failed = await manager.create_jobs(["https://v.douyin.com/stuck"])
+        await asyncio.wait_for(organizing.wait(), timeout=2)
+        (waiting,), _skipped, _failed = await manager.create_jobs(["https://v.douyin.com/waiting"])
+        with pytest.raises(ValueError, match="取消排队"):
+            await manager.stop_job(waiting["id"])
+        await manager.cancel(waiting["id"])
+
+        assert (await manager.stop_job(stuck["id"]))["status"] == "analyzing"
+        stopped = await wait_for_status(manager, stuck["id"], "failed")
+        assert stopped["error"] == STOPPED_MESSAGE
+        assert manager.workers and all(not worker.done() for worker in manager.workers)
+
+        monkeypatch.setattr("app.pipeline.TranscriptOrganizer", FastOrganizer)
+        await manager.retry(stuck["id"])
+        await wait_for_status(manager, stuck["id"], "awaiting_confirmation")
+        with pytest.raises(ValueError, match="无需停止"):
+            await manager.stop_job(stuck["id"])
+    finally:
+        await manager.stop()

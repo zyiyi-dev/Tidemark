@@ -162,6 +162,8 @@ struct Job: Decodable, Identifiable, Equatable, Sendable {
     }
     var canRetry: Bool { status == .failed || status == .needsAction }
     var canCancel: Bool { status == .queued }
+    /// `JobManager.stop_job` accepts these; verifying stops through `canStopResearch`.
+    var canStop: Bool { [.downloading, .transcribing, .analyzing, .organizing].contains(status) }
     var canCommit: Bool { status == .awaitingConfirmation }
     var canDiscard: Bool { status == .awaitingConfirmation }
     var canDelete: Bool { status == .failed || status == .cancelled }

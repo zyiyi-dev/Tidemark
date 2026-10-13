@@ -434,6 +434,10 @@ struct JobDetail: View {
                     .primaryActionStyle()
             }
             if job.canCancel { Button("取消排队") { Task { await state.cancel(job) } } }
+            if job.canStop {
+                Button("停止") { Task { await state.stop(job) } }
+                    .help("停止后任务记为失败；重新尝试时保留已完成的步骤。".localizedDisplay(for: appLanguage))
+            }
             if hasMoreActions {
                 Menu {
                     moreActions

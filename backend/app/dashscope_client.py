@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from datetime import timezone
@@ -43,10 +44,6 @@ class DashScopeError(RuntimeError):
 _HTTP_STATUS_RETRY_LIMIT = 2
 _HTTP_STATUS_RETRY_BASE_SECONDS = 0.5
 _HTTP_STATUS_RETRY_CAP_SECONDS = 8.0
-# A thinking request plans a whole article before answering, and a non-streamed
-# response sends nothing until it is done, so 180s can cut off a long render.
-# Only requests that ask for thinking get this read timeout.
-_THINKING_GENERATION_TIMEOUT_SECONDS = 600.0
 _ASR_ACTIVE_STATUSES = frozenset({"PENDING", "RUNNING"})
 _ASR_TERMINAL_FAILURES = frozenset({"FAILED", "CANCELED", "CANCELLED"})
 _ASR_INVALID_STATUS_LIMIT = 3
@@ -159,6 +156,51 @@ async def _send_with_status_retry(
             return response
         budget -= waited
         retries += 1
+
+
+async def _collect_native_stream(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], payload: dict[str, Any]
+) -> httpx.Response:
+    """POST a DashScope SSE request and fold its events into one non-streamed body.
+
+    A non-2xx reply or an error event comes back as that error response, so the
+    caller's status retries and error messages apply unchanged.
+    """
+    async with client.stream("POST", url, headers=headers, json=payload) as response:
+        streamed = "text/event-stream" in response.headers.get("content-type", "")
+        if not 200 <= response.status_code < 300 or not streamed:
+            # An error, or a gateway that ignored the SSE header and sent one body.
+            await response.aread()
+            return response
+        parts: list[str] = []
+        last: dict[str, Any] = {}
+        status = 0
+        async for line in response.aiter_lines():
+            if line.startswith(":HTTP_STATUS/"):
+                # Each event repeats its HTTP status as a comment; an error event's is 4xx/5xx.
+                code = line.removeprefix(":HTTP_STATUS/").strip()
+                status = int(code) if code.isdigit() else 0
+                continue
+            if not line.startswith("data:"):
+                continue
+            try:
+                event = json.loads(line.removeprefix("data:"))
+            except ValueError as exc:
+                raise DashScopeError(_INVALID_RESPONSE) from exc
+            if not isinstance(event, dict):
+                raise DashScopeError(_INVALID_RESPONSE)
+            if "output" not in event:
+                return httpx.Response(status if status >= 400 else 500, json=event)
+            choices = (event.get("output") or {}).get("choices") or [{}]
+            parts.append(str((choices[0].get("message") or {}).get("content") or ""))
+            last = event
+    if not last:
+        return httpx.Response(200, json={})
+    # Each event carries one increment of the answer; the last holds the stop reason and usage.
+    choice = (last["output"].get("choices") or [{}])[0]
+    message = {**(choice.get("message") or {}), "content": "".join(parts)}
+    output = {**last["output"], "choices": [{**choice, "message": message}]}
+    return httpx.Response(200, json={**last, "output": output})
 
 
 async def aclose_generation_http_client() -> None:
@@ -407,7 +449,7 @@ class DashScopeClient:
                 attempts=1 if enable_search else self._generation_attempts,
                 secret=self.api_key,
                 label="DeepSeek",
-                timeout=_THINKING_GENERATION_TIMEOUT_SECONDS if enable_thinking else None,
+                stream=enable_thinking,
             )
         except DashScopeError as exc:
             # Bailian answers a retired or unknown model name with "Model not exist."
@@ -529,7 +571,7 @@ class DashScopeClient:
             payload,
             attempts=self._generation_attempts,
             secret=config.api_key,
-            timeout=_THINKING_GENERATION_TIMEOUT_SECONDS if thinking else None,
+            stream=thinking,
         )
         return self._checked_generation(response, parse, usage_of, allow_truncated=allow_truncated)
 
@@ -552,17 +594,24 @@ class DashScopeClient:
         attempts: int,
         secret: str,
         label: str = "自定义模型",
-        timeout: float | None = None,
+        stream: bool = False,
     ) -> httpx.Response:
         client = _generation_http_client()
-        # None keeps the pool's 180s default.
-        request_options: dict[str, Any] = {"timeout": timeout} if timeout else {}
+        if stream:
+            # A thinking request reasons for minutes before answering. Unstreamed, the
+            # connection stays silent that long and gets dropped; a stream keeps it busy,
+            # and the pool's 180s read timeout then applies between events.
+            headers = {**headers, "X-DashScope-SSE": "enable"}
+            payload = {**payload, "parameters": {**payload["parameters"], "incremental_output": True}}
         transport_attempt = 0
         status_retries = 0
         budget = _HTTP_STATUS_RETRY_CAP_SECONDS
         while True:
             try:
-                response = await client.post(url, headers=headers, json=payload, **request_options)
+                if stream:
+                    response = await _collect_native_stream(client, url, headers, payload)
+                else:
+                    response = await client.post(url, headers=headers, json=payload)
             except httpx.TransportError as exc:
                 if transport_attempt + 1 >= attempts:
                     raise DashScopeError(

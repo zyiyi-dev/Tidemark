@@ -137,6 +137,7 @@ extension AppState {
         }
     }
     func cancel(_ job: Job) async { await mutate(job) { try await api.cancel(job.id) } }
+    func stop(_ job: Job) async { await mutate(job) { try await api.stop(job.id) } }
 
     /// The job has a draft on screen: ready to commit, or already being edited.
     func hasDraft(for job: Job) -> Bool {
