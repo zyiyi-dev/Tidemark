@@ -38,7 +38,7 @@
 
 - HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`、`Research.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
 - 升级不能让用户丢数据。改落盘格式时把旧数据升级到新格式，升级逻辑集中在一处，不在各个读取点散落默认值、回退或兼容分支（以前就是这样变臃肿的）：
-  - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 2），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时怎么升级、何时拒绝打开见 [ARCHITECTURE.md](ARCHITECTURE.md#运行数据与发行边界)。
+  - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 3），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时怎么升级、何时拒绝打开见 [ARCHITECTURE.md](ARCHITECTURE.md#运行数据与发行边界)。
   - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
   - `workspace.json`（`schema_version` 1）、`credentials.json`、`profiles.json` 目前没有升级步骤。新增字段写成可选；Swift 合成的 Codable 解码不用属性默认值，非可选的新字段会让旧文件解码失败。其他格式变化在读取该文件的那一处加版本判断和升级步骤，带测试。
   - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。

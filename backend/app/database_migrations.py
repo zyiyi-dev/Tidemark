@@ -19,8 +19,14 @@ def _drop_unused_category_rules(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE categories DROP COLUMN exclude_rules_json")
 
 
+def _rename_skill_stage_label(conn: sqlite3.Connection) -> None:
+    """2 → 3: jobs stopped while writing keep the stage label from when the rules were a Skill."""
+    conn.execute("UPDATE jobs SET stage=? WHERE stage=?", ("生成知识文章", "按 Skill 生成知识文章"))
+
+
 STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _drop_unused_category_rules,
+    2: _rename_skill_stage_label,
 }
 
 

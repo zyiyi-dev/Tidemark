@@ -341,6 +341,30 @@ def test_version_1_database_upgrades_in_place_and_keeps_its_records(tmp_path: Pa
     conn.close()
 
 
+def test_version_2_upgrade_renames_only_the_old_writing_stage_label(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+        for job_id, stage in (("old", "按 Skill 生成知识文章"), ("other", "联网核实 按 Skill 生成知识文章")):
+            conn.execute(
+                "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
+                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, 't0', 't0')",
+                (job_id, stage),
+            )
+        conn.execute("PRAGMA user_version=2")
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    assert database.get_job("old")["stage"] == "生成知识文章"
+    assert database.get_job("other")["stage"] == "联网核实 按 Skill 生成知识文章"
+
+
 def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path) -> None:
     # Labelled version 1 but already missing a column the 1 → 2 step drops.
     import sqlite3
