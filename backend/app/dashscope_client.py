@@ -8,7 +8,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -533,7 +533,10 @@ class DashScopeClient:
             )
             payload = {"model": config.model, "messages": messages}
             if max_tokens is not None:
-                payload["max_tokens"] = max_tokens
+                # OpenAI deprecated max_tokens and its reasoning models reject it;
+                # compatible servers often know only max_tokens.
+                official = urlsplit(config.base_url).hostname == "api.openai.com"
+                payload["max_completion_tokens" if official else "max_tokens"] = max_tokens
         elif request_format == "openai_responses":
             path, headers, parse, usage_of = (
                 "responses", bearer, self._parse_openai_responses_generation, self._reported_usage,
