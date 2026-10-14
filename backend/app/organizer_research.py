@@ -193,7 +193,7 @@ class _ResearchSession:
         self.total_usage = total_usage
         self.checkpoint = checkpoint
         self.control = control
-        self.evidence = _seed_evidence(analysis, list(initial_evidence or []))
+        self.evidence = list(initial_evidence or [])
         if not isinstance(total_usage.research_state, dict):
             total_usage.research_state = {}
         self.state = total_usage.research_state
@@ -887,15 +887,6 @@ def _invalid_unit_reason(analysis: Analysis, unit_ids: list[Any], query: str) ->
     if not _query_source_text(analysis, query, resolved):
         return "缺少字幕原句，不能核实。"
     return ""
-
-
-def _seed_evidence(analysis: Analysis, evidence: list[Evidence]) -> list[Evidence]:
-    by_query: dict[str, Evidence] = {}
-    for item in evidence:
-        if not item.unit_ids:
-            item.unit_ids = _query_unit_ids(analysis, item.query)
-        by_query[item.query] = item
-    return list(by_query.values())
 
 
 def _query_unit_ids(analysis: Analysis, query: str) -> list[str]:
