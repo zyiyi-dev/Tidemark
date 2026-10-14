@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
@@ -47,12 +46,13 @@ from app.organizer_protocols import (
     JsonObjectError,
     analysis_system_prompt,
     align_analysis_sources,
-    evidence_prompt_items,
     extract_json,
     normalize_analysis,
     render_system_prompt,
     render_user_prompt,
-    staging_note,
+    review_system_prompt,
+    review_user_prompt,
+    video_material,
     unverified_claim_texts,
 )
 from app.organizer_research import research_evidence
@@ -72,6 +72,7 @@ _ANALYSIS_RETRY_RULE = (
     "\n\n上次的账本为空，或原句无法与字幕对齐。请重新分析：每条素材都填写连续的 source_segment_ids；"
     "整段引用时省略 text，只摘取一部分时 text 写该片段里的原句，不要概括或修顺。"
 )
+_REVIEW_RETRY_RULE = "\n\n上次的回复不是有效的 JSON。请重新复核，只返回一个完整的 JSON 对象，不加解释或代码围栏。"
 
 # A 400 that names the output-token limit; any other 400 while thinking may reject thinking.
 _OUTPUT_LIMIT_ERROR = re.compile(r"max_(?:completion_)?tokens|output tokens|\[\s*1\s*,\s*\d+\s*\]", re.IGNORECASE)
@@ -160,7 +161,8 @@ class _OrganizeRun:
     transcription: TranscriptionResult
     note_policy: str
     categories: list[CategorySpec]
-    staging: str
+    preferred_category: str
+    material: str
     related_notes: list[RetrievedNote]
     usage: Usage
     progress: ProgressCallback
@@ -340,6 +342,7 @@ class TranscriptOrganizer:
             self.fetcher,
             progress,
             run.usage,
+            note_policy=run.note_policy,
             initial_search_attempts=initial_search_attempts,
             initial_evidence=run.evidence,
             checkpoint=checkpoint,
@@ -409,7 +412,7 @@ class TranscriptOrganizer:
             raise OrganizerError("字幕内容过短，无法可靠整理")
         note_policy = self.note_policy_path.read_text(encoding="utf-8")
         categories = self._category_specs()
-        staging = staging_note(metadata, transcription, preferred_category=preferred_category)
+        material = video_material(metadata, transcription)
         usage = self._copy_usage(initial_usage)
         related_notes = await asyncio.to_thread(
             self._related_vault_notes,
@@ -430,7 +433,8 @@ class TranscriptOrganizer:
             transcription=transcription,
             note_policy=note_policy,
             categories=categories,
-            staging=staging,
+            preferred_category=preferred_category.strip().strip("/"),
+            material=material,
             related_notes=related_notes,
             usage=usage,
             progress=progress,
@@ -448,7 +452,7 @@ class TranscriptOrganizer:
         Returns the analysis and whether a restored analysis had to be rebuilt.
         """
         fresh = initial_analysis is None
-        system_prompt = analysis_system_prompt(run.note_policy, run.categories)
+        system_prompt = analysis_system_prompt(run.note_policy, run.categories, run.preferred_category)
         if initial_analysis is None:
             await run.progress(_ANALYSIS_STAGE, 58, {})
             analysis = self._parse_analysis_response(await self._request_analysis(run, system_prompt))
@@ -470,7 +474,7 @@ class TranscriptOrganizer:
             text = await self._complete(
                 [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": run.staging},
+                    {"role": "user", "content": run.material},
                 ],
                 max_tokens=self._output_budget(run, "analysis"),
                 usage=run.usage,
@@ -498,24 +502,26 @@ class TranscriptOrganizer:
         run.usage.research_state.update(ledger.to_state())
         run.evidence = []
 
+    def _render_messages(self, run: _OrganizeRun) -> list[dict[str, str]]:
+        return [
+            {"role": "system", "content": render_system_prompt(run.note_policy, run.related_notes)},
+            {
+                "role": "user",
+                "content": render_user_prompt(
+                    run.material,
+                    run.analysis,
+                    run.evidence,
+                    related_notes=run.related_notes,
+                    include_related_excerpts=self.include_vault_excerpts,
+                ),
+            },
+        ]
+
     async def _render(self, run: _OrganizeRun, search_attempts: int) -> str:
         await run.progress("生成知识文章", 84, {"search_count": search_attempts})
-        final_prompt = render_user_prompt(
-            run.staging,
-            run.analysis,
-            run.evidence,
-            related_notes=run.related_notes,
-            include_related_excerpts=self.include_vault_excerpts,
-        )
         markdown = await self._complete_saving_usage(
             run,
-            [
-                {
-                    "role": "system",
-                    "content": render_system_prompt(run.note_policy, run.related_notes),
-                },
-                {"role": "user", "content": final_prompt},
-            ],
+            self._render_messages(run),
             max_tokens=self._output_budget(run, "render"),
             enable_thinking=True,
         )
@@ -523,7 +529,11 @@ class TranscriptOrganizer:
         return markdown
 
     async def _finalize_or_repair(self, run: _OrganizeRun, markdown: str) -> str:
-        """Finalize the draft; if mechanical checks fail, ask for one repair."""
+        """Finalize the draft; if mechanical checks fail, ask for one repair.
+
+        The repair continues the writing conversation, so the writer still has the
+        ledger, the evidence and the links it may use.
+        """
         markdown = run.finalize(markdown)
         await run.save_draft(markdown)
         errors = run.validate(markdown)
@@ -532,19 +542,15 @@ class TranscriptOrganizer:
         markdown = await self._complete_saving_usage(
             run,
             [
-                {
-                    "role": "system",
-                    "content": render_system_prompt(run.note_policy, run.related_notes),
-                },
+                *self._render_messages(run),
+                {"role": "assistant", "content": markdown},
                 {
                     "role": "user",
                     "content": (
-                        "下面的成品未通过机械验收。只修复列出的问题，保持事实不变，除列出的问题外不改动结构，"
-                        "输出完整 Markdown。输出的第一个字符必须是 -，第一行必须严格等于 ---；"
-                        "不得在 frontmatter 前添加解释、空行、BOM 或代码围栏。\n\n问题：\n- "
+                        "系统检查发现这篇文章有以下问题：\n- "
                         + "\n- ".join(errors)
-                        + "\n\n待修复成品：\n"
-                        + markdown
+                        + "\n\n只改这些问题，事实、内容和其它结构都不变。"
+                        "直接从第一行 `---` 开始输出改好后的完整文章，前面不加任何说明。"
                     ),
                 },
             ],
@@ -575,7 +581,7 @@ class TranscriptOrganizer:
                 analysis,
                 evidence,
                 markdown,
-                run.categories,
+                run.note_policy,
             )
         except (QualityGateError, DashScopeError) as exc:
             if exc.usage:
@@ -790,37 +796,10 @@ class TranscriptOrganizer:
         analysis: Analysis,
         evidence: list[Evidence],
         markdown: str,
-        categories: list[CategorySpec],
+        note_policy: str,
     ) -> tuple[QualityReview, Usage]:
-        payload = {
-            "transcript_segments": [
-                {key: value for key, value in asdict(item).items() if key != "words"}
-                for item in transcription.segments
-            ],
-            "content_units": [asdict(item) for item in analysis.content_units],
-            "evidence": evidence_prompt_items(evidence),
-            "selected_category": analysis.category,
-            "categories": [asdict(item) for item in categories],
-            "markdown": markdown,
-        }
-        system_prompt = (
-            "你是知识笔记审校员，只处理有争议的表述，或必须纠正的关键原句。"
-            "核对原始句段、内容账本、证据和成品；不要裁决目录，不要输出人工待办。"
-            "个人自述、经验和观点保持作者归属，不得改写成普遍事实。"
-            "低置信跨度中的数字和专名不得当作已确认事实；说话人标签仅用于归属。"
-            "可以保留成品中已经对应证据来源的局部链接，严禁新增或虚构 URL。"
-            "若无需改写返回 pass；能确定纠正关键原句时返回 corrected 和完整 corrected_markdown；"
-            "证据冲突且不能改成唯一结论时返回 blocked。"
-            "只返回 JSON，字段为 status、reasons、corrected_markdown、category_path。"
-            "category_path 原样返回 selected_category，不要改目录。"
-            "reasons 只记录明确冲突或重要证据局限，写成读者能看懂的短句；"
-            "不得出现 unit_id、cu-、evidence、ref_、confidence、critical、raw text、"
-            "conflicted、verified、unresolved 或其它内部标识。"
-            "不得保留或新增脚注、口播时间、字幕时间码或时间戳索引；`原视频标题：` 行由系统维护，原样保留。"
-            "corrected_markdown 必须保留成品中的 `> [!tip] 补充` 块、表格、Mermaid 图和 `> [!warning] 未核实` 块，"
-            "只改需要纠正的句子。"
-        )
-        user_prompt = json.dumps(payload, ensure_ascii=False)
+        system_prompt = review_system_prompt(note_policy)
+        user_prompt = review_user_prompt(transcription, analysis, evidence, markdown)
         usage = Usage()
         try:
             return await self._parse_review_or_retry(
@@ -857,11 +836,7 @@ class TranscriptOrganizer:
                 [
                     {
                         "role": "system",
-                        "content": (
-                            system_prompt
-                            + "上一次响应无法解析。这是唯一一次格式重试；请重新完成复核，"
-                            "并且只返回一个语法完整的 JSON 对象，不要添加解释或代码围栏。"
-                        ),
+                        "content": system_prompt + _REVIEW_RETRY_RULE,
                     },
                     {"role": "user", "content": user_prompt},
                 ],

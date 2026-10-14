@@ -26,7 +26,7 @@ ANALYSIS = json.dumps({
     "category_decision": {"path": "待归类", "confidence": "low", "reason": "测试", "create_new": False},
     "verification_queries": [],
 }, ensure_ascii=False)
-REVIEW_PASS = '{"status":"pass","reasons":[],"corrected_markdown":"","category_path":"待归类"}'
+REVIEW_PASS = '{"status":"pass","reasons":[],"corrected_markdown":""}'
 
 
 def estimate(chars: int, stage: str) -> int:
@@ -95,7 +95,7 @@ async def organize(client, tmp_path: Path, chars: int = 40, text: TranscriptionR
 
 async def review(client, tmp_path: Path, draft: str, chars: int = 18_000):
     analysis = Analysis("标题", "待归类", "知识型", content_units=[ContentUnit("u1", "claim", "原句")])
-    return await organizer(client, tmp_path)._quality_review(transcript(chars), analysis, [], draft, [])
+    return await organizer(client, tmp_path)._quality_review(transcript(chars), analysis, [], draft, "")
 
 
 # Budgets
@@ -146,14 +146,14 @@ async def test_id_only_analysis_fills_subtitle_text_for_downstream(tmp_path: Pat
         video_metadata(), TranscriptionResult(text, [TranscriptSegment("s1", 0, 1_000, text)]), idle_progress,
         checkpoint=checkpoint,
     )
-    await organizer(client, tmp_path)._quality_review(transcript(40), analysis, [], VALID, [])
+    await organizer(client, tmp_path)._quality_review(transcript(40), analysis, [], VALID, "")
 
     unit = analysis.content_units[0]
     assert unit.text == unit.validated_source_text == _query_source_text(analysis, "", ["u1"]) == saved[0] == text
     assert quality_warning_anchor_texts(analysis.content_units) == [text]
     prompts = {stage: messages for stage, messages, _ in client.requests}
     assert "整段引用时省略 text" in prompts["analysis"][0]["content"]
-    assert text in prompts["render"][1]["content"].partition("暂存笔记：")[0]
+    assert text in prompts["render"][1]["content"].partition("视频资料：")[0]
     assert text in prompts["review"][1]["content"]
 
 

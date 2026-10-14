@@ -646,15 +646,14 @@ async def _probe_bailian() -> dict[str, str | bool]:
     try:
         await client.generate(
             [
-                {
-                    "role": "system",
-                    "content": "只确认能否联网搜索给定公开查询。返回短 JSON：{\"ok\":true}。",
-                },
-                {"role": "user", "content": f"精确查询：{PUBLIC_PROBE_QUERY}"},
+                {"role": "system", "content": "这是联网搜索的连通测试。搜索用户消息里的查询，然后只回复 ok。"},
+                {"role": "user", "content": f"查询：{PUBLIC_PROBE_QUERY}"},
             ],
             enable_search=True,
             enable_thinking=False,
             max_tokens=64,
+            # Only the searched request's success matters; a longer reply is not a failure.
+            allow_truncated=True,
         )
     except Exception as exc:
         return _connection_result(False, "bailian", _probe_error_message(exc))

@@ -118,7 +118,9 @@ def bilingual_analysis() -> Analysis:
 async def research(analysis, client, fetcher=None, usage=None, control=None, **kwargs):
     usage = usage if usage is not None else Usage()
     control = control or ResearchControl(provider="bailian")
-    outcome = await research_evidence(analysis, client, fetcher or NoOpFetcher(), idle_progress, usage, control=control, **kwargs)
+    outcome = await research_evidence(
+        analysis, client, fetcher or NoOpFetcher(), idle_progress, usage, note_policy="", control=control, **kwargs
+    )
     return outcome, usage
 
 
@@ -168,12 +170,46 @@ async def test_bailian_search_returns_sources_and_a_bounded_summary() -> None:
 
     ((_, messages, kwargs),) = client.requests
     assert (kwargs["max_tokens"], kwargs["allow_truncated"]) == (_SEARCH_SUMMARY_MAX_TOKENS, True)
-    assert "不要判断核实结论" in messages[0]["content"]
+    assert "也不判断说法对不对" in messages[0]["content"]
+    assert messages[1]["content"] == "查询：校准条件"
     assert summary == ("两份官方文档都提到校准条件。 " * 40)[:400]
     assert [(item["url"], item["snippet"]) for item in items] == [("https://official.example/a", ""), ("https://official.example/b", "")]
 
     items, _usage, summary = await _execute_search("bailian", StageClient(search="没有来源的核实结论。" * 8), "校准条件")
     assert (items, summary) == ([], "没有可追溯来源。")
+
+
+@pytest.mark.asyncio
+async def test_bailian_search_check_passes_when_the_searched_reply_runs_long(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app import search_tools
+
+    class LongReply:
+        async def generate(self, _messages, **kwargs):
+            if not kwargs.get("allow_truncated"):
+                raise DashScopeError("输出达到长度上限", kind="length")
+            return "搜到了 OpenStreetMap 的官网和百科……", [], Usage()
+
+    monkeypatch.setattr("app.runtime_credentials.runtime_credentials", SimpleNamespace(get=lambda: "sk-test-abcdefghijklmnop"))
+    monkeypatch.setattr("app.dashscope_client.client_from_credentials", lambda _credentials: LongReply())
+
+    assert await search_tools.test_search_connection("bailian") == {
+        "ok": True, "provider": "bailian", "message": "百炼联网搜索可用",
+    }
+
+
+def test_tool_results_tell_the_planner_only_what_it_can_act_on() -> None:
+    hits = [{"title": "官方", "url": "https://official.example/a", "snippet": "校准需要真空"}]
+    searched = organizer_research._format_search_result("校准条件", hits, True, "官方页提到真空")
+    assert searched == "搜索“校准条件”（缓存结果）：\n摘要：官方页提到真空\n- 官方 | https://official.example/a | 校准需要真空"
+    assert organizer_research._format_search_result("校准条件", [], False, "没有可追溯来源。") == (
+        "搜索“校准条件”：\n没有可追溯来源。"
+    )
+    page = {"title": "官方", "url": "https://official.example/a", "text": "正文", "truncated": "1"}
+    assert organizer_research._format_read_result(page, False, True) == (
+        "读页：官方 https://official.example/a（正文被截断）\n这页有新的相关原文。\n摘录：正文"
+    )
 
 
 @pytest.mark.asyncio
@@ -330,6 +366,23 @@ async def test_bad_stop_evidence_corrects_or_pauses_without_losing_existing_evid
 
 
 @pytest.mark.asyncio
+async def test_a_unit_without_a_query_closes_once_its_evidence_has_a_verdict() -> None:
+    url = "https://official.example/a"
+    analysis = calibration_analysis()
+    analysis.verification_queries = []
+    client = planner(
+        search("真空校准"), read(url), update(finding(url, READ_QUOTE, query="真空校准")),
+        sources=[SearchSource("A", url)],
+    )
+
+    outcome, usage = await research(analysis, client, Pages({url: READ_QUOTE}))
+
+    assert outcome.evidence[0].status == "verified"
+    assert client.calls.count("planner") == 3
+    assert usage.research_state["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_recovered_query_is_replanned_from_the_same_unit() -> None:
     segments = [TranscriptSegment("s1", 0, 1, "这个服务会保留重复重复，"), TranscriptSegment("s2", 1, 2, "IP"),
                 TranscriptSegment("s3", 2, 3, "地址编号是 100，"), TranscriptSegment("s4", 3, 4, "请按原文核实。")]
@@ -343,7 +396,7 @@ async def test_recovered_query_is_replanned_from_the_same_unit() -> None:
 
     outcome, _usage = await research(analysis, client, object())
 
-    marker = "当前检索账本（不含分类或 Vault 索引）：\n"
+    marker = "检索账本 JSON："
     payload = json.loads(client.requests[0][1][1]["content"].split(marker, 1)[1].split("\n", 1)[0])
     assert outcome.evidence == []
     assert payload["open_items"] == ["u1"]
@@ -420,13 +473,13 @@ def test_located_mid_page_quotes_reach_render_review_and_the_checkpoint(tmp_path
     for item in updates:
         organizer_research._apply_evidence_updates(analysis, evidence, [item], ledger)
 
-    delivered = [row["quote"] for row in evidence_prompt_items(evidence)[0]["quotes"]]
+    delivered = [row["quote"] for row in evidence_prompt_items(analysis, evidence)[0]["quotes"]]
     assert evidence[0].status == "conflicted"
     assert delivered == [first, second] and len(delivered) == EVIDENCE_PROMPT_QUOTES_PER_ITEM
     path = tmp_path / "research.json"
     save_research_checkpoint(path, "这项技术准确率为 99%", analysis, evidence, Usage())
     restored = load_research_checkpoint(path, "这项技术准确率为 99%")
-    assert [row["quote"] for row in evidence_prompt_items(restored[1])[0]["quotes"]] == delivered
+    assert [row["quote"] for row in evidence_prompt_items(restored[0], restored[1])[0]["quotes"]] == delivered
 
 
 def test_alignment_repairs_ids_but_restored_text_must_match_literally():

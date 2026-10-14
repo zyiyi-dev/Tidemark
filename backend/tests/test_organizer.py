@@ -184,6 +184,20 @@ async def test_new_analysis_recovers_segments_without_a_second_analysis_call(tmp
 
 
 @pytest.mark.asyncio
+async def test_authors_usual_category_goes_to_analysis_and_not_to_the_writer(tmp_path: Path) -> None:
+    client = StageClient(analysis=analysis_reply({"text": "这是一段足够长的测试字幕"}), render=VALID)
+
+    await run(
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()),
+        preferred_category="/Java/",
+    )
+
+    prompts = {stage: messages for stage, messages, _ in client.requests}
+    assert "用户给这个作者设定的常用分类：Java。" in prompts["analysis"][0]["content"]
+    assert all("常用分类" not in message["content"] for message in prompts["render"])
+
+
+@pytest.mark.asyncio
 async def test_truncated_analysis_tokens_reach_the_job_record(tmp_path: Path) -> None:
     reports: list[tuple[str, int, dict]] = []
 
@@ -333,6 +347,12 @@ async def test_restored_invalid_draft_attempts_one_repair(tmp_path: Path) -> Non
     assert client.calls == ["render"]
     assert usage.repair_used is True
     assert NoteFormatter.usable_note_title(note.title)
+    # The repair continues the writing conversation, so the writer still sees its material.
+    (_stage, messages, _kwargs), = client.requests
+    assert [message["role"] for message in messages] == ["system", "user", "assistant", "user"]
+    assert "联网证据 JSON：" in messages[1]["content"]
+    assert "# 恢复草稿" in messages[2]["content"]
+    assert messages[3]["content"].startswith("系统检查发现这篇文章有以下问题：\n- ")
 
 
 def test_evidence_allowlist_keeps_literal_urls_and_normalized_identity() -> None:
@@ -389,12 +409,12 @@ def test_review_runs_only_for_conflicts_and_key_corrections(analysis, evidence, 
 )
 async def test_semantic_review_retries_unparseable_json_once_and_counts_every_call(replies, error, tokens) -> None:
     client = StageClient(review=replies)
-    review_args = (transcript(), Analysis("测试标题", "Java", "知识讲解"), [], VALID, [CategorySpec("Java", "", "Java")])
+    review_args = (transcript(), Analysis("测试标题", "Java", "知识讲解"), [], VALID, "")
 
     if error is None:
         review, usage = await TranscriptOrganizer(client)._quality_review(*review_args)
         assert review.status == "pass"
-        assert "上一次响应无法解析" in client.requests[1][1][0]["content"]
+        assert client.requests[1][1][0]["content"].endswith("上次的回复不是有效的 JSON。请重新复核，只返回一个完整的 JSON 对象，不加解释或代码围栏。")
     else:
         with pytest.raises(error) as exc_info:
             await TranscriptOrganizer(client)._quality_review(*review_args)
@@ -404,42 +424,28 @@ async def test_semantic_review_retries_unparseable_json_once_and_counts_every_ca
 
 
 @pytest.mark.asyncio
-async def test_quality_review_payload_omits_full_excerpts_and_review_does_not_think() -> None:
+async def test_review_sees_each_claim_with_capped_evidence_and_does_not_think() -> None:
     long_text = "摘录正文" * 1600
     evidence = [
         Evidence(
             "准确率", "核心数字", "官方确认", sources=[SearchSource("官方", "https://official.example/doc")],
             fetched_excerpts=[{"url": "https://official.example/doc", "text": text} for text in (long_text, "第二段" * 80, "第三段" * 80)],
-            status="verified", critical=True,
+            status="verified", critical=True, unit_ids=["u1"],
         )
     ]
     client = StageClient(review=review_reply())
 
-    await TranscriptOrganizer(client)._quality_review(transcript(), calibration_analysis(), evidence, VALID, [])
+    await TranscriptOrganizer(client)._quality_review(transcript(), calibration_analysis(), evidence, VALID, "")
 
     (_stage, messages, kwargs), = client.requests
-    item = json.loads(messages[1]["content"])["evidence"][0]
-    assert set(item) == {"query", "status", "summary", "correction", "source_urls", "quotes"}
+    user = messages[1]["content"]
+    item, = json.loads(user.split("联网证据 JSON：", 1)[1].split("\n", 1)[0])
+    assert item["claim"] == "Quantum sensor calibration"
+    assert set(item) == {"claim", "query", "status", "summary", "correction", "source_urls", "quotes"}
     assert len(item["quotes"]) == 2 and all(len(row["quote"]) <= 200 for row in item["quotes"])
-    assert long_text not in messages[1]["content"]
+    assert long_text not in user
+    assert "<s1> 这是一段足够长的测试字幕" in user and "begin_ms" not in user
     assert kwargs.get("enable_thinking") is False
-    for kept in ("`> [!tip] 补充`", "表格", "Mermaid", "`> [!warning] 未核实`", "不要裁决目录"):
-        assert kept in messages[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_review_cannot_move_the_note_out_of_its_category(tmp_path: Path) -> None:
-    client = StageClient(render=VALID, review=review_reply(category="待归类"))
-
-    note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()),
-        "需要核实的观点。这是一段字幕，用来验证内容复核不能绕过归档安全规则。",
-        initial_analysis=claim_analysis(), initial_evidence=[conflict(critical=True)],
-    )
-
-    assert client.calls == ["render", "review"]
-    assert usage.review_used is True
-    assert note.category == "Java"
 
 
 @pytest.mark.asyncio

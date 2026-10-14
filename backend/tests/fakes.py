@@ -359,8 +359,8 @@ source: https://v.douyin.com/a/
 _STAGE_MARKERS = (
     ("analysis", "工作台的分析器"),
     ("render", "工作台的写作者"),
-    ("planner", "你是视频字幕核实器"),
-    ("review", "知识笔记审校员"),
+    ("planner", "工作台的核实员"),
+    ("review", "工作台的复核员"),
 )
 
 
@@ -430,8 +430,8 @@ def analysis_reply(*units: dict, queries: list[dict] | None = None, category: st
     }
 
 
-def review_reply(status: str = "pass", reasons: list[str] | None = None, corrected: str = "", category: str = "Java") -> dict:
-    return {"status": status, "reasons": reasons or [], "corrected_markdown": corrected, "category_path": category}
+def review_reply(status: str = "pass", reasons: list[str] | None = None, corrected: str = "") -> dict:
+    return {"status": status, "reasons": reasons or [], "corrected_markdown": corrected}
 
 
 def write_note_policy(tmp_path: Path) -> Path:

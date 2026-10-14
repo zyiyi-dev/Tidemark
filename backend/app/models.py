@@ -472,7 +472,6 @@ class QualityReview:
     status: str
     reasons: list[str] = field(default_factory=list)
     corrected_markdown: str = ""
-    category_path: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "QualityReview":
@@ -485,7 +484,6 @@ class QualityReview:
             status=status,
             reasons=reasons,
             corrected_markdown=str(data.get("corrected_markdown") or ""),
-            category_path=str(data.get("category_path") or "").strip().strip("/"),
         )
 
 

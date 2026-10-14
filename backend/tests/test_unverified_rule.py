@@ -180,7 +180,7 @@ def test_listed_claims_get_one_stable_warning() -> None:
 def test_writer_prompts_only_mark_the_system_list() -> None:
     policy = settings.note_policy_path.read_text(encoding="utf-8")
     system = render_system_prompt(policy)
-    assert "不得写成确定事实" in system
+    assert "写成作者的说法，不当确定事实" in system
     assert "其它句子一律不写 `（未核实）`" in system
     # Self-reported numbers are personal accounts, so analysis never sends them to research.
     analysis = analysis_system_prompt(policy)

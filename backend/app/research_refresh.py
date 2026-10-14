@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 # research_evidence is looked up on the module at call time so tests can replace it.
 from app import organizer_research
 from app.checkpoints import JobCheckpointStore
-from app.config import note_output
+from app.config import note_output, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
 from app.job_cleanup import raise_if_cleanup_busy, work_dir_for_job
@@ -226,6 +226,7 @@ class ResearchRefresh:
             client = client_from_credentials(credentials, client_factory)
             await organizer_research.research_evidence(
                 analysis, client, SafePageFetcher(), progress, usage,
+                note_policy=settings.note_policy_path.read_text(encoding="utf-8"),
                 initial_search_attempts=usage.search_rounds, initial_evidence=evidence,
                 checkpoint=save, control=control,
             )
