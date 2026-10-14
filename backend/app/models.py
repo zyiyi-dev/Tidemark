@@ -186,16 +186,14 @@ class ModelReplyError(ValueError):
     """A model reply is valid JSON, but a collection field has the wrong type."""
 
 
-def _reply_list(data: dict[str, Any], *keys: str) -> list[Any]:
-    """First non-empty value among ``keys``; it must be a JSON array."""
-    for key in keys:
-        value = data.get(key)
-        if not value:
-            continue
-        if not isinstance(value, list):
-            raise ModelReplyError(f"模型回复字段 {key} 必须是数组")
-        return value
-    return []
+def _reply_list(data: dict[str, Any], key: str) -> list[Any]:
+    """``data[key]`` or []; a present value must be a JSON array."""
+    value = data.get(key)
+    if not value:
+        return []
+    if not isinstance(value, list):
+        raise ModelReplyError(f"模型回复字段 {key} 必须是数组")
+    return value
 
 
 def _cites_segments(item: dict[str, Any]) -> bool:
@@ -456,7 +454,7 @@ class CategoryDecision:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CategoryDecision":
-        path = str(data.get("path") or data.get("category") or "").strip().strip("/")
+        path = str(data.get("path") or "").strip().strip("/")
         return cls(
             path=path,
             confidence=_choice(str(data.get("confidence") or "").lower(), {"high", "medium", "low"}, "low"),
@@ -481,14 +479,10 @@ class QualityReview:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "QualityReview":
         status = _choice(str(data.get("status") or "").lower(), {"pass", "corrected", "blocked"}, "blocked")
-        reasons = []
-        for item in _reply_list(data, "reasons", "issues"):
-            if isinstance(item, dict):
-                value = str(item.get("description") or item.get("reason") or "").strip()
-            else:
-                value = str(item).strip()
-            if value:
-                reasons.append(value)
+        raw_reasons = _reply_list(data, "reasons")
+        if any(not isinstance(item, str) for item in raw_reasons):
+            raise ModelReplyError("模型回复字段 reasons 必须是字符串数组")
+        reasons = [item.strip() for item in raw_reasons if item.strip()]
         return cls(
             status=status,
             reasons=reasons,
@@ -498,11 +492,6 @@ class QualityReview:
 
 
 def _normalize_verification_query(item: Any) -> dict[str, Any] | None:
-    if isinstance(item, str):
-        query = item.strip()
-        if not query:
-            return None
-        return {"query": query, "reason": "需要核实"}
     if not isinstance(item, dict):
         return None
     query = str(item.get("query") or "").strip()
@@ -517,12 +506,7 @@ def _normalize_verification_query(item: Any) -> dict[str, Any] | None:
         unit_ids = [str(value).strip() for value in item["unit_ids"] if str(value).strip()]
         if unit_ids:
             normalized["unit_ids"] = unit_ids
-    source_text = str(
-        item.get("source_text")
-        or item.get("source_sentence")
-        or item.get("original_text")
-        or ""
-    ).strip()
+    source_text = str(item.get("source_text") or "").strip()
     if source_text:
         normalized["source_text"] = source_text
     return normalized

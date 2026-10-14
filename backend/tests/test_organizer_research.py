@@ -160,7 +160,7 @@ def test_url_identity_is_https_safe_and_survives_restore():
 @pytest.mark.asyncio
 async def test_bailian_search_returns_sources_and_a_bounded_summary() -> None:
     client = StageClient(search=(
-        '{"status":"verified","summary":"两份官方文档都提到校准条件","correction":"","confidence":"high"}',
+        " 两份官方文档都提到校准条件。" * 40,
         [SearchSource("官方 A", "https://official.example/a"), SearchSource("官方 B", "https://official.example/b")],
         Usage(),
     ))
@@ -169,7 +169,7 @@ async def test_bailian_search_returns_sources_and_a_bounded_summary() -> None:
     ((_, messages, kwargs),) = client.requests
     assert (kwargs["max_tokens"], kwargs["allow_truncated"]) == (_SEARCH_SUMMARY_MAX_TOKENS, True)
     assert "不要判断核实结论" in messages[0]["content"]
-    assert summary == "两份官方文档都提到校准条件"
+    assert summary == ("两份官方文档都提到校准条件。 " * 40)[:400]
     assert [(item["url"], item["snippet"]) for item in items] == [("https://official.example/a", ""), ("https://official.example/b", "")]
 
     items, _usage, summary = await _execute_search("bailian", StageClient(search="没有来源的核实结论。" * 8), "校准条件")
@@ -182,7 +182,7 @@ async def test_truncated_bailian_search_summary_keeps_sources_without_pausing(mo
 
     official = "https://official.example/calibration"
     partial = "两份官方文档都提到校准需要真空隔离，另一份"
-    plans = [search(), stop("已取得来源")]
+    plans = [{"actions": [search()]}, {"actions": [stop("已取得来源")]}]
     search_payloads: list[dict] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -272,13 +272,12 @@ def test_tool_decision_parsing() -> None:
     with pytest.raises(JsonObjectError, match="最多 3"):
         _parse_tool_decision(json.dumps(four))
 
-    carried, extra = {"query": "q1", "unit_ids": ["u1"], "status": "unresolved"}, {"query": "q2", "unit_ids": ["u1"], "status": "unresolved"}
-    actions = [search("q3"), {"action": "update_evidence", "evidence": [carried]}, stop("够了")]
-    parsed = _parse_tool_decision(json.dumps({"actions": actions, "evidence": [carried, extra]}))
-    assert [item["action"] for item in parsed] == ["search", "update_evidence", "update_evidence", "stop"]
-    assert (parsed[1]["evidence"], parsed[2]["evidence"]) == ([carried], [extra])
-    parsed = _parse_tool_decision(json.dumps({"actions": actions, "evidence": [carried]}))
-    assert [item["action"] for item in parsed] == ["search", "update_evidence", "stop"]
+    with pytest.raises(JsonObjectError, match="actions"):
+        _parse_tool_decision(json.dumps(stop("够了")))
+    # Beside a stop this evidence would be lost, so the planner is asked to move it.
+    with pytest.raises(JsonObjectError, match="evidence 必须写在"):
+        _parse_tool_decision(json.dumps({"actions": [stop("够了")], "evidence": []}))
+    assert _parse_tool_decision(json.dumps({"actions": [{"action": "fetch"}]}))[0]["action"] == ""
 
 
 @pytest.mark.parametrize("action,bad", [
@@ -293,7 +292,7 @@ def test_tool_decision_parsing() -> None:
 ])
 def test_nested_tool_fields_reject_wrong_types(action, bad):
     with pytest.raises(JsonObjectError):
-        _parse_tool_decision(json.dumps({"action": action, **bad}))
+        _parse_tool_decision(json.dumps({"actions": [{"action": action, **bad}]}))
 
 
 @pytest.mark.asyncio
@@ -306,19 +305,6 @@ async def test_too_many_planner_actions_are_replanned_instead_of_truncated() -> 
     assert "最多 3" in client.requests[1][1][1]["content"]
     assert usage.research_state["status"] == "completed"
     assert outcome.evidence == []
-
-
-@pytest.mark.asyncio
-async def test_top_level_evidence_beside_actions_array_is_recorded() -> None:
-    url = "https://official.example/a"
-    client = planner({"actions": [search(), read(url)]},
-                     {"actions": [stop("证据已够")], "evidence": [finding(url, READ_QUOTE)]},
-                     sources=[SearchSource("A", url)])
-
-    outcome, _usage = await research(calibration_analysis(), client, Pages({url: READ_QUOTE}))
-
-    assert client.calls.count("planner") == 2
-    assert outcome.evidence[0].status == "verified"
 
 
 @pytest.mark.asyncio
@@ -417,8 +403,7 @@ def test_new_fact_dates_counts_and_negation_are_not_merged(first, second):
     assert not ledger.ground_units(["u1"], second, status="verified")
 
 
-@pytest.mark.parametrize("one_update", [False, True])
-def test_located_mid_page_quotes_reach_render_review_and_the_checkpoint(tmp_path, one_update: bool) -> None:
+def test_located_mid_page_quotes_reach_render_review_and_the_checkpoint(tmp_path) -> None:
     analysis = Analysis("标题", "待归类", "知识讲解", content_units=[
         ContentUnit("u1", "number", "这项技术准确率为 99%", verification_required=True, claim_type="external_fact")
     ], verification_queries=[{"query": "q", "unit_ids": ["u1"]}])
@@ -431,8 +416,7 @@ def test_located_mid_page_quotes_reach_render_review_and_the_checkpoint(tmp_path
     evidence = [Evidence("q", "核实", "", sources=[SearchSource("来源", url)], unit_ids=["u1"])]
     organizer_research._attach_excerpt(evidence, ledger.cached_page(url))
 
-    updates = [{**finding(url, first, query="q", status="conflicted"), "quotes": [first, second]}] if one_update else [
-        finding(url, first, query="q", status="conflicted"), finding(url, second, query="q", status="conflicted")]
+    updates = [finding(url, first, query="q", status="conflicted"), finding(url, second, query="q", status="conflicted")]
     for item in updates:
         organizer_research._apply_evidence_updates(analysis, evidence, [item], ledger)
 

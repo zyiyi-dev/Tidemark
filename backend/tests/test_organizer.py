@@ -31,6 +31,7 @@ from app.organizer import (
     evidence_trace,
 )
 from app.organizer_research import ResearchControl
+from app.runtime_credentials import ModelConfig
 from app.search_tools import normalize_url, unique_by_url
 from app.vault_index import RetrievedNote
 from tests.fakes import (
@@ -113,7 +114,7 @@ def test_unparseable_analysis_keeps_raw_response_for_the_job_checkpoint(raw: str
 
 def test_analysis_queries_are_normalized() -> None:
     analysis = Analysis.from_dict({"verification_queries": [{"query": "查询一", "reason": "原因一"}, "查询二"]})
-    assert [item["query"] for item in analysis.verification_queries] == ["查询一", "查询二"]
+    assert [item["query"] for item in analysis.verification_queries] == ["查询一"]
 
 
 @pytest.mark.asyncio
@@ -270,8 +271,10 @@ async def test_vault_context_search_does_not_block_event_loop() -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
+# Formats without the thinking switch never ask for it, so a 400 is not resent unchanged.
 @pytest.mark.asyncio
-async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retries_without_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("request_format", "render_flags"), [("", [True, False]), ("anthropic_messages", [False])])
+async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retries_without_it(tmp_path: Path, request_format, render_flags) -> None:
     def render(_messages, *, enable_thinking=False, **_kwargs):
         if enable_thinking:
             error = DashScopeError("调用DeepSeek失败：enable_thinking is not supported")
@@ -287,12 +290,14 @@ async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retr
         planner={"action": "stop", "stop_reason": "没有可追溯来源"},
         render=render,
     )
+    if request_format:
+        client.model_configs = {"ingestion": ModelConfig("https://models.example/v1", "custom-secret", request_format, "custom")}
 
     note, _, _, _ = await run(TranscriptOrganizer(client, write_skill(tmp_path)), "作者声称这项技术的准确率为 99%，但没有给出可核实来源。")
 
     assert "准确率为 99%" in note.markdown
     thinking = [(stage, kwargs.get("enable_thinking", False)) for stage, _, kwargs in client.requests]
-    assert [flag for stage, flag in thinking if stage == "render"] == [True, False]
+    assert [flag for stage, flag in thinking if stage == "render"] == render_flags
     assert not any(flag for stage, flag in thinking if stage != "render")
 
 
@@ -378,6 +383,7 @@ def test_review_runs_only_for_conflicts_and_key_corrections(analysis, evidence, 
         ([('{"status":', [], Usage(input_tokens=10, output_tokens=2)), (json.dumps(review_reply()), [], Usage(input_tokens=12, output_tokens=3))], None, (22, 5)),
         ([("不是 JSON", [], Usage(input_tokens=4, output_tokens=1))], QualityGateError, (8, 2)),
         ([('{"status":"blocked","reasons":7}', [], Usage(input_tokens=4))], QualityGateError, (8, 0)),
+        ([('{"status":"blocked","reasons":[{"reason":"冲突"}]}', [], Usage(input_tokens=4))], QualityGateError, (8, 0)),
         ([('{"status":', [], Usage(input_tokens=10, output_tokens=2)), billed_rejection(TRUNCATED, 5, 1)], DashScopeError, (15, 3)),
     ],
 )

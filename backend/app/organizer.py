@@ -893,7 +893,8 @@ class TranscriptOrganizer:
         """Model call with at most one retry of each kind.
 
         An HTTP 400 while thinking is on repeats once with thinking off, since
-        some models reject the parameter; when the 400 names the output-token limit,
+        some models reject the parameter. Only the DashScope format sends it, so
+        for the others thinking counts as off. When the 400 names the output-token limit,
         the budget is lowered first and thinking stays on. A length stop below the format cap
         repeats at a larger budget. An HTTP 400 on a budget above the 8_000 floor
         repeats at the provider's stated limit or 8_000, since the estimated
@@ -902,6 +903,8 @@ class TranscriptOrganizer:
         Every billed response, including a rejected one, joins ``usage`` once.
         """
         request_format = request_format_of(self.client)
+        # Otherwise a 400 would be resent unchanged, as if thinking had caused it.
+        enable_thinking = enable_thinking and request_format == "dashscope_native"
         length_retry = limit_retry = True
         truncated: tuple[DashScopeError, int] | None = None
         while True:

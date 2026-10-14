@@ -71,18 +71,7 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[str, int, dict[str, Any]], Awaitable[None]]
 ResearchCheckpoint = Callable[[Analysis, list[Evidence], Usage], Awaitable[None]]
 
-_PLANNER_ACTIONS = {
-    "search": "search",
-    "read_page": "read_page",
-    "read": "read_page",
-    "scrape": "read_page",
-    "fetch": "read_page",
-    "update_evidence": "update_evidence",
-    "update": "update_evidence",
-    "stop": "stop",
-    "finish": "stop",
-    "done": "stop",
-}
+_PLANNER_ACTIONS = frozenset({"search", "read_page", "update_evidence", "stop"})
 _MAX_ACTION_LOG = 40
 _MAX_ACTIONS_PER_ROUND = 3
 # Search summaries are ≤200 Chinese characters and carry no verification JSON.
@@ -94,7 +83,6 @@ _MAX_PAGE_REREADS = 2
 _MAX_TRANSIENT_PAGE_REREADS = 3
 _EXPANDED_PAGE_CHARS = 24_000
 _EMPTY_SEARCH_SUMMARY = "没有可追溯来源。"
-_UNPARSED_SEARCH_SUMMARY = "检索摘要不可用。"
 _REPEATED_ACTION = "连续两次重复同一检索动作"
 _SKIPPED_BY_USER = "用户要求跳过检索并生成草稿"
 _STOPPED_BY_USER = "用户停止检索并生成草稿"
@@ -105,10 +93,9 @@ _PLANNER_SYSTEM = (
     "个人自述、经验、观点只标归属，不要搜索。"
     "外部事实与普遍性因果按重要性核实，每个疑点必须关联字幕原句或 unit_id。"
     "不要把你自己的夸大概括拿去搜索。"
-    "每轮只返回一个 JSON 对象，不要 Markdown。"
-    "可以给 actions 数组（最多 3 项），每项含 action(search|read_page|update_evidence|stop)、"
-    "query、url、unit_ids、reason、gap、stop_reason，以及 update_evidence/stop 时写在该项内的 evidence；"
-    "也可以继续用顶层 action 表示单动作。"
+    "每轮只返回一个 JSON 对象 {\"actions\": [...]}，不要 Markdown。"
+    "actions 含 1 到 3 项，每项含 action(search|read_page|update_evidence|stop)、"
+    "query、url、unit_ids、reason、gap、stop_reason，以及 update_evidence/stop 时写在该项内的 evidence。"
     "evidence 数组项含 query、reason、summary、status、correction、confidence、critical、unit_ids、source_urls、quote；critical 为布尔值，quote 至少 8 个字。"
     "status 只能是 verified、conflicted、unresolved；confidence 只能是 high、medium、low。"
     "source_urls 只能使用本任务搜索结果或已有证据中的确切 URL，禁止编造链接。"
@@ -497,7 +484,7 @@ class _ResearchSession:
             await self.apply_updates(item["evidence"])
         self.ledger.clear_parse_fail()
         self.ledger.clear_temp_fail()
-        self.snapshot("completed", item["query"], stop_reason=item["stop_reason"] or item["reason"])
+        self.snapshot("completed", item["query"], stop_reason=item["stop_reason"])
         await self.persist()
         return self.outcome()
 
@@ -1078,7 +1065,8 @@ def _planner_messages(
 def _normalize_action_item(data: dict[str, Any]) -> dict[str, Any]:
     _validate_tool_fields(data)
     item = dict(data)
-    item["action"] = _PLANNER_ACTIONS.get(str(item.get("action") or "").strip().lower(), "")
+    action = str(item.get("action") or "").strip().lower()
+    item["action"] = action if action in _PLANNER_ACTIONS else ""
     for key in ("query", "url", "reason", "gap", "stop_reason"):
         item[key] = str(item.get(key) or "").strip()
     item.setdefault("unit_ids", [])
@@ -1109,38 +1097,17 @@ def _expanded_read_is_transient(exc: Exception) -> bool:
 
 
 def _parse_tool_decision(text: str) -> list[dict[str, Any]]:
-    """Normalized actions of one planner reply: its ``actions`` array or the top-level action."""
+    """Normalized actions of one planner reply's ``actions`` array."""
     data = extract_json(text)
-    raw_actions = data.get("actions")
-    items = [data]
-    if isinstance(raw_actions, list) and raw_actions:
-        if len(raw_actions) > _MAX_ACTIONS_PER_ROUND:
-            raise JsonObjectError(f"actions 一轮最多 {_MAX_ACTIONS_PER_ROUND} 个，请重新规划")
-        items = raw_actions
-        if any(not isinstance(item, dict) for item in items):
-            raise JsonObjectError("actions 必须是对象数组")
-        actions = [_normalize_action_item(item) for item in items]
-        return _with_top_level_evidence(actions, data.get("evidence"))
+    items = data.get("actions")
+    if not isinstance(items, list) or not items or any(not isinstance(item, dict) for item in items):
+        raise JsonObjectError("必须返回 actions 对象数组")
+    if len(items) > _MAX_ACTIONS_PER_ROUND:
+        raise JsonObjectError(f"actions 一轮最多 {_MAX_ACTIONS_PER_ROUND} 个，请重新规划")
+    if "evidence" in data:
+        # Rejected rather than ignored: beside a stop it would be dropped with no replan.
+        raise JsonObjectError("evidence 必须写在 update_evidence 或 stop 项内")
     return [_normalize_action_item(item) for item in items]
-
-
-def _with_top_level_evidence(actions: list[dict[str, Any]], evidence: Any) -> list[dict[str, Any]]:
-    """Keep ``evidence`` written beside an ``actions`` array as one extra update_evidence.
-
-    It is not counted against _MAX_ACTIONS_PER_ROUND: that cap limits searches and
-    page reads, and an evidence update must not crowd them out. Entries already
-    carried by an action item are dropped so they are applied once. The update
-    runs before the first stop, which returns without running later actions.
-    """
-    if evidence is None:
-        return actions
-    extra = _normalize_action_item({"action": "update_evidence", "evidence": evidence})
-    carried = [entry for item in actions for entry in item["evidence"]]
-    extra["evidence"] = [entry for entry in extra["evidence"] if entry not in carried]
-    if not extra["evidence"]:
-        return actions
-    stop_at = next((i for i, item in enumerate(actions) if item["action"] == "stop"), len(actions))
-    return [*actions[:stop_at], extra, *actions[stop_at:]]
 
 
 def _precheck_action(analysis: Analysis, item: dict[str, Any]) -> str:
@@ -1148,7 +1115,7 @@ def _precheck_action(analysis: Analysis, item: dict[str, Any]) -> str:
     query = str(item.get("query") or "").strip()
     url = str(item.get("url") or "").strip()
     if action == "stop":
-        if not str(item.get("stop_reason") or item.get("reason") or "").strip():
+        if not str(item.get("stop_reason") or "").strip():
             return "结束检索必须提供 stop_reason，并基于已有证据。"
         return ""
     if action == "search":
@@ -1166,13 +1133,13 @@ def _precheck_action(analysis: Analysis, item: dict[str, Any]) -> str:
 
 def _validate_tool_fields(data: dict[str, Any], *, evidence_item: bool = False) -> None:
     strings = (
-        ("query", "reason", "summary", "status", "correction", "confidence", "quote", "excerpt", "citation")
+        ("query", "reason", "summary", "status", "correction", "confidence", "quote")
         if evidence_item else ("action", "query", "url", "reason", "gap", "stop_reason")
     )
     for key in strings:
         if key in data and not isinstance(data[key], str):
             raise JsonObjectError(f"{key} 必须是字符串")
-    for key in ("unit_ids", "source_urls", "quotes"):
+    for key in ("unit_ids", "source_urls"):
         if key in data and (
             not isinstance(data[key], list)
             or any(not isinstance(value, str) or not value.strip() for value in data[key])
@@ -1196,20 +1163,6 @@ def _validate_evidence_fields(data: dict[str, Any]) -> None:
             raise JsonObjectError(f"{key} 的值无效")
     if "critical" in data and not isinstance(data["critical"], bool):
         raise JsonObjectError("critical 必须是布尔值")
-
-
-def _bailian_search_summary(raw: str) -> str:
-    text = str(raw or "").strip()
-    if not text:
-        return ""
-    try:
-        data = extract_json(text)
-    except JsonObjectError:
-        data = None
-    if data is not None and ("status" in data or "correction" in data or "confidence" in data):
-        summary = str(data.get("summary") or "").strip()
-        return summary[:400] if summary else _UNPARSED_SEARCH_SUMMARY
-    return text[:400]
 
 
 async def _execute_search(
@@ -1241,7 +1194,8 @@ async def _execute_search(
     items = [{"title": source.title, "url": source.url, "snippet": ""} for source in limit_sources(sources)]
     if not items:
         return [], usage, _EMPTY_SEARCH_SUMMARY
-    return items, usage, _bailian_search_summary(raw)
+    # Only a planner hint: a quote counts only when found in a read page, never in this text.
+    return items, usage, str(raw or "").strip()[:400]
 
 
 async def _execute_reads(
@@ -1446,15 +1400,8 @@ def _progress_needles(
 
 
 def _update_quotes(raw: dict[str, Any]) -> list[str]:
-    quotes: list[str] = []
-    for key in ("quote", "excerpt", "citation"):
-        value = str(raw.get(key) or "").strip()
-        if value:
-            quotes.append(value)
-    extra = raw.get("quotes")
-    if isinstance(extra, list):
-        quotes.extend(str(item).strip() for item in extra if str(item).strip())
-    return list(dict.fromkeys(quotes))
+    quote = str(raw.get("quote") or "").strip()
+    return [quote] if quote else []
 
 
 def _quote_in_text(quote: str, text: str) -> bool:

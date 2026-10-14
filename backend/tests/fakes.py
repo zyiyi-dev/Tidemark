@@ -370,7 +370,8 @@ class StageClient:
     Each keyword names a stage (analysis, render, planner, review, search) and
     gives one reply or a list of replies; the last reply repeats. A reply is
     a str or dict (returned as text), a (text, sources, usage) tuple, an
-    exception (raised) or a callable taking (messages, **kwargs).
+    exception (raised) or a callable taking (messages, **kwargs). A planner dict
+    holding one ``action`` is sent as a one-item ``actions`` array.
     """
 
     def __init__(self, **replies) -> None:
@@ -402,6 +403,8 @@ class StageClient:
         if isinstance(reply, BaseException):
             raise reply
         if isinstance(reply, dict):
+            if stage == "planner" and "action" in reply:
+                reply = {"actions": [reply]}
             reply = json.dumps(reply, ensure_ascii=False)
         if isinstance(reply, str):
             return reply, [], Usage()
