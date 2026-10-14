@@ -17,6 +17,7 @@ from app.note_markdown import split_frontmatter_block
 from app.organizer import TranscriptOrganizer
 from app.organizer_research import ResearchControl
 from app.pipeline import JobManager
+from tests.fakes import write_note_policy
 
 
 VALID = """---
@@ -234,11 +235,9 @@ async def test_organizer_summarizes_listed_conflict_and_keeps_claim(tmp_path) ->
         async def generate(self, *_args, **_kwargs):
             raise AssertionError("已恢复终态时不应重复调用模型")
 
-    skill = tmp_path / "SKILL.md"
-    skill.write_text("# 视频字幕深度整理\n规则", encoding="utf-8")
     organizer = TranscriptOrganizer(
         NoCallClient(),
-        skill,
+        write_note_policy(tmp_path),
         research_control=ResearchControl(force_finish=True),
     )
 

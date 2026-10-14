@@ -398,7 +398,7 @@ func testPrerequisiteIssuesMapToTheirFix() throws {
     try expect(issue { $0.vaultWritable = false } == .vaultUnavailable(workspace: "w", reason: "Vault 目录不可写"), "Vault 只读应引导重新选择")
     try expect(issue { $0.runtimeAvailable = false } == .dependenciesMissing, "运行工具缺失应引导检测和安装依赖")
     try expect(
-        issue { $0.skillAvailable = false } == .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。"),
+        issue { $0.notePolicyAvailable = false } == .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。"),
         "笔记规则缺失应给出可重试的提示"
     )
     let resources = URL(filePath: #filePath).deletingLastPathComponent()
@@ -917,7 +917,7 @@ func testTrustedWorkerReportingMissingPrerequisiteGetsActionableIssue() async th
     let cases: [([String: Any], SetupIssue)] = [
         (["vault_writable": false], .vaultUnavailable(workspace: "工作区", reason: "Vault 目录不可写")),
         (["runtime_available": false], .dependenciesMissing),
-        (["skill_available": false], .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。")),
+        (["note_policy_available": false], .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。")),
     ]
     for (fields, issue) in cases {
         reported.value = fields

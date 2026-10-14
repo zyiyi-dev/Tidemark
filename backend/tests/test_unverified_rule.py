@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.config import settings
 from app.models import Analysis, ContentUnit, Evidence, SearchSource, TranscriptionResult
 from app.note_format import NoteFormatter
 from app.note_unverified import apply_unverified_callouts
@@ -152,8 +153,7 @@ def test_contradicted_claim_is_marked_and_must_not_be_asserted() -> None:
     evidence = [_evidence("verified", unit_ids=[]), _evidence("conflicted")]
     assert unverified_claim_texts(analysis, evidence) == ["这项技术的准确率为 99%"]
     prompt = render_user_prompt("暂存", analysis, evidence)
-    assert "- 这项技术的准确率为 99%" in prompt
-    assert "不得写成确定事实" in prompt
+    assert "“来源不支持”清单" in prompt and "- 这项技术的准确率为 99%" in prompt
     # Personal accounts stay unmarked even when a source contradicts them.
     personal = _analysis("我月入三万", claim_type="personal_account")
     assert unverified_claim_texts(personal, [_evidence("conflicted")]) == []
@@ -178,10 +178,12 @@ def test_listed_claims_get_one_stable_warning() -> None:
 
 
 def test_writer_prompts_only_mark_the_system_list() -> None:
-    system = render_system_prompt("# 视频字幕深度整理\n")
-    assert "未核实的外部事实或普遍性结论" not in system
+    policy = settings.note_policy_path.read_text(encoding="utf-8")
+    system = render_system_prompt(policy)
+    assert "不得写成确定事实" in system
     assert "其它句子一律不写 `（未核实）`" in system
-    analysis = analysis_system_prompt("# 视频字幕深度整理\n")
+    # Self-reported numbers are personal accounts, so analysis never sends them to research.
+    analysis = analysis_system_prompt(policy)
     for example in ("我每天吃 5 个鸡蛋", "我月入三万"):
         assert example in analysis
 

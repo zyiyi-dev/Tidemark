@@ -421,7 +421,7 @@ class ContentUnit:
             ],
             importance=_choice(data.get("importance"), {"core", "supporting"}, "supporting"),
             attribution=_choice(
-                data.get("attribution"), {"author", "verified_fact", "external"}, "author"
+                data.get("attribution"), {"author", "external"}, "author"
             ),
             confidence=_choice(data.get("confidence"), {"high", "medium", "low"}, "medium"),
             verification_required=bool(data.get("verification_required")),
@@ -445,7 +445,6 @@ class CategoryDecision:
     confidence: str
     reason: str
     candidate_path: str = ""
-    secondary_path: str = ""
     reviewed_by: str = "flash"
     create_new: bool = False
     parent_path: str = ""
@@ -460,7 +459,6 @@ class CategoryDecision:
             confidence=_choice(str(data.get("confidence") or "").lower(), {"high", "medium", "low"}, "low"),
             reason=str(data.get("reason") or "").strip(),
             candidate_path=str(data.get("candidate_path") or path).strip().strip("/"),
-            secondary_path=str(data.get("secondary_path") or "").strip().strip("/"),
             reviewed_by=str(data.get("reviewed_by") or "flash").strip().lower(),
             create_new=bool(data.get("create_new")),
             parent_path=str(data.get("parent_path") or "").strip().strip("/"),

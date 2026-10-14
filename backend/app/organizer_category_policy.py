@@ -55,7 +55,6 @@ def inbox_decision(
         # Resolving an inbox decision again must not stack the prefix.
         reason=detail if detail.startswith(reason) else reason + (f" {detail}" if detail else ""),
         candidate_path=candidate,
-        secondary_path=decision.secondary_path,
         reviewed_by="flash",
         create_new=bool(preserve_suggestion and decision.create_new),
         parent_path=decision.parent_path if preserve_suggestion else "",

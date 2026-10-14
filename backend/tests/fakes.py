@@ -358,7 +358,7 @@ source: https://v.douyin.com/a/
 
 _STAGE_MARKERS = (
     ("analysis", "工作台的分析器"),
-    ("render", "工作台的最终编辑器"),
+    ("render", "工作台的写作者"),
     ("planner", "你是视频字幕核实器"),
     ("review", "知识笔记审校员"),
 )
@@ -434,10 +434,10 @@ def review_reply(status: str = "pass", reasons: list[str] | None = None, correct
     return {"status": status, "reasons": reasons or [], "corrected_markdown": corrected, "category_path": category}
 
 
-def write_skill(tmp_path: Path) -> Path:
-    skill = tmp_path / "SKILL.md"
-    skill.write_text("# 视频字幕深度整理\n规则", encoding="utf-8")
-    return skill
+def write_note_policy(tmp_path: Path) -> Path:
+    policy = tmp_path / "note_policy.md"
+    policy.write_text("# 笔记规则\n## 内容账本\n规则", encoding="utf-8")
+    return policy
 
 
 def video_metadata(**fields) -> VideoMetadata:

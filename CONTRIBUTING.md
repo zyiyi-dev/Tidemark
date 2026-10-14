@@ -26,7 +26,7 @@
 
 ## 运行时提示词
 
-`backend/app/resources/default_note_policy.md` 是发给模型的产品规则。修改时说明对新草稿的影响，并更新相关格式、协议或质量回归。已保存的笔记不重写。
+`backend/app/resources/note_policy.md` 是发给模型的产品规则。修改时说明对新草稿的影响，并更新相关格式、协议或质量回归。已保存的笔记不重写。
 
 ## 文档分工
 

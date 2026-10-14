@@ -46,7 +46,7 @@ grep -q '"template-rendering-intent" : "template"' "$resources/Assets.xcassets/L
 [[ -f "$backend/run.py" && -f "$backend/requirements.runtime.lock" ]]
 [[ -f "$app_path/Contents/Resources/LICENSE" && -f "$app_path/Contents/Resources/NOTICE" ]]
 [[ -f "$app_path/Contents/Resources/THIRD_PARTY_NOTICES.md" ]]
-[[ -f "$backend/app/main.py" && -f "$backend/app/resources/default_note_policy.md" ]]
+[[ -f "$backend/app/main.py" && -f "$backend/app/resources/note_policy.md" ]]
 assert_backend_modules_copied "$project_dir/backend/app" "$backend/app"
 [[ ! -e "$app_path/Contents/Frameworks/Python.framework" ]]
 [[ ! -e "$backend/.venv" && ! -e "$backend/tests" && ! -e "$backend/app/static" ]]

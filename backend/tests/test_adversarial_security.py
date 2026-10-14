@@ -173,14 +173,14 @@ async def test_startup_probe_is_get_only_and_does_not_leak_secrets(
     clear_runtime_probe_cache()
     vault = tmp_path / "vault"
     vault.mkdir()
-    skill = tmp_path / "skill.md"
-    skill.write_text("# skill\n", encoding="utf-8")
+    note_policy = tmp_path / "note_policy.md"
+    note_policy.write_text("# 笔记规则\n", encoding="utf-8")
     monkeypatch.setattr(
         main,
         "settings",
         SimpleNamespace(
             vault_path=vault,
-            skill_path=skill,
+            note_policy_path=note_policy,
             dashscope_api_root="https://example.invalid",
             port=0,
         ),

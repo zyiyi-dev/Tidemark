@@ -78,7 +78,7 @@ enum StartupPlanner {
         }
         if !status.vaultWritable { return .vaultUnavailable(workspace: workspace, reason: "Vault 目录不可写") }
         if !status.runtimeAvailable { return .dependenciesMissing }
-        if !status.skillAvailable { return .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。") }
+        if !status.notePolicyAvailable { return .backendFailed("后台服务缺少笔记规则文件，请重新安装 Tidemark。") }
         return nil
     }
 }

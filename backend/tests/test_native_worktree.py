@@ -328,17 +328,17 @@ def test_backend_staging_ships_only_modules_and_policy_resources(tmp_path: Path)
     source = tmp_path / "app"
     (source / "resources" / ".claude").mkdir(parents=True)
     (source / "__init__.py").write_text("", encoding="utf-8")
-    (source / "resources" / "default_note_policy.md").write_text("policy\n", encoding="utf-8")
+    (source / "resources" / "note_policy.md").write_text("policy\n", encoding="utf-8")
     for name in _POISONED_RESOURCES:
         (source / "resources" / name).write_bytes(b"\x00fake\x00")
     app = tmp_path / "Tidemark.app"
     staged = _stage(source, app)
     assert staged.returncode == 0, staged.stderr
     resources = app / "Contents/Resources/Backend/app/resources"
-    assert (resources / "default_note_policy.md").read_text(encoding="utf-8") == "policy\n"
+    assert (resources / "note_policy.md").read_text(encoding="utf-8") == "policy\n"
     shipped = sorted(str(path.relative_to(resources)) for path in resources.rglob("*") if path.is_file())
     # Only Markdown rules ship; agent notes that are Markdown are the scan's job.
-    assert shipped == ["CLAUDE.local.md", "CLAUDE.md", "default_note_policy.md"]
+    assert shipped == ["CLAUDE.local.md", "CLAUDE.md", "note_policy.md"]
     assert _scan(app).returncode == 1
 
 
@@ -355,7 +355,7 @@ def test_release_content_scan_rejects_poisoned_resources(tmp_path: Path) -> None
     clean = tmp_path / "Clean" / "Tidemark.app"
     resources = clean / "Contents" / "Resources"
     (resources / "Backend/app/resources").mkdir(parents=True)
-    (resources / "Backend/app/resources/default_note_policy.md").write_text("policy\n", encoding="utf-8")
+    (resources / "Backend/app/resources/note_policy.md").write_text("policy\n", encoding="utf-8")
     (resources / "Tidemark.icns").write_bytes(b"icns\x00")
     icon = resources / "Tidemark_TidemarkApp.bundle/Assets.xcassets/MenuBarIcon.imageset/MenuBarIcon.png"
     icon.parent.mkdir(parents=True)

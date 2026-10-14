@@ -100,12 +100,7 @@ class Settings:
     vault_path: Path = Path(
         os.environ.get("TIDEMARK_VAULT_PATH", str(DEFAULT_VAULT_PATH))
     )
-    skill_path: Path = Path(
-        os.environ.get(
-            "TIDEMARK_SKILL_PATH",
-            str(ROOT / "app" / "resources" / "default_note_policy.md"),
-        )
-    )
+    note_policy_path: Path = ROOT / "app" / "resources" / "note_policy.md"
     category_manifest_path: Path = Path(
         os.environ.get(
             "TIDEMARK_CATEGORY_MANIFEST",

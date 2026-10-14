@@ -397,7 +397,7 @@ async def settings_status(
         "credential_configured": bool(credential),
         "vault_available": settings.vault_path.is_dir(),
         "vault_writable": settings.vault_path.is_dir() and os.access(settings.vault_path, os.W_OK),
-        "skill_available": settings.skill_path.is_file(),
+        "note_policy_available": settings.note_policy_path.is_file(),
         "ffmpeg_available": ffmpeg_available,
         "ffprobe_available": ffprobe_available,
         "browser_available": browser_available,

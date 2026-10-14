@@ -15,7 +15,7 @@
 | 数据存哪、发给谁 | [PRIVACY.md](PRIVACY.md) |
 | 打包与发布 | [RELEASING.md](RELEASING.md) |
 
-`backend/app/resources/default_note_policy.md` 是发给模型的笔记规则，不是 agent 指令。同一事实只在上表一处详写。
+`backend/app/resources/note_policy.md` 是发给模型的笔记规则，不是 agent 指令。同一事实只在上表一处详写。
 
 ## 底线
 

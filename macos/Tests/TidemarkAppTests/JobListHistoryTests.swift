@@ -830,7 +830,7 @@ let backendStageLabels: [(String, KnowledgeFlowStage)] = [
     ("恢复草稿核实", .verify),
     ("检索已暂停，草稿已保留", .verify),
     ("重新核实未完成，草稿已保留", .verify),
-    ("按 Skill 生成知识文章", .store),
+    ("生成知识文章", .store),
     ("复核争议表述", .store),
     ("确认写入草稿", .store),
     ("质量门阻止写入", .store),

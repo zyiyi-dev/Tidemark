@@ -15,7 +15,7 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
     var credentialConfigured: Bool
     var vaultAvailable: Bool
     var vaultWritable: Bool
-    var skillAvailable: Bool
+    var notePolicyAvailable: Bool
     var runtimeAvailable: Bool
     /// `null` unless the request carried a challenge.
     var startupProof: String?
@@ -25,7 +25,7 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
         case appID = "app_id", apiVersion = "api_version"
         case credentialConfigured = "credential_configured"
         case vaultAvailable = "vault_available", vaultWritable = "vault_writable"
-        case skillAvailable = "skill_available"
+        case notePolicyAvailable = "note_policy_available"
         case runtimeAvailable = "runtime_available"
         case startupProof = "startup_proof"
         case vaultSync = "vault_sync"
@@ -39,7 +39,7 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
     }
 
     var ready: Bool {
-        credentialConfigured && vaultAvailable && vaultWritable && skillAvailable && runtimeAvailable
+        credentialConfigured && vaultAvailable && vaultWritable && notePolicyAvailable && runtimeAvailable
     }
 
     func applyingVaultSync(_ sync: VaultSyncStatus) -> SettingsStatus {

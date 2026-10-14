@@ -13,7 +13,7 @@ from app.note_quality_warnings import quality_warning_anchor_texts
 from app.organizer import AnalysisParseError, TranscriptOrganizer
 from app.organizer_research import _query_source_text
 from app.runtime_credentials import ModelConfig
-from tests.fakes import VALID_NOTE as VALID, StageClient, idle_progress, video_metadata, write_skill
+from tests.fakes import VALID_NOTE as VALID, StageClient, idle_progress, video_metadata, write_note_policy
 
 # 5 characters/second: 5/30/60 minutes are 1_500/9_000/18_000 characters. The
 # default cap is 24_000; custom formats cap at 16_384; the floor is 8_000.
@@ -86,7 +86,7 @@ class Provider:
 
 
 def organizer(client, tmp_path: Path) -> TranscriptOrganizer:
-    return TranscriptOrganizer(client, write_skill(tmp_path))
+    return TranscriptOrganizer(client, write_note_policy(tmp_path))
 
 
 async def organize(client, tmp_path: Path, chars: int = 40, text: TranscriptionResult | None = None):
@@ -152,7 +152,7 @@ async def test_id_only_analysis_fills_subtitle_text_for_downstream(tmp_path: Pat
     assert unit.text == unit.validated_source_text == _query_source_text(analysis, "", ["u1"]) == saved[0] == text
     assert quality_warning_anchor_texts(analysis.content_units) == [text]
     prompts = {stage: messages for stage, messages, _ in client.requests}
-    assert "text 可以省略" in prompts["analysis"][0]["content"]
+    assert "整段引用时省略 text" in prompts["analysis"][0]["content"]
     assert text in prompts["render"][1]["content"].partition("暂存笔记：")[0]
     assert text in prompts["review"][1]["content"]
 

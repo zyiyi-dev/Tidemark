@@ -69,10 +69,8 @@ _LISTED_CONFLICT_SUMMARY = "公开来源与视频说法不一致：部分说法�
 # One alignment retry, and each of those two requests is one `_complete` call
 # of at most 3 requests. One analysis therefore calls the model at most 6 times.
 _ANALYSIS_RETRY_RULE = (
-    "上次账本为空或原句无法与字幕对齐。这是唯一一次重试；"
-    "每条内容必须填写连续的 source_segment_ids（只写编号）。"
-    "整段引用时省略 text，只摘取片段中的一部分时才写原句片段。"
-    "核心观点、步骤、数字、专名、限制和因果不得遗漏。"
+    "\n\n上次的账本为空，或原句无法与字幕对齐。请重新分析：每条素材都填写连续的 source_segment_ids；"
+    "整段引用时省略 text，只摘取一部分时 text 写该片段里的原句，不要概括或修顺。"
 )
 
 # A 400 that names the output-token limit; any other 400 while thinking may reject thinking.
@@ -160,7 +158,7 @@ class _OrganizeRun:
 
     metadata: VideoMetadata
     transcription: TranscriptionResult
-    skill: str
+    note_policy: str
     categories: list[CategorySpec]
     staging: str
     related_notes: list[RetrievedNote]
@@ -193,14 +191,14 @@ class TranscriptOrganizer:
     def __init__(
         self,
         client: DashScopeClient,
-        skill_path: Path | None = None,
+        note_policy_path: Path | None = None,
         category_registry: CategoryRegistry | None = None,
         vault_context_provider: Callable[[str], list[RetrievedNote]] | None = None,
         include_vault_excerpts: bool | None = None,
         research_control: Any = None,
     ) -> None:
         self.client = client
-        self.skill_path = skill_path or settings.skill_path
+        self.note_policy_path = note_policy_path or settings.note_policy_path
         self.fetcher = SafePageFetcher()
         self.category_registry = category_registry
         self.vault_context_provider = vault_context_provider or self._default_vault_context
@@ -210,12 +208,6 @@ class TranscriptOrganizer:
             else include_vault_excerpts
         )
         self.research_control = research_control
-
-    def load_skill(self) -> str:
-        skill = self.skill_path.read_text(encoding="utf-8").strip()
-        if "# 视频字幕深度整理" not in skill:
-            raise OrganizerError("organize-video-transcript Skill 内容无效")
-        return skill
 
     @staticmethod
     def _default_vault_context(query: str) -> list[RetrievedNote]:
@@ -415,7 +407,7 @@ class TranscriptOrganizer:
     ) -> _OrganizeRun:
         if len(transcription.text.strip()) < 20:
             raise OrganizerError("字幕内容过短，无法可靠整理")
-        skill = self.load_skill()
+        note_policy = self.note_policy_path.read_text(encoding="utf-8")
         categories = self._category_specs()
         staging = staging_note(metadata, transcription, preferred_category=preferred_category)
         usage = self._copy_usage(initial_usage)
@@ -436,7 +428,7 @@ class TranscriptOrganizer:
         return _OrganizeRun(
             metadata=metadata,
             transcription=transcription,
-            skill=skill,
+            note_policy=note_policy,
             categories=categories,
             staging=staging,
             related_notes=related_notes,
@@ -456,7 +448,7 @@ class TranscriptOrganizer:
         Returns the analysis and whether a restored analysis had to be rebuilt.
         """
         fresh = initial_analysis is None
-        system_prompt = analysis_system_prompt(run.skill, run.categories)
+        system_prompt = analysis_system_prompt(run.note_policy, run.categories)
         if initial_analysis is None:
             await run.progress(_ANALYSIS_STAGE, 58, {})
             analysis = self._parse_analysis_response(await self._request_analysis(run, system_prompt))
@@ -507,7 +499,7 @@ class TranscriptOrganizer:
         run.evidence = []
 
     async def _render(self, run: _OrganizeRun, search_attempts: int) -> str:
-        await run.progress("按 Skill 生成知识文章", 84, {"search_count": search_attempts})
+        await run.progress("生成知识文章", 84, {"search_count": search_attempts})
         final_prompt = render_user_prompt(
             run.staging,
             run.analysis,
@@ -520,7 +512,7 @@ class TranscriptOrganizer:
             [
                 {
                     "role": "system",
-                    "content": render_system_prompt(run.skill, run.related_notes),
+                    "content": render_system_prompt(run.note_policy, run.related_notes),
                 },
                 {"role": "user", "content": final_prompt},
             ],
@@ -542,7 +534,7 @@ class TranscriptOrganizer:
             [
                 {
                     "role": "system",
-                    "content": render_system_prompt(run.skill, run.related_notes),
+                    "content": render_system_prompt(run.note_policy, run.related_notes),
                 },
                 {
                     "role": "user",
@@ -551,7 +543,6 @@ class TranscriptOrganizer:
                         "输出完整 Markdown。输出的第一个字符必须是 -，第一行必须严格等于 ---；"
                         "不得在 frontmatter 前添加解释、空行、BOM 或代码围栏。\n\n问题：\n- "
                         + "\n- ".join(errors)
-                        + "\n不得增加证据来源以外的 URL 或虚构链接。"
                         + "\n\n待修复成品：\n"
                         + markdown
                     ),

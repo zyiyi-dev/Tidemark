@@ -291,7 +291,7 @@ def test_backend_package_staging_copies_nested_modules(tmp_path: Path) -> None:
     (source / "notes.txt").write_text("not runtime\n", encoding="utf-8")
     resources = source / "resources" / "snippets"
     resources.mkdir(parents=True)
-    (source / "resources" / "default_note_policy.md").write_text("policy\n", encoding="utf-8")
+    (source / "resources" / "note_policy.md").write_text("policy\n", encoding="utf-8")
     (resources / "a.md").write_text("a\n", encoding="utf-8")
     (source / "resources" / "__pycache__").mkdir()
     (source / "resources" / "__pycache__" / "x.pyc").write_bytes(b"\0")
@@ -302,7 +302,7 @@ def test_backend_package_staging_copies_nested_modules(tmp_path: Path) -> None:
     assert (staged / "main.py").read_text(encoding="utf-8") == "print('top')\n"
     assert (staged / "formatting" / "__init__.py").read_text(encoding="utf-8") == "print('pkg')\n"
     assert (staged / "formatting" / "render.py").read_text(encoding="utf-8") == "x = 1\n"
-    assert (staged / "resources" / "default_note_policy.md").read_text(encoding="utf-8") == "policy\n"
+    assert (staged / "resources" / "note_policy.md").read_text(encoding="utf-8") == "policy\n"
     assert (staged / "resources" / "snippets" / "a.md").read_text(encoding="utf-8") == "a\n"
     assert not (staged / "notes.txt").exists()
     assert not (staged / "formatting" / "__pycache__").exists()

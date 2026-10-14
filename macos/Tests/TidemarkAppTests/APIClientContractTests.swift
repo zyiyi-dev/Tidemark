@@ -449,7 +449,7 @@ func testSettingsStatusDecodesVaultSync() throws {
 
     for field in [
         "app_id", "api_version", "credential_configured", "vault_available", "vault_writable",
-        "skill_available", "runtime_available", "vault_sync",
+        "note_policy_available", "runtime_available", "vault_sync",
     ] {
         try expect(
             (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(removing: [field]))) == nil,
@@ -460,7 +460,7 @@ func testSettingsStatusDecodesVaultSync() throws {
         (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: ["vault_writable": "yes"]))) == nil,
         "类型错误的健康检查字段必须解码失败"
     )
-    for field in ["credential_configured", "vault_available", "vault_writable", "skill_available", "runtime_available"] {
+    for field in ["credential_configured", "vault_available", "vault_writable", "note_policy_available", "runtime_available"] {
         let partial = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: [field: false]))
         try expect(!partial.ready, "\(field)=false 时不得就绪")
     }

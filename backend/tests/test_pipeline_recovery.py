@@ -331,7 +331,7 @@ async def test_stage_timings_separate_analysis_search_and_render(tmp_path: Path,
         async def organize(self, _metadata, _transcript, progress, **_kwargs):
             await progress("分析字幕与核实需求", 58, {})
             await progress("联网核实 1/3", 64, {"search_count": 1})
-            await progress("按 Skill 生成知识文章", 84, {"search_count": 1})
+            await progress("生成知识文章", 84, {"search_count": 1})
             note = OrganizedNote(title="恢复笔记", category="Java", markdown="# 恢复笔记\n")
             return note, Usage(search_rounds=1), Analysis("恢复笔记", "Java", "知识讲解"), []
 
@@ -341,7 +341,7 @@ async def test_stage_timings_separate_analysis_search_and_render(tmp_path: Path,
     assert {"analysis", "search", "render", "organize"} <= set(manager.db.get_job(job_id)["details"]["stage_timings"])
     assert ("analyzing", "分析字幕与核实需求") in updates
     assert ("verifying", "联网核实 1/3") in updates
-    assert ("organizing", "按 Skill 生成知识文章") in updates
+    assert ("organizing", "生成知识文章") in updates
 
 
 @pytest.mark.asyncio

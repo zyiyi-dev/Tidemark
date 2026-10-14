@@ -199,7 +199,7 @@
 "上传并转写音频" = "Uploading and transcribing audio";
 "分析字幕" = "Analyzing transcript";
 "分析字幕与核实需求" = "Analyzing transcript and verification needs";
-"按 Skill 生成知识文章" = "Generating knowledge article with the Skill";
+"生成知识文章" = "Writing the knowledge article";
 "确认写入草稿" = "Confirm draft before writing";
 "已放弃草稿" = "Draft discarded";
 "待确认草稿" = "Draft awaiting confirmation";
@@ -549,7 +549,6 @@
 "自定义模型返回了空文本" = "The custom model returned empty text";
 
 /* Organizer */
-"organize-video-transcript Skill 内容无效" = "The organize-video-transcript Skill is invalid";
 "分析结果不是 JSON" = "The analysis result is not JSON";
 "分析 JSON 无法解析" = "The analysis JSON cannot be parsed";
 "分析 JSON 顶层必须是对象" = "The analysis JSON must be an object at the top level";

@@ -121,7 +121,7 @@ func readyHealthStatus() -> SettingsStatus {
         credentialConfigured: true,
         vaultAvailable: true,
         vaultWritable: true,
-        skillAvailable: true,
+        notePolicyAvailable: true,
         runtimeAvailable: true,
         startupProof: nil,
         vaultSync: VaultSyncStatus(
@@ -146,7 +146,7 @@ func settingsStatusJSON(
         "credential_configured": true,
         "vault_available": true,
         "vault_writable": true,
-        "skill_available": true,
+        "note_policy_available": true,
         "runtime_available": true,
         "vault_sync": ["state": "idle", "note_count": 0, "last_sync_at": "", "last_error": "", "changes": 0],
         "startup_proof": startupProof.map { $0 as Any } ?? NSNull(),
