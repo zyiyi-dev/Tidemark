@@ -333,6 +333,24 @@ def test_dependency_installer_pins_hashes_and_never_runs_destructive_commands() 
     assert 'version_dir="${versions_dir}/${lock_digest}-$$"' in script
 
 
+def test_dependency_installer_leaves_no_downloads_behind(tmp_path: Path) -> None:
+    script = (ROOT / "macos/Sources/TidemarkApp/Resources/InstallDependencies.command").read_text(encoding="utf-8")
+    start = script.index("-m pip install")
+    pip_install = script[start:script.index('requirements.runtime.lock"\n', start)]
+    # pip otherwise keeps every wheel it fetched in ~/Library/Caches/pip.
+    assert "--no-cache-dir" in pip_install
+    # The Homebrew installer goes even when its checksum fails or it is interrupted.
+    trap = "trap cleanup EXIT INT TERM HUP\n"
+    setup = script[script.index("readonly installer_tmp="):script.index(trap) + len(trap)]
+    failed = subprocess.run(
+        ["/bin/zsh", "-c", f'{setup}: > "$installer_tmp"\n[[ -f "$installer_tmp" ]] || exit 7\nexit 1'],
+        env={"TMPDIR": f"{tmp_path}/", "PATH": "/usr/bin:/bin"},
+        check=False,
+    )
+    assert failed.returncode == 1
+    assert not list(tmp_path.glob("tidemark-homebrew-install-*"))
+
+
 def test_dependency_installer_log_redacts_home_and_app_location() -> None:
     import re
 

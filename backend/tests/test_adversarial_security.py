@@ -59,6 +59,17 @@ def test_bootstrap_keeps_api_key_out_of_environment(monkeypatch, tmp_path: Path)
     assert os.environ.get("TIDEMARK_PORT") == "54321"
 
 
+def test_bootstrap_keeps_the_deno_cache_in_the_workspace(monkeypatch, tmp_path: Path) -> None:
+    import run as launcher
+
+    monkeypatch.setattr("app.runtime_credentials.runtime_credentials", RuntimeCredentialStore())
+    restore_bootstrap_env(monkeypatch)
+    monkeypatch.setenv("DENO_DIR", "/inherited/deno")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_bootstrap_payload(tmp_path)))
+    launcher._bootstrap_from_parent()
+    assert os.environ["DENO_DIR"] == str(tmp_path / "data" / "deno")
+
+
 @pytest.mark.parametrize("inherited,requested", [("1", False), ("0", True)])
 def test_bootstrap_vault_authorizations_override_inherited_environment(
     monkeypatch, tmp_path: Path, inherited: str, requested: bool

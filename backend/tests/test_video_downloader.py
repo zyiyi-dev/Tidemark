@@ -121,6 +121,14 @@ def test_creator_subtitles_in_the_spoken_language_replace_the_audio(tmp_path: Pa
     assert options["allowed_extractors"] == ["youtube"] and options["noplaylist"] is True
 
 
+def test_ytdlp_keeps_nothing_in_its_disk_cache(tmp_path: Path, monkeypatch, media) -> None:
+    # Its default cache is ~/.cache/yt-dlp, which gains a player copy per YouTube player version.
+    _result, calls = _download(monkeypatch, tmp_path, YOUTUBE, _info(), DownloadRequest())
+
+    assert len(calls["options"]) > 1
+    assert all(options["cachedir"] is False for options in calls["options"])
+
+
 @pytest.mark.parametrize(
     "info",
     [

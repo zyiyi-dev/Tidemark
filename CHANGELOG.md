@@ -49,6 +49,7 @@
 - API Key 存在 Application Support 下权限 `0600` 的 `credentials.json`，只经 stdin 传给 worker 内存；本地接口不接收 Key。原因见 [SECURITY.md](SECURITY.md)。
 - 本地服务只听随机 loopback 端口，校验会话令牌与 HMAC 身份；App 只停自己启动的 worker，接口回复不写入磁盘缓存。
 - 日志脱敏并轮转，不含 Key、笔记正文、转录、完整提示词或私人绝对路径。数据去向见 [PRIVACY.md](PRIVACY.md)。
+- 运行数据只放在 Application Support 和 Logs 下：yt-dlp 不留磁盘缓存，deno 的分析缓存放在工作区目录里，依赖安装不留 pip 缓存，也不留 Homebrew 安装脚本。
 
 ### 安装与发行
 

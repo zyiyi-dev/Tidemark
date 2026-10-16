@@ -250,6 +250,9 @@ class VideoDownloader:
             "retries": 0,
             "socket_timeout": 15,
             "ffmpeg_location": ffmpeg,
+            # The default ~/.cache/yt-dlp keeps a player copy per YouTube player
+            # version and is never pruned; without it each job fetches the player again.
+            "cachedir": False,
         }
         try:
             target = self._ytdlp_target(url, platform)

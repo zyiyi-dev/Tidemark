@@ -325,6 +325,9 @@ def _export_parent_environment(bootstrap: _ParentBootstrap) -> None:
     )
     os.environ["TIDEMARK_MODELS_DIR"] = bootstrap.models_dir
     os.environ["TIDEMARK_SPEECH_HELPER"] = bootstrap.speech_helper_path
+    # yt-dlp runs deno for YouTube, and deno always keeps a small analysis
+    # cache; it goes in the workspace rather than ~/Library/Caches/deno.
+    os.environ["DENO_DIR"] = os.path.join(bootstrap.data_dir, "deno")
 
 
 def _bootstrap_from_parent() -> None:

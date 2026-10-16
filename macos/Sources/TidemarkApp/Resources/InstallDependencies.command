@@ -17,11 +17,13 @@ readonly versions_dir="${runtime_parent}/versions"
 readonly staging_dir="${versions_dir}/.staging-$$"
 readonly runtime_manifest="${runtime_parent}/manifest.json"
 readonly installer_log="${support_dir}/installer.log"
+readonly installer_tmp="${TMPDIR:-/tmp}/tidemark-homebrew-install-$$.sh"
 
-cleanup_staging() {
+cleanup() {
   if [[ -d "$staging_dir" && ! -L "$staging_dir" ]]; then /bin/rm -rf "$staging_dir"; fi
+  /bin/rm -f "$installer_tmp"
 }
-trap cleanup_staging EXIT INT TERM HUP
+trap cleanup EXIT INT TERM HUP
 
 mkdir -p "$support_dir" "$runtime_parent" "$versions_dir"
 # The terminal shows full paths; the kept log holds only this run and replaces
@@ -33,7 +35,6 @@ print "Tidemark 依赖安装"
 print "只安装缺失项；不会主动执行 brew upgrade、uninstall 或 cleanup；Homebrew 仍可能更新新公式依赖的基础包。"
 
 if [[ ! -x "$brew_path" ]]; then
-  readonly installer_tmp="${TMPDIR:-/tmp}/tidemark-homebrew-install-$$.sh"
   /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
     --location --max-redirs 3 --connect-timeout 15 --max-time 120 \
     "$install_url" --output "$installer_tmp"
@@ -43,7 +44,6 @@ if [[ ! -x "$brew_path" ]]; then
     exit 1
   fi
   /bin/bash "$installer_tmp"
-  /bin/rm -f "$installer_tmp"
 fi
 
 if [[ ! -x "$brew_path" ]]; then
@@ -90,6 +90,7 @@ fi
 "$python_bin" -m venv "$staging_dir"
 "$staging_dir/bin/python" -m pip install \
   --disable-pip-version-check \
+  --no-cache-dir \
   --require-hashes \
   --only-binary=:all: \
   -r "$backend_dir/requirements.runtime.lock"
