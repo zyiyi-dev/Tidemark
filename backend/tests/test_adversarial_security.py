@@ -19,6 +19,7 @@ from app.config import Settings
 from app.page_fetcher import SafePageFetcher
 from app.runtime_credentials import RuntimeCredentialStore, runtime_credentials
 from tests.fakes import (
+    BOOTSTRAP_ENV_KEYS,
     bootstrap_payload as _bootstrap_payload,
     clear_runtime_probe_cache,
     restore_bootstrap_env,
@@ -68,6 +69,21 @@ def test_bootstrap_keeps_the_deno_cache_in_the_workspace(monkeypatch, tmp_path: 
     monkeypatch.setattr(sys, "stdin", io.StringIO(_bootstrap_payload(tmp_path)))
     launcher._bootstrap_from_parent()
     assert os.environ["DENO_DIR"] == str(tmp_path / "data" / "deno")
+
+
+def test_restored_bootstrap_keys_are_exactly_what_the_launcher_sets(monkeypatch, tmp_path: Path) -> None:
+    # A key missing from the list leaks from one test into the next.
+    import run as launcher
+
+    monkeypatch.setattr("app.runtime_credentials.runtime_credentials", RuntimeCredentialStore())
+    restore_bootstrap_env(monkeypatch)
+    for key in BOOTSTRAP_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    before = dict(os.environ)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_bootstrap_payload(tmp_path)))
+    launcher._bootstrap_from_parent()
+    changed = {key for key in os.environ.keys() | before.keys() if os.environ.get(key) != before.get(key)}
+    assert changed == set(BOOTSTRAP_ENV_KEYS)
 
 
 @pytest.mark.parametrize("inherited,requested", [("1", False), ("0", True)])
