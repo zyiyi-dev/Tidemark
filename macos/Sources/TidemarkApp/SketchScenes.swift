@@ -929,7 +929,7 @@ enum ClawdFeeding {
     /// The clipboard's text, when it holds a Douyin link.
     @MainActor static func clipboardLinks() -> String? {
         guard let text = NSPasteboard.general.string(forType: .string),
-              !DouyinInput.urls(in: text).isEmpty else { return nil }
+              !VideoLinkInput.urls(in: text).isEmpty else { return nil }
         return text
     }
 

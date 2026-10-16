@@ -80,9 +80,6 @@ jobs:
           security import "$RUNNER_TEMP/certificate.p12" -k release.keychain -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$RUNNER_TEMP" release.keychain
 
-      # verify.zsh is the isolated gate: pytest (including spawned worker HMAC),
-      # compileall, in-process API/lock, Swift contracts, release build, bundle
-      # scan, worktree. It already runs build_app.zsh and verify_app_bundle.zsh.
       - name: Isolated verification
         env:
           TIDEMARK_CODE_SIGN_IDENTITY: ${{ secrets.DEVELOPER_ID_APPLICATION }}

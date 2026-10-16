@@ -14,17 +14,18 @@ from typing import Annotated, Any, AsyncIterator, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.config import APP_IDENTIFIER, FALLBACK_CATEGORY_PATH, note_output, settings
+from app.config import APP_IDENTIFIER, FALLBACK_CATEGORY_PATH, note_output, processing, settings
 from app.browser_downloader import CHROME_PATHS
 from app.dashscope_client import aclose_generation_http_client
 from app.database import db
-from app.downloader import DouyinDownloader
 from app.pipeline import confirm_user_category, manager
 from app.redaction import redact
 from app.runtime_credentials import runtime_credentials
-from app.security import extract_douyin_urls
+from app.local_asr import local_engines_available
+from app.media_tools import find_media_tool
+from app.security import extract_video_urls
 from app.vault_index import VaultIndex
 from app.categories import CategoryError
 from app.vault import FileCollisionError, VaultWriteError, VaultWriter, note_disambiguators
@@ -50,15 +51,12 @@ class DraftCommitRequest(BaseModel):
     confirm_suggested_category: bool = False
 
 
-class DownloadMethodRequest(BaseModel):
-    download_method: Literal["browser", "yt_dlp"] | None = None
-    download_fallback_enabled: bool | None = None
+class AsrEngineRequest(BaseModel):
+    asr_engine: Literal["cloud", "qwen3", "apple"]
 
-    @model_validator(mode="after")
-    def require_a_download_setting(self) -> DownloadMethodRequest:
-        if self.download_method is None and self.download_fallback_enabled is None:
-            raise ValueError("至少提供 download_method 或 download_fallback_enabled")
-        return self
+
+class VideoUnderstandingRequest(BaseModel):
+    video_understanding_enabled: bool
 
 
 class NoteEvidenceRequest(BaseModel):
@@ -97,7 +95,7 @@ app = FastAPI(
     openapi_url=None,
 )
 APP_ID = APP_IDENTIFIER
-API_VERSION = 1
+API_VERSION = 2
 
 
 def _http_detail(exc: BaseException) -> str:
@@ -106,7 +104,6 @@ def _http_detail(exc: BaseException) -> str:
 
 @contextmanager
 def _job_action_errors(*conflicts: type[Exception]) -> Iterator[None]:
-    """Map a missing job to 404 and a rejected action to 409."""
     try:
         yield
     except KeyError as exc:
@@ -131,8 +128,8 @@ async def _probe_runtime_tools() -> tuple[bool, bool, bool]:
     if cached is not None and time.monotonic() < float(_runtime_probe_cache["expires_at"]):
         return cached
     ffmpeg, ffprobe = await asyncio.gather(
-        asyncio.to_thread(DouyinDownloader._find_media_tool, "ffmpeg"),
-        asyncio.to_thread(DouyinDownloader._find_media_tool, "ffprobe"),
+        asyncio.to_thread(find_media_tool, "ffmpeg"),
+        asyncio.to_thread(find_media_tool, "ffprobe"),
     )
     browser_available = any(path.is_file() for path in CHROME_PATHS)
     value = (bool(ffmpeg), bool(ffprobe), browser_available)
@@ -241,9 +238,9 @@ async def list_jobs(view: Literal["current", "history"] = "current") -> dict[str
 async def create_jobs(payload: CreateJobsRequest) -> dict[str, Any]:
     if len(payload.text) > 30_000:
         raise HTTPException(status_code=422, detail="提交内容过长，最多 30000 个字符")
-    urls = extract_douyin_urls(payload.text)
+    urls = extract_video_urls(payload.text)
     if not urls:
-        raise HTTPException(status_code=422, detail="没有找到有效的抖音公开链接")
+        raise HTTPException(status_code=422, detail="没有找到有效的抖音、YouTube 或 B站公开链接")
     if len(urls) > settings.max_urls:
         raise HTTPException(status_code=422, detail=f"一次最多提交 {settings.max_urls} 条链接")
     revision = manager.broker.revision
@@ -390,7 +387,8 @@ async def settings_status(
 ) -> dict[str, Any]:
     credential = runtime_credentials.get()
     ffmpeg_available, ffprobe_available, browser_available = await _probe_runtime_tools()
-    downloader = manager.downloader
+    # Read every time, so a model installed from Terminal shows up at once.
+    local_asr_available = await asyncio.to_thread(local_engines_available)
     return {
         "app_id": APP_ID,
         "api_version": API_VERSION,
@@ -401,8 +399,10 @@ async def settings_status(
         "ffmpeg_available": ffmpeg_available,
         "ffprobe_available": ffprobe_available,
         "browser_available": browser_available,
-        "download_method": downloader.preferred_method,
-        "download_fallback_enabled": downloader.fallback_enabled,
+        "asr_engine": processing.asr_engine,
+        "local_asr_available": local_asr_available,
+        "video_understanding_enabled": processing.video_understanding_enabled,
+        "vision_model": settings.vision_model,
         "note_evidence_enabled": note_output.evidence_enabled,
         "endpoint": settings.dashscope_api_root,
         "runtime_available": ffmpeg_available and ffprobe_available and browser_available,
@@ -411,16 +411,15 @@ async def settings_status(
     }
 
 
-@app.post("/api/settings/download-method")
-async def update_download_method(payload: DownloadMethodRequest) -> dict[str, str | bool]:
-    if payload.download_method is not None:
-        manager.downloader.set_preferred_method(payload.download_method)
-    if payload.download_fallback_enabled is not None:
-        manager.downloader.set_fallback_enabled(payload.download_fallback_enabled)
-    return {
-        "download_method": manager.downloader.preferred_method,
-        "download_fallback_enabled": manager.downloader.fallback_enabled,
-    }
+@app.post("/api/settings/asr-engine")
+async def update_asr_engine(payload: AsrEngineRequest) -> dict[str, str]:
+    return {"asr_engine": processing.set_asr_engine(payload.asr_engine)}
+
+
+@app.post("/api/settings/video-understanding")
+async def update_video_understanding(payload: VideoUnderstandingRequest) -> dict[str, bool]:
+    enabled = processing.set_video_understanding_enabled(payload.video_understanding_enabled)
+    return {"video_understanding_enabled": enabled}
 
 
 @app.post("/api/settings/note-evidence")

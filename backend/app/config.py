@@ -9,45 +9,41 @@ from app.test_guard import require_isolated_path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-# Must stay equal to AppIdentity.bundleID in
-# macos/Sources/TidemarkApp/AppIdentity.swift; the client rejects a worker
-# whose reported app_id differs.
-# test_bundle_identity_matches_worker_and_packaging guards it.
 APP_IDENTIFIER = "io.github.zyiyidev.tidemark"
+
+
+_APP_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / APP_IDENTIFIER
 
 
 def _application_support_dir() -> Path:
     override = os.environ.get("TIDEMARK_DATA_DIR")
     if override:
         return Path(override)
-    return (
-        Path.home()
-        / "Library"
-        / "Application Support"
-        / APP_IDENTIFIER
-        / "Workspaces"
-        / "default"
-    )
+    return _APP_SUPPORT_DIR / "Workspaces" / "default"
 
 
 DEFAULT_DATA_DIR = _application_support_dir()
 DEFAULT_VAULT_PATH = DEFAULT_DATA_DIR / "UnconfiguredVault"
-DOWNLOAD_METHODS = frozenset({"browser", "yt_dlp"})
+# Speech models every workspace shares; the App installs them on request.
+DEFAULT_MODELS_DIR = _APP_SUPPORT_DIR / "Models"
+# cloud: Bailian's file transcription. qwen3: Qwen3-ASR on this Mac, an
+# optional model download. apple: macOS's own on-device recognizer.
+ASR_ENGINES = frozenset({"cloud", "qwen3", "apple"})
 _ENV_BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
 _ENV_BOOL_FALSE = frozenset({"0", "false", "no", "off"})
 
 
-def _download_method_from_environment() -> str:
-    method = os.environ.get("TIDEMARK_DOWNLOAD_METHOD", "yt_dlp").strip()
-    if method not in DOWNLOAD_METHODS:
-        raise ValueError("TIDEMARK_DOWNLOAD_METHOD 必须是 browser 或 yt_dlp")
-    return method
+def _asr_engine_from_environment() -> str:
+    engine = os.environ.get("TIDEMARK_ASR_ENGINE", "cloud").strip() or "cloud"
+    if engine not in ASR_ENGINES:
+        raise ValueError("TIDEMARK_ASR_ENGINE 必须是 cloud、qwen3 或 apple")
+    return engine
 
 
-def _bool_from_environment(name: str) -> bool:
+def _bool_from_environment(name: str, default: bool = True) -> bool:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
-        return True
+        return default
     value = raw.strip().lower()
     if value in _ENV_BOOL_TRUE:
         return True
@@ -56,12 +52,12 @@ def _bool_from_environment(name: str) -> bool:
     raise ValueError(f"{name} 必须是 1 或 0")
 
 
-def _download_fallback_enabled_from_environment() -> bool:
-    return _bool_from_environment("TIDEMARK_DOWNLOAD_FALLBACK_ENABLED")
-
-
 def _note_evidence_enabled_from_environment() -> bool:
     return _bool_from_environment("TIDEMARK_NOTE_EVIDENCE_ENABLED")
+
+
+def _video_understanding_enabled_from_environment() -> bool:
+    return _bool_from_environment("TIDEMARK_VIDEO_UNDERSTANDING_ENABLED", default=False)
 
 
 def _positive_int_from_environment(name: str, default: int) -> int:
@@ -92,6 +88,41 @@ class NoteOutputPreferences:
         return self._evidence_enabled
 
 
+class ProcessingPreferences:
+    """Process-memory processing choices. Defaults match Settings at import.
+
+    The ASR engine applies when a job's transcription starts. Video
+    understanding is read when a job is created, so a job keeps the choice it
+    was submitted with.
+    """
+
+    def __init__(self, asr_engine: str = "cloud", video_understanding_enabled: bool = False) -> None:
+        self._asr_engine = self._validated_engine(asr_engine)
+        self._video_understanding_enabled = bool(video_understanding_enabled)
+
+    @property
+    def asr_engine(self) -> str:
+        return self._asr_engine
+
+    def set_asr_engine(self, engine: str) -> str:
+        self._asr_engine = self._validated_engine(engine)
+        return self._asr_engine
+
+    @property
+    def video_understanding_enabled(self) -> bool:
+        return self._video_understanding_enabled
+
+    def set_video_understanding_enabled(self, enabled: bool) -> bool:
+        self._video_understanding_enabled = bool(enabled)
+        return self._video_understanding_enabled
+
+    @staticmethod
+    def _validated_engine(engine: str) -> str:
+        if engine not in ASR_ENGINES:
+            raise ValueError("转写引擎必须是 cloud、qwen3 或 apple")
+        return engine
+
+
 @dataclass(frozen=True)
 class Settings:
     host: str = "127.0.0.1"
@@ -112,11 +143,16 @@ class Settings:
         os.environ.get("TIDEMARK_VAULT_METADATA_CONTEXT_ENABLED") == "1"
     )
     vault_context_enabled: bool = os.environ.get("TIDEMARK_VAULT_CONTEXT_ENABLED") == "1"
-    download_method: str = _download_method_from_environment()
-    download_fallback_enabled: bool = _download_fallback_enabled_from_environment()
     note_evidence_enabled: bool = _note_evidence_enabled_from_environment()
+    asr_engine: str = _asr_engine_from_environment()
+    video_understanding_enabled: bool = _video_understanding_enabled_from_environment()
+    models_dir: Path = Path(os.environ.get("TIDEMARK_MODELS_DIR", str(DEFAULT_MODELS_DIR)))
+    # The App's Apple speech helper; empty when the App did not ship one.
+    speech_helper_path: str = os.environ.get("TIDEMARK_SPEECH_HELPER", "")
     dashscope_api_root: str = "https://dashscope.aliyuncs.com/api/v1"
     asr_model: str = "qwen3-asr-flash-filetrans"
+    # Video understanding reads frames with this Bailian model. Settings text names it too.
+    vision_model: str = "qwen3.8-flash"
     # Bailian search also runs on this model, so a replacement must be one
     # Model Studio lists for web search. Settings and onboarding text name it too.
     organizer_model: str = "deepseek-v4-flash-0731"
@@ -126,6 +162,13 @@ class Settings:
     )
     asr_concurrency: int = _positive_int_from_environment(
         "TIDEMARK_ASR_CONCURRENCY", 3
+    )
+    # Local recognition already uses several CPU cores for one job.
+    local_asr_concurrency: int = _positive_int_from_environment(
+        "TIDEMARK_LOCAL_ASR_CONCURRENCY", 1
+    )
+    vision_concurrency: int = _positive_int_from_environment(
+        "TIDEMARK_VISION_CONCURRENCY", 2
     )
     organize_concurrency: int = _positive_int_from_environment(
         "TIDEMARK_ORGANIZE_CONCURRENCY", 2
@@ -161,6 +204,7 @@ class Settings:
 
 settings = Settings()
 note_output = NoteOutputPreferences(settings.note_evidence_enabled)
+processing = ProcessingPreferences(settings.asr_engine, settings.video_understanding_enabled)
 
 # Output budgets are estimates, not live-model measurements. A 60-minute Chinese
 # talk is about 18_000 characters at 5 characters/second. A quote-copying analysis
@@ -245,6 +289,7 @@ def lowered_output_tokens(requested: int, message: str) -> int | None:
 if os.environ.get("TIDEMARK_TEST_MODE", "").strip() == "1":
     require_isolated_path(settings.data_dir)
     require_isolated_path(settings.vault_path)
+    require_isolated_path(settings.models_dir)
 
 FALLBACK_CATEGORY_PATH = os.environ.get("TIDEMARK_FALLBACK_PATH", "待归类").strip(" /") or "待归类"
 

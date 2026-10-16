@@ -57,6 +57,10 @@ func testResourceBundleIsFoundInPackagedAndDevelopmentLayouts() throws {
         "打包后的 App 必须从 Contents/Resources 取资源包"
     )
     try expect(packaged?.url(forResource: "InstallDependencies", withExtension: "command") != nil, "资源包内必须能找到安装脚本")
+    try expect(
+        packaged?.url(forResource: "InstallLocalSpeechModel", withExtension: "command") != nil,
+        "资源包内必须能找到本机转写模型的下载脚本"
+    )
 
     let buildDirectory = root.appending(path: "release")
     try makeResourceBundle(in: buildDirectory)
@@ -76,7 +80,9 @@ func testMissingResourceBundleIsNil() throws {
 private func makeResourceBundle(in directory: URL) throws {
     let bundle = directory.appending(path: AppResources.bundleName)
     try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
-    try Data("#!/bin/zsh\n".utf8).write(to: bundle.appending(path: "InstallDependencies.command"))
+    for script in ["InstallDependencies.command", "InstallLocalSpeechModel.command"] {
+        try Data("#!/bin/zsh\n".utf8).write(to: bundle.appending(path: script))
+    }
 }
 
 private func unwrap<T>(_ value: T?, _ message: String) throws -> T {

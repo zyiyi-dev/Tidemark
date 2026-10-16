@@ -58,12 +58,67 @@ def test_structured_transcript_roundtrips_segments(tmp_path: Path) -> None:
 def test_download_checkpoint_requires_matching_source_and_audio_digest(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     store.audio_path.write_bytes(b"audio")
-    store.save_download(SOURCE_URL, VideoMetadata(SOURCE_URL, "https://www.douyin.com/video/123", video_id="123"))
+    store.save_download(
+        SOURCE_URL, VideoMetadata(SOURCE_URL, "https://www.douyin.com/video/123", video_id="123"), audio=True
+    )
 
-    assert store.load_download(SOURCE_URL).video_id == "123"
+    restored = store.load_download(SOURCE_URL)
+    assert restored.metadata.video_id == "123"
+    assert restored.covers(transcript=True, video=False)
+    assert not restored.covers(transcript=True, video=True)
     assert store.load_download("https://v.douyin.com/other") is None
     store.audio_path.write_bytes(b"changed")
-    assert store.load_download(SOURCE_URL) is None
+    assert not store.load_download(SOURCE_URL).covers(transcript=True, video=False)
+
+
+def test_download_checkpoint_keeps_the_picture_and_drops_it_when_changed(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    video = store.work_dir / "video.mkv"
+    video.write_bytes(b"picture")
+    metadata = VideoMetadata(SOURCE_URL, "https://www.youtube.com/watch?v=a", video_id="youtube:a")
+    # Creator subtitles stood in for the audio, so only the picture was kept.
+    store.save_download(SOURCE_URL, metadata, audio=False, video_path=video)
+
+    restored = store.load_download(SOURCE_URL)
+    assert restored.video_path == video
+    assert restored.covers(transcript=False, video=True)
+    assert not restored.covers(transcript=True, video=True)
+    video.write_bytes(b"other")
+    assert store.load_download(SOURCE_URL).video_path is None
+
+    store.discard_kept_video()
+    assert not video.exists()
+
+
+@pytest.mark.parametrize("name", ["source.mkv", "video.txt", "../video.mkv"])
+def test_download_checkpoint_refuses_a_picture_outside_the_kept_names(tmp_path: Path, name: str) -> None:
+    store = make_store(tmp_path)
+    video = store.work_dir / name
+    video.write_bytes(b"picture")
+    with pytest.raises(ValueError):
+        store.save_download(SOURCE_URL, VideoMetadata(SOURCE_URL, SOURCE_URL, video_id="1"), audio=False, video_path=video)
+
+
+def test_visual_checkpoint_belongs_to_its_transcript_and_merges_in_time_order(tmp_path: Path) -> None:
+    from app.models import VISUAL_SPEAKER, VisualFinding, VisualReading
+
+    store = make_store(tmp_path)
+    spoken = TranscriptionResult(
+        text="先看代码\n然后运行",
+        segments=[TranscriptSegment("s1", 0, 4000, "先看代码"), TranscriptSegment("s2", 9000, 12000, "然后运行")],
+    )
+    store.save_transcription(spoken)
+    reading = VisualReading(
+        findings=[VisualFinding("v1", 0, 9000, "代码", "print('hi')")], shots=3, looks=1, input_tokens=900
+    )
+    store.save_visual(spoken.text, reading)
+
+    assert store.load_visual(spoken) == reading
+    assert store.load_visual(TranscriptionResult.from_text("别的转写")) is None
+    material = store.load_material()
+    assert [segment.segment_id for segment in material.segments] == ["s1", "v1", "s2"]
+    assert material.segments[1].speaker == VISUAL_SPEAKER
+    assert material.segments[1].text == "代码：print('hi')"
 
 
 def _loaders(store: JobCheckpointStore):

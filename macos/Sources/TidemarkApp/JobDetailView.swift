@@ -400,6 +400,18 @@ struct JobDetail: View {
     private var factValues: [String] {
         var result: [String] = []
         if let category = job.category { result.append("归档 \(category)") }
+        switch job.details?.transcriptSource {
+        case "subtitles": result.append("用作者字幕")
+        case "cloud": result.append("云端转写")
+        case "qwen3": result.append("本机 Qwen3-ASR 转写")
+        case "apple": result.append("本机 Apple 转写")
+        default: break
+        }
+        if let error = job.details?.visualError, !error.isEmpty {
+            result.append("画面理解未完成：\(error)")
+        } else if let findings = job.details?.visualFindings {
+            result.append(findings > 0 ? "画面补充 \(findings) 条" : "画面无需补充")
+        }
         if job.details?.reviewUsed == true {
             result.append(reviewStatusChip(job.details?.reviewStatus))
         } else if job.details?.reviewUsed == false {

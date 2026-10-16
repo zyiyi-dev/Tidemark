@@ -256,9 +256,11 @@ class _ParentBootstrap:
     vault_index_enabled: bool
     vault_metadata_context_enabled: bool
     vault_context_enabled: bool
-    download_method: str
-    download_fallback_enabled: bool
     note_evidence_enabled: bool
+    asr_engine: str
+    video_understanding_enabled: bool
+    models_dir: str
+    speech_helper_path: str
 
 
 # Every field the App's BackendBootstrapPayload sends. App and worker ship in
@@ -277,11 +279,14 @@ _BOOTSTRAP_FIELD_TYPES: dict[str, type] = {
     "vault_index_enabled": bool,
     "vault_metadata_context_enabled": bool,
     "vault_context_enabled": bool,
-    "download_method": str,
-    "download_fallback_enabled": bool,
     "note_evidence_enabled": bool,
+    "asr_engine": str,
+    "video_understanding_enabled": bool,
+    "models_dir": str,
+    "speech_helper_path": str,
 }
-_BOOTSTRAP_NONEMPTY_FIELDS = ("data_dir", "vault_path", "category_manifest", "fallback_path")
+_BOOTSTRAP_NONEMPTY_FIELDS = ("data_dir", "vault_path", "category_manifest", "fallback_path", "models_dir")
+_ASR_ENGINES = ("cloud", "qwen3", "apple")
 
 
 def _parent_bootstrap(payload: Any) -> _ParentBootstrap:
@@ -295,8 +300,8 @@ def _parent_bootstrap(payload: Any) -> _ParentBootstrap:
         raise SystemExit("macOS App 启动配置无效")
     if not 1024 <= payload["port"] <= 65535:
         raise SystemExit("本地服务端口无效")
-    if payload["download_method"] not in {"browser", "yt_dlp"}:
-        raise SystemExit("视频下载方式无效")
+    if payload["asr_engine"] not in _ASR_ENGINES:
+        raise SystemExit("转写引擎无效")
     return _ParentBootstrap(**{name: payload[name] for name in _BOOTSTRAP_FIELD_TYPES})
 
 
@@ -311,13 +316,15 @@ def _export_parent_environment(bootstrap: _ParentBootstrap) -> None:
         "1" if bootstrap.vault_metadata_context_enabled else "0"
     )
     os.environ["TIDEMARK_VAULT_CONTEXT_ENABLED"] = "1" if bootstrap.vault_context_enabled else "0"
-    os.environ["TIDEMARK_DOWNLOAD_METHOD"] = bootstrap.download_method
-    os.environ["TIDEMARK_DOWNLOAD_FALLBACK_ENABLED"] = (
-        "1" if bootstrap.download_fallback_enabled else "0"
-    )
     os.environ["TIDEMARK_NOTE_EVIDENCE_ENABLED"] = (
         "1" if bootstrap.note_evidence_enabled else "0"
     )
+    os.environ["TIDEMARK_ASR_ENGINE"] = bootstrap.asr_engine
+    os.environ["TIDEMARK_VIDEO_UNDERSTANDING_ENABLED"] = (
+        "1" if bootstrap.video_understanding_enabled else "0"
+    )
+    os.environ["TIDEMARK_MODELS_DIR"] = bootstrap.models_dir
+    os.environ["TIDEMARK_SPEECH_HELPER"] = bootstrap.speech_helper_path
 
 
 def _bootstrap_from_parent() -> None:

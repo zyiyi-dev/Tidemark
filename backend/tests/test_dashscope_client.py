@@ -606,3 +606,44 @@ async def test_asr_polling_tolerates_two_bad_statuses_and_clears_the_task_only_o
         with pytest.raises(DashScopeError, match=error):
             await DashScopeClient("test-key")._poll_task(Poller(), "task", progress=progress)
     assert ("asr_task_id" in details) is keeps_task
+
+
+@pytest.mark.parametrize(
+    ("language", "sent"),
+    [("zh-Hans", "zh"), ("en", "en"), ("ja_JP", "ja"), ("", None), ("sv", None)],
+)
+def test_asr_hint_is_the_spoken_language_the_model_lists(language: str, sent: str | None) -> None:
+    parameters = DashScopeClient._build_asr_payload("oss://bucket/audio.mp3", language)["parameters"]
+    # A language the model does not list is left out, so the service detects it.
+    assert parameters.get("language") == sent
+
+
+@pytest.mark.asyncio
+async def test_look_sends_images_to_the_vision_model_unstreamed(generation_http) -> None:
+    reply = {
+        "output": {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": [{"text": "{\"readings\": []}"}]}}]},
+        "usage": {"input_tokens": 1200, "output_tokens": 40},
+    }
+    http, _slept = generation_http(httpx.Response(200, json=reply))
+    messages = [{"role": "user", "content": [{"text": "镜头 1"}, {"image": "data:image/jpeg;base64,AAAA"}]}]
+
+    text, usage = await DashScopeClient("sk-test-abcdefghijklmnopqrstuvwxyz").look(messages, max_tokens=900)
+
+    assert text == "{\"readings\": []}"
+    assert (usage.input_tokens, usage.output_tokens) == (1200, 40)
+    (request,) = http.requests
+    assert request["url"].endswith("/services/aigc/multimodal-generation/generation")
+    assert request["json"]["model"] == settings.vision_model
+    assert request["json"]["input"]["messages"] == messages
+    assert request["json"]["parameters"]["enable_thinking"] is False
+    assert request["json"]["parameters"]["max_tokens"] == 900
+    assert "X-DashScope-SSE" not in request["headers"]
+
+
+@pytest.mark.asyncio
+async def test_a_retired_vision_model_says_how_to_go_on(generation_http) -> None:
+    generation_http(httpx.Response(400, json={"code": "InvalidParameter", "message": "Model not exist."}))
+
+    with pytest.raises(DashScopeError, match="已不可用。请在设置中关闭视频理解") as caught:
+        await DashScopeClient("sk-test-abcdefghijklmnopqrstuvwxyz").look([], max_tokens=10)
+    assert caught.value.kind == "model_unavailable"

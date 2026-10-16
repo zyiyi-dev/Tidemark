@@ -92,26 +92,27 @@ extension AppState {
         }
         startupPhase = .starting
         do {
-            let launchDownloadMethod = downloadMethod
-            let launchDownloadFallbackEnabled = downloadFallbackEnabled
+            let launchTranscriptionEngine = transcriptionEngine
+            let launchVideoUnderstandingEnabled = videoUnderstandingEnabled
             let launchNoteEvidenceEnabled = noteEvidenceEnabled
             let started = try await backend.start(configuration: BackendLaunchConfiguration(
                 profile: profile,
                 dataDirectory: workspaceStore.dataDirectory(for: profile),
                 manifestURL: workspaceStore.manifestURL(for: profile),
                 runtimeDirectory: workspaceStore.runtimeDirectory(),
+                modelsDirectory: workspaceStore.modelsDirectory(),
                 credentials: credentials,
-                downloadMethod: launchDownloadMethod,
-                downloadFallbackEnabled: launchDownloadFallbackEnabled,
+                transcriptionEngine: launchTranscriptionEngine,
+                videoUnderstandingEnabled: launchVideoUnderstandingEnabled,
                 noteEvidenceEnabled: launchNoteEvidenceEnabled
             ))
             guard epoch == sessionEpoch else { return false }
             health = started
-            if downloadMethod != launchDownloadMethod || downloadFallbackEnabled != launchDownloadFallbackEnabled {
-                try await api.updateDownloadSettings(
-                    method: downloadMethod,
-                    fallbackEnabled: downloadFallbackEnabled
-                )
+            if transcriptionEngine != launchTranscriptionEngine {
+                try await api.updateTranscriptionEngine(transcriptionEngine)
+            }
+            if videoUnderstandingEnabled != launchVideoUnderstandingEnabled {
+                try await api.updateVideoUnderstandingEnabled(videoUnderstandingEnabled)
             }
             if noteEvidenceEnabled != launchNoteEvidenceEnabled {
                 try await api.updateNoteEvidenceEnabled(noteEvidenceEnabled)
@@ -202,7 +203,6 @@ extension AppState {
         }.value
     }
 
-    /// Re-runs the readiness decision after the user fixed a prerequisite.
     func retryStartup() async {
         await reevaluateReadiness()
     }

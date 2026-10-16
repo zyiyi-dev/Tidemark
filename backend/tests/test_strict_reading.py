@@ -69,7 +69,9 @@ def test_bootstrap_null_field_fails(tmp_path: Path, field: str) -> None:
         ("data_dir", 1),
         ("vault_index_enabled", 1),
         ("vault_context_enabled", "false"),
-        ("download_fallback_enabled", "false"),
+        ("video_understanding_enabled", "false"),
+        ("asr_engine", 0),
+        ("models_dir", 1),
         ("note_evidence_enabled", 0),
         ("model_configs", []),
         ("firecrawl_api_key", 0),
@@ -255,9 +257,21 @@ def test_download_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> Non
     store = _store(tmp_path)
     store.audio_path.write_bytes(b"audio")
     url = "https://v.douyin.com/a/"
-    store.save_download(url, VideoMetadata(url, url, "标题", "简介", "作者", "20260101", "v1"))
+    store.save_download(url, VideoMetadata(url, url, "标题", "简介", "作者", "20260101", "v1"), audio=True)
     fields = _assert_each_missing_field_voids(store.download_result_path, lambda: store.load_download(url))
     assert ("metadata", "canonical_url") in fields
+    assert ("video_sha256",) in fields
+
+
+def test_visual_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> None:
+    from app.models import TranscriptionResult, VisualFinding, VisualReading
+
+    store = _store(tmp_path)
+    spoken = TranscriptionResult.from_text("转写")
+    store.save_visual(spoken.text, VisualReading(findings=[VisualFinding("v1", 0, 1000, "屏幕文字", "标题")]))
+    fields = _assert_each_missing_field_voids(store.visual_path, lambda: store.load_visual(spoken))
+    assert ("findings", 0, "kind") in fields
+    assert ("error",) in fields
 
 
 def test_structured_transcript_missing_any_field_is_ignored(tmp_path: Path) -> None:
@@ -363,6 +377,30 @@ def test_version_2_upgrade_renames_only_the_old_writing_stage_label(tmp_path: Pa
 
     assert database.get_job("old")["stage"] == "生成知识文章"
     assert database.get_job("other")["stage"] == "联网核实 按 Skill 生成知识文章"
+
+
+def test_version_3_upgrade_renames_only_the_old_download_stage_label(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.database import SCHEMA, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+        for job_id, stage in (("old", "下载抖音音频"), ("other", "等待下载")):
+            conn.execute(
+                "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
+                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, 't0', 't0')",
+                (job_id, stage),
+            )
+        conn.execute("PRAGMA user_version=3")
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    assert database.get_job("old")["stage"] == "获取抖音视频"
+    assert database.get_job("other")["stage"] == "等待下载"
 
 
 def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path) -> None:

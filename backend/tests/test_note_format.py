@@ -7,6 +7,14 @@ import pytest
 from app.models import Analysis
 from app.note_format import NoteFormatter
 from app.note_markdown import load_yaml_mapping, split_frontmatter_block
+from app.note_quality_warnings import (
+    content_unresolved_warnings,
+    extract_quality_warnings,
+    humanize_quality_warnings,
+    insert_quality_warning,
+    remove_quality_warnings,
+)
+from app.note_unverified import apply_unverified_callouts
 
 
 CONTENT_LIMITATION = "重要证据局限：最低缴费年限政策进展"
@@ -85,7 +93,7 @@ UNVERIFIED_99 = "> [!warning] 未核实\n> “准确率为 99%”与查到的来
 
 def test_unverified_mark_becomes_one_callout_for_marked_claim() -> None:
     marked = VALID.replace("正文内容。", "准确率为 99%（未核实）。")
-    result = NoteFormatter.apply_unverified_callouts(marked, ["准确率为 99%"])
+    result = apply_unverified_callouts(marked, ["准确率为 99%"])
     assert "（未核实）" not in result
     assert result.count("[!warning] 未核实") == 1
     assert "准确率为 99%。\n\n" + UNVERIFIED_99 + "\n\n## 总结" in result
@@ -102,7 +110,7 @@ def test_unverified_mark_becomes_one_callout_for_marked_claim() -> None:
 )
 def test_unverified_mark_after_sentence_end_is_not_warned_twice(sentence: str) -> None:
     markdown = VALID.replace("正文内容。", sentence)
-    result = NoteFormatter.apply_unverified_callouts(markdown, ["准确率为 99%"])
+    result = apply_unverified_callouts(markdown, ["准确率为 99%"])
     assert "未核实）" not in result and "(未核实)" not in result
     assert result.count("[!warning] 未核实") == 1
     assert "准确率为 99%" in result.split("[!warning] 未核实", 1)[1]
@@ -110,10 +118,10 @@ def test_unverified_mark_after_sentence_end_is_not_warned_twice(sentence: str) -
 
 def test_unverified_callout_is_idempotent_with_repeated_claim() -> None:
     markdown = VALID.replace("正文内容。", "准确率为 99%。\n准确率为 99%。")
-    once = NoteFormatter.apply_unverified_callouts(markdown, ["准确率为 99%"])
+    once = apply_unverified_callouts(markdown, ["准确率为 99%"])
     assert "准确率为 99%。\n准确率为 99%。\n\n" + UNVERIFIED_99 in once
     assert once.count("[!warning] 未核实") == 1
-    assert NoteFormatter.apply_unverified_callouts(once, ["准确率为 99%"]) == once
+    assert apply_unverified_callouts(once, ["准确率为 99%"]) == once
 
 def test_core_summary_allows_short_content_without_padding() -> None:
     too_short = VALID.replace("> - 要点三\n", "")
@@ -261,7 +269,7 @@ def test_topic_tags_containing_source_words_are_kept_but_source_tags_are_rejecte
     assert NoteFormatter.validate_markdown(kept) == []
     for source in ("抖音", "视频", "字幕", "Douyin"):
         rejected = VALID.replace("tags: [人工智能, 工作流, 知识管理]", f"tags: [人工智能, 工作流, {source}]")
-        assert "YAML tags 不得使用抖音、视频或字幕等来源标签" in NoteFormatter.validate_markdown(rejected)
+        assert "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签" in NoteFormatter.validate_markdown(rejected)
 
 
 def test_local_repair_replaces_scalar_and_multiline_invalid_tags_without_duplicate_key() -> None:
@@ -485,7 +493,7 @@ def test_successful_note_rejects_unresolved_warning_callout() -> None:
     assert "成功笔记不得包含待核实项" in errors
 
 def test_only_content_limitations_are_written_to_final_body() -> None:
-    warned = NoteFormatter.insert_quality_warning(
+    warned = insert_quality_warning(
         VALID,
         [
             CONTENT_LIMITATION,
@@ -500,7 +508,7 @@ def test_only_content_limitations_are_written_to_final_body() -> None:
     assert "没有返回有效 JSON" not in warned
     assert "未搜索：没有找到可追溯来源" not in warned
     assert "归档目录“Java”仍需人工复核" not in warned
-    assert NoteFormatter.extract_quality_warnings(warned) == [CONTENT_LIMITATION]
+    assert extract_quality_warnings(warned) == [CONTENT_LIMITATION]
     assert NoteFormatter.validate_markdown(warned) == []
 
 def test_pending_warning_and_inline_links_are_repaired_locally() -> None:
@@ -852,37 +860,37 @@ def test_validation_rejects_bare_and_autolink_urls_in_body() -> None:
 
 
 def test_quality_warning_insertion_merges_existing_blocks_idempotently() -> None:
-    first = NoteFormatter.insert_quality_warning(VALID, [CONTENT_LIMITATION])
-    duplicated = NoteFormatter.insert_quality_warning(
+    first = insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    duplicated = insert_quality_warning(
         first,
         [CONTENT_LIMITATION, CONTENT_CONFLICT],
     )
 
     assert duplicated.count("> [!warning] 质量提示") == 1
-    assert NoteFormatter.extract_quality_warnings(duplicated) == [
+    assert extract_quality_warnings(duplicated) == [
         CONTENT_LIMITATION,
         CONTENT_CONFLICT,
     ]
 
 
 def test_quality_warning_remove_insert_roundtrip_keeps_single_blank() -> None:
-    canonical = NoteFormatter.insert_quality_warning(VALID, [CONTENT_LIMITATION])
-    stripped = NoteFormatter.remove_quality_warnings(canonical)
+    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    stripped = remove_quality_warnings(canonical)
 
     assert "[!warning] 质量提示" not in stripped
     assert "> - 要点三\n\n## 正文" in stripped
-    assert NoteFormatter.insert_quality_warning(stripped, [CONTENT_LIMITATION]) == canonical
+    assert insert_quality_warning(stripped, [CONTENT_LIMITATION]) == canonical
 
 
 def test_quality_warning_roundtrip_normalizes_extra_blank_line() -> None:
-    canonical = NoteFormatter.insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION])
     spaced = canonical.replace(
         "> - 要点三\n\n> [!warning] 质量提示",
         "> - 要点三\n\n\n> [!warning] 质量提示",
     )
     assert "\n\n\n> [!warning]" in spaced
-    assert NoteFormatter.insert_quality_warning(
-        NoteFormatter.remove_quality_warnings(spaced), [CONTENT_LIMITATION]
+    assert insert_quality_warning(
+        remove_quality_warnings(spaced), [CONTENT_LIMITATION]
     ) == canonical
 
 
@@ -897,10 +905,10 @@ def test_quality_warning_stops_at_unquoted_blank_line() -> None:
         ),
     )
 
-    assert NoteFormatter.extract_quality_warnings(markdown) == [
+    assert extract_quality_warnings(markdown) == [
         CONTENT_LIMITATION
     ]
-    cleaned = NoteFormatter.remove_quality_warnings(markdown)
+    cleaned = remove_quality_warnings(markdown)
     assert "[!warning] 质量提示" not in cleaned
     assert "> 这是独立的普通引用，不属于质量提示。" in cleaned
 
@@ -916,7 +924,7 @@ def test_quality_warning_removal_preserves_following_quote_block_without_blank()
         ),
     )
 
-    cleaned = NoteFormatter.remove_quality_warnings(markdown)
+    cleaned = remove_quality_warnings(markdown)
     assert "[!warning] 质量提示" not in cleaned
     assert "> 这是普通引用，不该被吞。" in cleaned
 
@@ -936,9 +944,9 @@ def test_quality_warning_two_blocks_merge_into_one() -> None:
         ),
     )
 
-    merged = NoteFormatter.insert_quality_warning(markdown, [first])
+    merged = insert_quality_warning(markdown, [first])
     assert merged.count("> [!warning] 质量提示") == 1
-    assert NoteFormatter.extract_quality_warnings(merged) == [first, second]
+    assert extract_quality_warnings(merged) == [first, second]
 
 
 def test_quality_warning_corrupted_block_leaves_orphan_lines_untouched() -> None:
@@ -952,8 +960,8 @@ def test_quality_warning_corrupted_block_leaves_orphan_lines_untouched() -> None
         ),
     )
 
-    assert NoteFormatter.extract_quality_warnings(markdown) == []
-    cleaned = NoteFormatter.remove_quality_warnings(markdown)
+    assert extract_quality_warnings(markdown) == []
+    cleaned = remove_quality_warnings(markdown)
     assert "正文行" in cleaned
     assert "> - 孤儿子弹" in cleaned
 
@@ -973,8 +981,8 @@ def test_quality_warning_insertion_without_abstract_keeps_warnings_at_head() -> 
         f"> [!warning] 质量提示\n> - {CONTENT_LIMITATION}\n\n## 正文",
     )
 
-    result = NoteFormatter.insert_quality_warning(markdown, [CONTENT_CONFLICT])
-    assert NoteFormatter.extract_quality_warnings(result) == [CONTENT_LIMITATION, CONTENT_CONFLICT]
+    result = insert_quality_warning(markdown, [CONTENT_CONFLICT])
+    assert extract_quality_warnings(result) == [CONTENT_LIMITATION, CONTENT_CONFLICT]
     assert result.index("# 测试文章") < result.index("[!warning] 质量提示")
     assert result.index(CONTENT_LIMITATION) < result.index("## 正文")
     assert result.index(CONTENT_CONFLICT) < result.index("## 正文")
@@ -1250,7 +1258,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
 
 
 def test_quality_warning_normalization_deduplicates_visual_equivalents() -> None:
-    warned = NoteFormatter.insert_quality_warning(
+    warned = insert_quality_warning(
         VALID,
         [
             "  重要证据局限：准确率为 99%  ",
@@ -1259,7 +1267,7 @@ def test_quality_warning_normalization_deduplicates_visual_equivalents() -> None
         ],
     )
 
-    assert NoteFormatter.extract_quality_warnings(warned) == [
+    assert extract_quality_warnings(warned) == [
         "重要证据局限：准确率为 99%"
     ]
     assert warned.count("> - 重要证据局限：准确率为 99%") == 1
@@ -1268,13 +1276,13 @@ def test_quality_warning_normalization_deduplicates_visual_equivalents() -> None
         "## 正文",
         "> [!warning] 质量提示\n> 重要证据局限：这条自由文本也需要保留\n\n## 正文",
     )
-    assert NoteFormatter.extract_quality_warnings(freeform) == [
+    assert extract_quality_warnings(freeform) == [
         "重要证据局限：这条自由文本也需要保留"
     ]
 
 
 def test_quality_warnings_are_rewritten_for_readers() -> None:
-    rewritten = NoteFormatter.humanize_quality_warnings(
+    rewritten = humanize_quality_warnings(
         [
             "关键内容尚未完成核实：这是视频中关于薪资谈判的核心论据，但缺乏权威来源支持。",
             "evidence编号[1]对cu-7（校招薪资固定且无议价空间）的核实结果为 conflicted，"
@@ -1319,7 +1327,7 @@ def test_quality_warnings_are_rewritten_for_readers() -> None:
         "作者观点",
     ):
         assert token not in joined
-    assert rewritten == NoteFormatter.humanize_quality_warnings(rewritten)
+    assert rewritten == humanize_quality_warnings(rewritten)
 
 
 def test_content_warnings_keep_ordinary_words_and_drop_internal_ids() -> None:
@@ -1330,17 +1338,17 @@ def test_content_warnings_keep_ordinary_words_and_drop_internal_ids() -> None:
         "重要证据局限：这款手机通过了 Verified 认证",
         "公开来源与视频说法不一致：Critical Thinking 能提升收入",
     ):
-        assert NoteFormatter.humanize_quality_warnings([warning]) == [warning]
-        assert NoteFormatter.content_unresolved_warnings([warning]) == [warning]
+        assert humanize_quality_warnings([warning]) == [warning]
+        assert content_unresolved_warnings([warning]) == [warning]
 
-    cleaned = NoteFormatter.humanize_quality_warnings(
+    cleaned = humanize_quality_warnings(
         ["公开来源与视频说法不一致：cu-12（unit_id）与 ref_3 所述 content_units[2] 的续航不符"]
     )
     assert len(cleaned) == 1
     assert cleaned[0].startswith("公开来源与视频说法不一致：") and cleaned[0].endswith("的续航不符")
     for token in ("cu-12", "unit_id", "ref_3", "content_units", "（）", "请谨慎看待"):
         assert token not in cleaned[0]
-    assert cleaned == NoteFormatter.humanize_quality_warnings(cleaned)
+    assert cleaned == humanize_quality_warnings(cleaned)
 
 
 def test_finalize_strips_body_timecodes_and_keeps_yaml_times() -> None:
@@ -1427,7 +1435,7 @@ def test_unverified_claim_warns_body_sentence_once_skips_substring_and_abstract(
         "最终准确率为 99%以上。\n\n作者声称准确率为 99%。\n\n准确率为 99%。",
     )
 
-    result = NoteFormatter.apply_unverified_callouts(markdown, [claim])
+    result = apply_unverified_callouts(markdown, [claim])
     body = result.split("---", 2)[2]
 
     assert "> [!abstract] 核心摘要\n> 准确率为 99%。\n" in body

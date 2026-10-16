@@ -43,7 +43,7 @@ func testSubmitRejectsInvalidInputWithoutClearingOrRequesting() async throws {
     state.input = "没有链接"
     await state.submit()
     try expect(state.input == "没有链接", "无效输入必须保留")
-    try expect(state.banner?.message == "没有检测到有效的抖音链接。", "无链接时应给出明确原因")
+    try expect(state.banner?.message == "没有检测到有效的抖音、YouTube 或 B站链接。", "无链接时应给出明确原因")
 
     let tooMany = (1...21).map { "https://v.douyin.com/\($0)/" }.joined(separator: "\n")
     state.input = tooMany
@@ -1224,7 +1224,7 @@ func testDroppingSeveralItemsFeedsClawdEveryLink() async throws {
     }
     try expect(accepted, "可读的拖放必须接受")
     try expect(
-        DouyinInput.urls(in: fed).map(\.absoluteString) == ["https://v.douyin.com/one/", "https://v.douyin.com/two/"],
+        VideoLinkInput.urls(in: fed).map(\.absoluteString) == ["https://v.douyin.com/one/", "https://v.douyin.com/two/"],
         "一次拖入多项必须按顺序全部喂进去，实际：\(fed)"
     )
     try expect(
@@ -1249,7 +1249,7 @@ func testFeedingClawdFillsTheTrayUntilStart() async throws {
     state.health = readyHealthStatus()
 
     try expect(!state.feed("一段没有链接的文字"), "没有链接的内容不应喂进去")
-    try expect(state.fedLinks.isEmpty && state.banner?.message == "没有检测到有效的抖音链接。", "无链接时应说明原因")
+    try expect(state.fedLinks.isEmpty && state.banner?.message == "没有检测到有效的抖音、YouTube 或 B站链接。", "无链接时应说明原因")
     try expect(state.feed("看看这个 https://v.douyin.com/one/ 复制打开"), "分享文本里的链接应喂进去")
     try expect(state.feed("https://v.douyin.com/two/"), "可以接着喂第二条")
     try expect(state.feedings == 2, "每次喂成功都应让 Clawd 吃一口")

@@ -22,10 +22,10 @@ from app.checkpoints import (
     JobCheckpointStore,
     validate_work_dir,
 )
-from app.config import note_output, settings
+from app.config import note_output, processing, settings
 from app.dashscope_client import DashScopeClient
 from app.database import Database, db
-from app.downloader import DouyinDownloader
+from app.downloader import VideoDownloader
 from app.job_cleanup import JobCleanup, raise_if_cleanup_busy, work_dir_for_job
 from app.job_processor import (
     JobProcessor,
@@ -104,6 +104,8 @@ class StageLimiter:
         *,
         download: int | None = None,
         asr: int | None = None,
+        local_asr: int | None = None,
+        vision: int | None = None,
         organize: int | None = None,
         inflight: int | None = None,
     ) -> None:
@@ -112,6 +114,13 @@ class StageLimiter:
         )
         self.asr = asyncio.Semaphore(
             settings.asr_concurrency if asr is None else asr
+        )
+        # Recognition on this Mac keeps its CPU or Neural Engine busy.
+        self.local_asr = asyncio.Semaphore(
+            settings.local_asr_concurrency if local_asr is None else local_asr
+        )
+        self.vision = asyncio.Semaphore(
+            settings.vision_concurrency if vision is None else vision
         )
         self.organize = asyncio.Semaphore(
             settings.organize_concurrency if organize is None else organize
@@ -177,7 +186,7 @@ class JobManager:
         self._lifecycle_lock = asyncio.Lock()
         self._retention_task: asyncio.Task[None] | None = None
         self._instance_lock = ServiceInstanceLock(self.db.path.resolve().parent)
-        self.downloader = DouyinDownloader()
+        self.downloader = VideoDownloader()
         self.category_registry = CategoryRegistry(self.db, vault_path=vault_path)
         self.writer = VaultWriter(
             vault_path=self.category_registry.vault_path,
@@ -262,6 +271,8 @@ class JobManager:
         skipped: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
         jobs = []
+        # A job keeps the choice it was submitted under, through every retry.
+        details = {"video_understanding": processing.video_understanding_enabled}
         for url in urls:
             job_id = uuid.uuid4().hex
             temp_dir = self.jobs_root / job_id
@@ -269,7 +280,7 @@ class JobManager:
                 validate_work_dir(self.jobs_root, temp_dir, expected_job_id=job_id)
                 temp_dir.mkdir(parents=True, exist_ok=False)
                 job, duplicate = self.db.create_job_if_available(
-                    job_id, url, str(temp_dir)
+                    job_id, url, str(temp_dir), details
                 )
             except (sqlite3.Error, OSError, CheckpointPathError) as exc:
                 with suppress(OSError):

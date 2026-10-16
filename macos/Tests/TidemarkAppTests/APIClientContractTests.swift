@@ -223,37 +223,25 @@ func testAPIResponses() async throws {
     try expect(acknowledge.httpMethod == "POST", "去掉警告方法错误")
     try expect(acknowledged.id == "job-1" && acknowledged.unresolvedCount == 0, "去掉警告后应解码更新后的任务")
 
-    let downloadMethodOnly = CapturedHTTPRequest()
+    let engineRequest = CapturedHTTPRequest()
     MockURLProtocol.handler = { request in
-        downloadMethodOnly.store(request)
-        return (response(for: request), [Data(#"{"download_method":"yt_dlp","download_fallback_enabled":true}"#.utf8)])
+        engineRequest.store(request)
+        return (response(for: request), [Data(#"{"asr_engine":"qwen3"}"#.utf8)])
     }
-    try await client.updateDownloadSettings(method: .ytDlp)
-    try expect(downloadMethodOnly.urlPath == "/api/settings/download-method", "下载方式设置路径错误")
-    try expect(downloadMethodOnly.httpMethod == "POST", "下载方式设置必须使用 POST")
-    try expect(downloadMethodOnly.jsonFields["download_method"] as? String == "yt_dlp", "下载方式设置必须传后端约定值")
-    try expect(!downloadMethodOnly.jsonFields.keys.contains("download_fallback_enabled"), "只改下载方式不得发送后备开关")
+    try await client.updateTranscriptionEngine(.qwen3)
+    try expect(engineRequest.urlPath == "/api/settings/asr-engine", "转写方式设置路径错误")
+    try expect(engineRequest.httpMethod == "POST", "转写方式设置必须使用 POST")
+    try expect(engineRequest.jsonFields["asr_engine"] as? String == "qwen3", "转写方式设置必须传后端约定值")
 
-    let downloadFallbackOnly = CapturedHTTPRequest()
+    let visionRequest = CapturedHTTPRequest()
     MockURLProtocol.handler = { request in
-        downloadFallbackOnly.store(request)
-        return (response(for: request), [Data(#"{"download_method":"yt_dlp","download_fallback_enabled":false}"#.utf8)])
+        visionRequest.store(request)
+        return (response(for: request), [Data(#"{"video_understanding_enabled":true}"#.utf8)])
     }
-    try await client.updateDownloadSettings(fallbackEnabled: false)
-    try expect(downloadFallbackOnly.urlPath == "/api/settings/download-method", "下载后备设置路径错误")
-    try expect(downloadFallbackOnly.httpMethod == "POST", "下载后备设置必须使用 POST")
-    try expect(downloadFallbackOnly.jsonFields["download_fallback_enabled"] as? Bool == false, "下载后备设置必须传布尔开关")
-    try expect(!downloadFallbackOnly.jsonFields.keys.contains("download_method"), "只改后备开关不得发送下载方式")
-
-    let downloadSettings = CapturedHTTPRequest()
-    MockURLProtocol.handler = { request in
-        downloadSettings.store(request)
-        return (response(for: request), [Data(#"{"download_method":"yt_dlp","download_fallback_enabled":false}"#.utf8)])
-    }
-    try await client.updateDownloadSettings(method: .ytDlp, fallbackEnabled: false)
-    try expect(downloadSettings.urlPath == "/api/settings/download-method", "启动后对账下载设置路径错误")
-    try expect(downloadSettings.jsonFields["download_method"] as? String == "yt_dlp", "对账必须传后端约定下载方式")
-    try expect(downloadSettings.jsonFields["download_fallback_enabled"] as? Bool == false, "对账必须传当前后备开关")
+    try await client.updateVideoUnderstandingEnabled(true)
+    try expect(visionRequest.urlPath == "/api/settings/video-understanding", "视频理解设置路径错误")
+    try expect(visionRequest.httpMethod == "POST", "视频理解设置必须使用 POST")
+    try expect(visionRequest.jsonFields["video_understanding_enabled"] as? Bool == true, "视频理解设置必须传布尔开关")
 
     let evidenceRequest = CapturedHTTPRequest()
     MockURLProtocol.handler = { request in

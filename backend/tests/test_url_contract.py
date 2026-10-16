@@ -1,6 +1,6 @@
 """Python 端的分享文案链接提取；两端共用的规则样例在 test_cross_language_contracts。"""
 
-from app.security import extract_douyin_urls
+from app.security import extract_video_urls
 
 
 def test_markdown_share_link_extracts_only_the_link_destination() -> None:
@@ -10,7 +10,7 @@ def test_markdown_share_link_extracts_only_the_link_destination() -> None:
         "复制此链接，打开Dou音搜索，直接观看视频！"
     )
 
-    assert extract_douyin_urls(text) == ["https://v.douyin.com/SampleLink01/"]
+    assert extract_video_urls(text) == ["https://v.douyin.com/SampleLink01/"]
 
 
 def test_plain_share_texts_extract_short_links_in_order() -> None:
@@ -27,17 +27,34 @@ def test_plain_share_texts_extract_short_links_in_order() -> None:
         "https://v.douyin.com/SampleLink03/ 复制此链接，打开Dou音搜索，直接观看视频！"
     )
 
-    assert extract_douyin_urls(onboarding) == ["https://v.douyin.com/Sample-Link02/"]
-    assert extract_douyin_urls(gateway) == ["https://v.douyin.com/SampleLink03/"]
-    assert extract_douyin_urls(onboarding + "\n" + gateway) == [
+    assert extract_video_urls(onboarding) == ["https://v.douyin.com/Sample-Link02/"]
+    assert extract_video_urls(gateway) == ["https://v.douyin.com/SampleLink03/"]
+    assert extract_video_urls(onboarding + "\n" + gateway) == [
         "https://v.douyin.com/Sample-Link02/",
         "https://v.douyin.com/SampleLink03/",
     ]
 
 
 def test_unparseable_url_candidates_are_skipped() -> None:
-    assert extract_douyin_urls("https://[douyin.com") == []
-    assert extract_douyin_urls("https://v.douyin.com\u2100x/a") == []
-    assert extract_douyin_urls("https://[douyin.com https://v.douyin.com/abc") == [
+    assert extract_video_urls("https://[douyin.com") == []
+    assert extract_video_urls("https://v.douyin.com\u2100x/a") == []
+    assert extract_video_urls("https://[douyin.com https://v.douyin.com/abc") == [
         "https://v.douyin.com/abc"
     ]
+
+
+def test_youtube_and_bilibili_share_texts_extract_their_links() -> None:
+    bilibili = "【示例教程：从零开始-哔哩哔哩】 https://b23.tv/AbCdEf1"
+    youtube = "看看这个 https://youtu.be/dQw4w9WgXcQ?si=Sample 和 https://www.youtube.com/watch?v=abc123DEF45"
+    desktop = "https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333.1007"
+
+    assert extract_video_urls(bilibili) == ["https://b23.tv/AbCdEf1"]
+    assert extract_video_urls(youtube) == [
+        "https://youtu.be/dQw4w9WgXcQ?si=Sample",
+        "https://www.youtube.com/watch?v=abc123DEF45",
+    ]
+    assert extract_video_urls(desktop) == [desktop]
+
+
+def test_lookalike_hosts_are_not_video_links() -> None:
+    assert extract_video_urls("https://youtube.com.example/watch?v=a https://notbilibili.com/video/1") == []

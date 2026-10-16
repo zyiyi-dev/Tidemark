@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from enum import StrEnum
 from urllib.parse import urlparse
 
 _NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
@@ -10,19 +11,45 @@ _NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
 # \x1c-\x1f are already in Python's \s; listing them makes ICU stop there too.
 URL_RE = re.compile(r"https?://[^\s\x1c-\x1f<>\"']+", re.IGNORECASE)
 TRAILING_PUNCTUATION = "。；，、！？!?,.;:)]}〉》」』"
-# Official Douyin public pages: short links live on v.douyin.com, and the
-# share hop is www.iesdouyin.com/share/video/<id> before www.douyin.com.
-DOUYIN_PUBLIC_DOMAINS = ("douyin.com", "iesdouyin.com")
+
+
+class VideoPlatform(StrEnum):
+    douyin = "douyin"
+    youtube = "youtube"
+    bilibili = "bilibili"
+
+
+# Each platform's public pages, with their subdomains. Douyin short links live
+# on v.douyin.com and share through www.iesdouyin.com/share/video/<id>; YouTube
+# shortens to youtu.be and Bilibili to b23.tv.
+PLATFORM_DOMAINS: dict[VideoPlatform, tuple[str, ...]] = {
+    VideoPlatform.douyin: ("douyin.com", "iesdouyin.com"),
+    VideoPlatform.youtube: ("youtube.com", "youtu.be"),
+    VideoPlatform.bilibili: ("bilibili.com", "b23.tv"),
+}
 
 
 def host_is(host: str, domain: str) -> bool:
-    """True when host is exactly domain or one of its subdomains."""
     return host == domain or host.endswith("." + domain)
 
 
-def is_douyin_public_host(host: str | None) -> bool:
+def video_platform_of_host(host: str | None) -> VideoPlatform | None:
     name = (host or "").lower()
-    return any(host_is(name, domain) for domain in DOUYIN_PUBLIC_DOMAINS)
+    for platform, domains in PLATFORM_DOMAINS.items():
+        if any(host_is(name, domain) for domain in domains):
+            return platform
+    return None
+
+
+def video_platform_of(url: str) -> VideoPlatform | None:
+    try:
+        return video_platform_of_host(urlparse(url).hostname)
+    except ValueError:
+        return None
+
+
+def is_douyin_public_host(host: str | None) -> bool:
+    return video_platform_of_host(host) is VideoPlatform.douyin
 
 
 _UNSAFE_URL_MARKERS = ("%0d", "%0a", "%00")
@@ -43,7 +70,6 @@ def _fetch_address_candidates(
 
 
 def forbidden_fetch_address_reason(address: str) -> str | None:
-    """Return a rejection reason if a resolved address must not be fetched."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
@@ -53,7 +79,7 @@ def forbidden_fetch_address_reason(address: str) -> str | None:
     return None
 
 
-def _accepted_douyin_url(match: str) -> str | None:
+def _accepted_video_url(match: str) -> str | None:
     candidate = match.split("](", 1)[0].rstrip(TRAILING_PUNCTUATION)
     try:
         parsed = urlparse(candidate)
@@ -67,16 +93,17 @@ def _accepted_douyin_url(match: str) -> str | None:
         return None
     if any(marker in candidate.lower() for marker in _UNSAFE_URL_MARKERS):
         return None
-    if not is_douyin_public_host(host):
+    if video_platform_of_host(host) is None:
         return None
     return candidate
 
 
-def extract_douyin_urls(text: str) -> list[str]:
+def extract_video_urls(text: str) -> list[str]:
+    """Public Douyin, YouTube and Bilibili links in ``text``, in order, without repeats."""
     urls: list[str] = []
     seen: set[str] = set()
     for match in URL_RE.findall(text):
-        candidate = _accepted_douyin_url(match)
+        candidate = _accepted_video_url(match)
         if candidate is None or candidate in seen:
             continue
         seen.add(candidate)

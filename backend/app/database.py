@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 CREATE INDEX IF NOT EXISTS idx_categories_status ON categories(status);
 """
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 SQLITE_CONNECT_TIMEOUT_SECONDS = 30
 _ACTIVE_STATUS_SQL = ",".join(f"'{status}'" for status in sorted(ACTIVE_STATUSES))
@@ -468,20 +468,25 @@ class Database:
 
     @classmethod
     def _insert_queued_job(
-        cls, conn: sqlite3.Connection, job_id: str, source_url: str, temp_dir: str
+        cls,
+        conn: sqlite3.Connection,
+        job_id: str,
+        source_url: str,
+        temp_dir: str,
+        details: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         row = conn.execute(
-            "INSERT INTO jobs (id, source_url, status, stage, temp_dir, created_at, updated_at) "
-            "VALUES (?, ?, 'queued', '等待处理', ?, ?, ?) RETURNING *",
-            (job_id, source_url, temp_dir, now, now),
+            "INSERT INTO jobs (id, source_url, status, stage, temp_dir, details_json, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', '等待处理', ?, ?, ?, ?) RETURNING *",
+            (job_id, source_url, temp_dir, json.dumps(details or {}, ensure_ascii=False), now, now),
         ).fetchone()
         if row is None:
             raise RuntimeError("任务创建失败")
         return cls._decode(row)
 
     def create_job_if_available(
-        self, job_id: str, source_url: str, temp_dir: str
+        self, job_id: str, source_url: str, temp_dir: str, details: dict[str, Any] | None = None
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """Atomically reject an active/succeeded duplicate URL or insert a queued job.
 
@@ -500,7 +505,7 @@ class Database:
             if duplicate is not None:
                 conn.commit()
                 return None, self._decode(duplicate)
-            job = self._insert_queued_job(conn, job_id, source_url, temp_dir)
+            job = self._insert_queued_job(conn, job_id, source_url, temp_dir, details)
             conn.commit()
         return job, None
 
@@ -598,7 +603,6 @@ class Database:
         """Finish only the still-owned cleanup claim; never overwrite newer state."""
         if cleanup_pending not in {0, 1}:
             raise ValueError("cleanup_pending must be 0 or 1 when finishing cleanup")
-        # Maintenance must not move a failed record to a new archival day.
         values = self._prepare_job_fields(
             {
                 "cleanup_pending": cleanup_pending,

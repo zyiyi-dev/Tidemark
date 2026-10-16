@@ -8,13 +8,16 @@ import ipaddress
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Awaitable, Callable, Iterable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, TypeVar
 from urllib.parse import urlparse, urlunparse
 
 import httpx
 
 from app.models import Evidence, SearchSource
 from app.redaction import register_runtime_secrets
+
+if TYPE_CHECKING:
+    from app.organizer_research import ResearchControl
 
 
 FIRECRAWL_API_ROOT = "https://api.firecrawl.dev/v2"
@@ -461,8 +464,7 @@ def relevant_text(text: str, needles: list[str]) -> bool:
     return False
 
 
-def finish_requested(control: Any | None) -> bool:
-    """`control` is an organizer_research.ResearchControl or None."""
+def finish_requested(control: ResearchControl | None) -> bool:
     return control is not None and (control.force_finish or control.finish_requested.is_set())
 
 

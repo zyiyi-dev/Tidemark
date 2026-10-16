@@ -163,16 +163,13 @@ private struct WorkbenchRoot: View {
         }
     }
 
-    /// Settings as a card floating over the workbench, kept inside the window
-    /// with a margin when the window is smaller.
+    /// Settings as a card floating over the workbench, sized to the window.
     private var settingsCard: some View {
         GeometryReader { proxy in
             let shape = RoundedRectangle(cornerRadius: Theme.settingsCardCornerRadius, style: .continuous)
+            let size = Theme.settingsCardSize(in: proxy.size)
             SettingsView()
-                .frame(
-                    width: min(Theme.settingsCardWidth, proxy.size.width - 2 * Theme.settingsCardMargin),
-                    height: min(Theme.settingsCardHeight, proxy.size.height - 2 * Theme.settingsCardMargin)
-                )
+                .frame(width: size.width, height: size.height)
                 .clipShape(shape)
                 .overlay { shape.strokeBorder(Theme.line) }
                 .shadow(color: Theme.settingsCardShadow, radius: Theme.settingsCardShadowRadius, y: Theme.settingsCardShadowY)

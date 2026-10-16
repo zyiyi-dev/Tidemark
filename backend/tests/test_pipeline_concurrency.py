@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.database import Database
+from app.downloader import DownloadResult
 from app.models import Analysis, OrganizedNote, Usage, VideoMetadata
 from app.pipeline import STOPPED_MESSAGE, JobManager, StageLimiter
 from tests.fakes import FakeRuntimeCredentials, FakeWriter, fake_transcriber, make_pipeline_job
@@ -42,7 +43,9 @@ def make_manager(tmp_path: Path, monkeypatch=None, *, client=InstantClient, down
 def write_audio(source_url: str, work_dir: Path, video_id: str):
     audio = work_dir / "audio.mp3"
     audio.write_bytes(b"audio")
-    return VideoMetadata(source_url, source_url, title="标题", video_id=video_id), audio
+    return DownloadResult(
+        VideoMetadata(source_url, source_url, title="标题", video_id=video_id), audio_path=audio, language="zh"
+    )
 
 
 @pytest.mark.asyncio
@@ -114,7 +117,7 @@ async def test_third_job_downloads_while_two_are_polling_asr(tmp_path: Path, mon
             return "字幕", Usage(asr_seconds=1)
 
     class CountingDownloader:
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             state["downloads"] += 1
             if state["downloads"] >= 3:
                 third_download.set()
@@ -137,7 +140,7 @@ async def test_job_waiting_for_download_slot_stays_queued_cancellable_and_stoppa
     downloads = 0
 
     class BlockingDownloader:
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             nonlocal downloads
             downloads += 1
             first_started.set()
@@ -173,7 +176,7 @@ async def test_redownload_after_unusable_checkpoint_holds_a_download_slot(tmp_pa
     held: list[bool] = []
 
     class Downloader:
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             held.append(manager.stages.download._value < initial_slots)
             # No video id: the download checkpoint is saved but never accepted on resume.
             return write_audio(source_url, work_dir, "")
@@ -220,7 +223,7 @@ async def test_stop_fails_a_processing_job_and_frees_its_worker_and_slots(tmp_pa
             await asyncio.Event().wait()
 
     class Downloader:
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             return write_audio(source_url, work_dir, source_url.rsplit("/", 1)[-1])
 
     client = fake_transcriber(transcript="字幕", asr_seconds=1)

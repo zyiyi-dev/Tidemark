@@ -472,6 +472,8 @@ final class WorkspaceStore: Sendable {
     }
 
     func manifestURL(for profile: WorkspaceProfile) -> URL { dataDirectory(for: profile).appending(path: "workspace.json") }
+    /// Where InstallLocalSpeechModel.command puts the optional Qwen3-ASR model.
+    func modelsDirectory() -> URL { root.appending(path: "Models") }
     func runtimeDirectory() -> URL {
         let manifestURL = root.appending(path: "Runtime/manifest.json")
         if let data = try? Data(contentsOf: manifestURL),

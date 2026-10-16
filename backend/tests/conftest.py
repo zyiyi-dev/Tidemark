@@ -18,6 +18,7 @@ def _ensure_isolated_test_env() -> None:
         os.environ["TIDEMARK_TEST_ROOT"] = str(root)
         os.environ.setdefault("TIDEMARK_DATA_DIR", str(root / "data"))
         os.environ.setdefault("TIDEMARK_VAULT_PATH", str(root / "vault"))
+        os.environ.setdefault("TIDEMARK_MODELS_DIR", str(root / "models"))
         atexit.register(shutil.rmtree, root, True)
     elif not os.environ.get("TIDEMARK_TEST_ROOT", "").strip():
         raise RuntimeError("测试模式缺少 TIDEMARK_TEST_ROOT")

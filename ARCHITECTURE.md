@@ -29,8 +29,10 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 | 本地化 | `AppLocalization.swift`、`Resources/zh-Hans.lproj`、`Resources/en.lproj` | 中英文同步 |
 | 资源包定位 | `AppResources.swift` | 先找 `Contents/Resources`，再找可执行文件旁；不得直接用 `Bundle.module` |
 | 工作区与依赖 | `Workspace.swift`、`VaultSetupForm.swift`、`Dependencies.swift`；`workspace.py` | 依赖检测只读 |
-| 通信与解码 | `APIClient.swift`、`Models.swift`、`SettingsStatus.swift`、`Research.swift`、`SSEParser.swift`、`DouyinInput.swift`；`main.py`、`models.py` | 接口版本同号；SSE 先快照再增量 |
-| 视频下载与后备 | `downloader.py`、`browser_downloader.py`、`security.py`、`main.py`、`backend/run.py`；`AppPreferences.swift`、`SettingsView.swift`、`AppState.swift` | 已开始的下载沿用开始时的方式与后备快照 |
+| 通信与解码 | `APIClient.swift`、`Models.swift`、`SettingsStatus.swift`、`Research.swift`、`SSEParser.swift`、`VideoLinkInput.swift`；`main.py`、`models.py` | 接口版本同号；SSE 先快照再增量 |
+| 视频下载与字幕 | `downloader.py`、`browser_downloader.py`、`subtitles.py`、`media_tools.py`、`security.py`；`VideoLinkInput.swift` | 平台表两端一致；抖音只走匿名 Chrome，YouTube/B站只走 yt-dlp |
+| 转写方式 | `local_asr.py`、`job_processor.py`、`dashscope_client.py`、`main.py`；`AppPreferences.swift`、`SettingsView.swift`、`Resources/InstallLocalSpeechModel.command`、`../TidemarkSpeech/main.swift` | Qwen3-ASR 模型可选；helper 只经 stdin/stdout 通信 |
+| 视频理解 | `video_understanding.py`、`dashscope_client.py`（`look`）、`checkpoints.py`、`organizer_protocols.py`、`job_processor.py` | 默认关闭，关闭时流程与提示词不变；出错只丢画面，不让任务失败 |
 | 身份、凭证、进程 | `AppIdentity.swift`、`CredentialStore.swift`、`BackendService.swift`；`config.py`、`runtime_credentials.py`、`redaction.py`、`service_instance_lock.py` | stdin 凭证、只停自己的 worker、包内零写入 |
 | 流水线与恢复 | `pipeline.py`、`job_cleanup.py`、`research_refresh.py`、`job_processor.py`、`checkpoints.py`、`database.py`、`database_migrations.py`、`async_utils.py`、`fs_utils.py` | 条件更新；取消延迟到文件操作结束，shield 不是事务；改表结构时加升级步骤 |
 | 整理、核实、格式 | `organizer.py`、`organizer_research.py`、`search_tools.py`、`page_fetcher.py`、`organizer_protocols.py`、`dashscope_client.py`、`note_format.py`、`note_markdown.py`、`note_links.py`、`note_quality_warnings.py`、`note_unverified.py` | Vault 数据不进联网搜索；单页失败不暂停整次核实 |
@@ -46,9 +48,17 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 
 ## 下载
 
-默认 `yt-dlp`，失败时默认允许换另一种方式。关闭后备后只跑所选方式，错误只报告该方式。已开始的下载沿用开始时的首选方式与后备开关快照。
+每个平台只有一种下载方式。抖音只走 `browser_downloader.py` 的匿名 Chrome（yt-dlp 下载不了抖音），没有后备。YouTube 与 B站只走 yt-dlp：先 `extract_info(process=False)` 探测，`allowed_extractors` 锁定平台，拒绝播放列表、直播和超时长视频，再按这次需要的内容选格式下载；不读浏览器 Cookie。b23.tv 短链由 httpx 逐跳解析，只接受落到 B站视频页的跳转。探测到作者上传、与口语同语言的 vtt/srt 字幕且覆盖足够时（`subtitles.py`），任务直接用字幕、跳过转写，只在需要画面时下载视频。`DownloadRequest` 说明这次要不要音频和画面；下载检查点记录取到了哪些，恢复时只补缺的部分。
 
-`downloader.py` 先确认 ffmpeg/ffprobe 可用再下载，提取音频后无论成败都删除源媒体。yt-dlp 对瞬时网络错误先有限自重试，不可恢复错误再按后备开关处理；元数据已超出时长或体积限额时直接失败，不换方式。
+`downloader.py` 先确认 ffmpeg/ffprobe 可用再下载，提取音频后删除源媒体；只有任务开启了视频理解，才把视频留到读完画面。yt-dlp 对瞬时网络错误先有限自重试；元数据已超出时长或体积限额时直接失败。
+
+## 转写
+
+转写方式在任务进入转写时读取（`config.py` 的 `processing.asr_engine`），已在转写中的任务不受切换影响。云端转写带上探测到的口语语言。本机两种在 `local_asr.py`：Qwen3-ASR 由 sherpa-onnx 在线程里运行，音频在静音处切成不超过 28 秒的窗口（模型上下文所限），句子时间按窗口内字数比例分配；模型在 `models_dir`（Application Support 下的 `Models/`），文件不全即视为未安装。Apple 方式运行 App 内的 `TidemarkSpeech`：请求经 stdin 传入，路径和标题不进命令行；stdout 每行一个 JSON 事件，出错只回固定代码，由 worker 转成提示；取消任务会结束 helper。本机转写占独立的 `local_asr` 并发槽。
+
+## 视频理解
+
+开关在任务创建时快照进 `details.video_understanding`，所以之后改设置不影响已提交的任务。流程与取舍见 `video_understanding.py` 开头注释。读画面的结果按转写的 SHA-256 存为检查点，重试不重复计费；出错时记 `visual_error`，按没有画面继续。画面句段（说话人“画面”，编号 `v1…`）存在时，提示词才加上对应规则（`organizer_protocols.py` 的 `has_visual_segments`），关闭视频理解时提示词与之前逐字相同。视觉调用的 tokens 记在 `visual_input_tokens`、`visual_output_tokens`，经 `token_totals` 并入任务用量。
 
 ## Vault 与移动
 
@@ -78,7 +88,7 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 
 - **手绘积木**（`ClaudeComponents.swift`）：`HandDrawn` 的线条全部由种子决定，`InkSketch` 一笔画出，状态记号用 `InkGlyph` / `InkLabel` 而不是 SF Symbols，`InkSpinner` 代替系统转圈。循环动画只在工作进行中播放；Clawd 常驻低帧率像素动画，「减弱动态效果」时静止。
 - **场景**（`SketchScenes.swift`）：`TrottingClawd`、空白页分镜 `WelcomeStoryboard`、`SpeechBubble`、详情页 `JourneyLogView`、侧栏 `MiniRoad` 等。
-- **喂 Clawd**：没有文字输入框。⌘V（`ClawdPasteMonitor`，仅工作台窗口且无文本编辑器聚焦时）、拖入的文本/链接或剪贴板里的抖音链接交给 `AppState.feed`，去重后并入 `input`（最多 20 条）。「开工！」先播送件动画再调用 `submit()`；动画期间 `clawdLaunching` 让 `feed` 拒收，页面消失或 `sessionEpoch` 变化则取消、不提交。
+- **喂 Clawd**：没有文字输入框。⌘V（`ClawdPasteMonitor`，仅工作台窗口且无文本编辑器聚焦时）、拖入的文本/链接或剪贴板里的视频链接交给 `AppState.feed`，去重后并入 `input`（最多 20 条）。「开工！」先播送件动画再调用 `submit()`；动画期间 `clawdLaunching` 让 `feed` 拒收，页面消失或 `sessionEpoch` 变化则取消、不提交。
 
 分段高亮与整窗模糊的取舍见 `GlassSegmentedControl.swift`、`WindowGlass.swift` 的注释。
 

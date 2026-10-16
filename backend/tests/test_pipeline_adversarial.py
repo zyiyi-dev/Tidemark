@@ -44,7 +44,6 @@ from tests.fakes import (
 )
 
 
-
 NOTE_MARKDOWN = (
     "---\n"
     "title: 恢复笔记\n"
@@ -115,9 +114,6 @@ def _assert_path_inside_vault(path: Path, vault: Path) -> None:
     assert not path.is_symlink(), f"笔记路径是符号链接：{path}"
 
 
-# --- 1. Duplicate submit while in-flight ---
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["queued", "downloading", "transcribing", "analyzing"])
 async def test_create_jobs_skips_in_flight_duplicate_url(tmp_path: Path, status: str) -> None:
@@ -137,9 +133,6 @@ async def test_create_jobs_skips_in_flight_duplicate_url(tmp_path: Path, status:
     assert not before.exists()
     leftover = [path for path in manager.jobs_root.iterdir() if path.name != "first"]
     assert leftover == []
-
-
-# --- 2. Duplicate submit after success must not rewrite old note ---
 
 
 @pytest.mark.asyncio
@@ -162,9 +155,6 @@ async def test_duplicate_after_success_does_not_rewrite_existing_note(tmp_path: 
     assert note.read_bytes() == original
     assert note.stat().st_mtime_ns == mtime
     assert committed["status"] == "succeeded"
-
-
-# --- 4. Crash between vault write and DB success mark ---
 
 
 @pytest.mark.asyncio
@@ -201,9 +191,6 @@ async def test_crash_after_vault_write_before_success_is_idempotent_and_not_succ
     assert Path(committed["final_path"]).resolve() == written.resolve()
     assert written.read_bytes() == original
     assert written.stat().st_mtime_ns == mtime
-
-
-# --- 5. Path escape ---
 
 
 @pytest.mark.parametrize(
@@ -299,9 +286,6 @@ async def test_commit_recovery_must_not_adopt_symlink_outside_vault(tmp_path: Pa
     )
 
 
-# --- 6. Forbidden destinations ---
-
-
 @pytest.mark.parametrize("category", [".trash", ".git", "Clippings", ".obsidian", "Java/.trash"])
 def test_writer_refuses_forbidden_destinations(tmp_path: Path, category: str) -> None:
     vault = tmp_path / "vault"
@@ -345,9 +329,6 @@ def test_create_from_decision_rejects_forbidden_category_names(tmp_path: Path) -
         )
         with pytest.raises(CategoryError):
             registry.create_from_decision(decision)
-
-
-# --- 7. Existing-note rewrite ---
 
 
 @pytest.mark.asyncio
@@ -591,9 +572,6 @@ async def test_commit_does_not_rewrite_preexisting_different_note(tmp_path: Path
     assert committed["status"] == "succeeded"
 
 
-# --- 9 / 10. Concurrent submits ---
-
-
 @pytest.mark.asyncio
 async def test_concurrent_different_urls_both_reach_confirmation(tmp_path: Path) -> None:
     manager, vault = make_manager(tmp_path, real_writer=True)
@@ -670,9 +648,6 @@ async def test_two_same_title_commits_do_not_rewrite_first_note(tmp_path: Path) 
     assert "v.douyin.com/one" in first_text
     assert "v.douyin.com/two" in second_text
     assert "v.douyin.com/two" not in first_text
-
-
-# --- 11. Low-confidence category without user confirmation ---
 
 
 @pytest.mark.asyncio
@@ -875,9 +850,6 @@ async def test_commit_confirm_suggested_top_level_category_updates_manifest(
     assert top_level["parent_path"] == ""
 
 
-# --- 12. Progress must not lower the search count ---
-
-
 @pytest.mark.asyncio
 async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, monkeypatch) -> None:
     manager, _vault = make_manager(tmp_path)
@@ -903,9 +875,6 @@ async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, mon
     job = manager.db.get_job("job-1")
     assert job["search_count"] == 2
     assert job["status"] == "awaiting_confirmation"
-
-
-# --- 14. Organize / verify failure must not succeed ---
 
 
 @pytest.mark.asyncio
@@ -934,9 +903,6 @@ async def test_organize_failure_is_not_succeeded_and_writes_no_note(tmp_path: Pa
     assert not any(path for path in vault.rglob("*.md") if path.is_file())
     with pytest.raises(ValueError, match="待写入"):
         await manager.commit("job-1")
-
-
-# --- 15. Resume must not skip ASR incorrectly or repeat vault write ---
 
 
 @pytest.mark.asyncio

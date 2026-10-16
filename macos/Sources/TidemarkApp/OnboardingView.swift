@@ -6,6 +6,10 @@ struct OnboardingView: View {
     @Environment(\.appLanguage) private var appLanguage
     @State private var workspaceName = ""
     @State private var apiKey = ""
+    @State private var revealAPIKey = true
+    /// The key already on this Mac, filled into the field so a reinstall
+    /// shows what it will keep using.
+    @State private var savedAPIKey = ""
     @State private var selectedCategoryPaths: Set<String> = []
     @State private var fallbackPath = "待归类"
     @State private var completing = false
@@ -49,9 +53,15 @@ struct OnboardingView: View {
         .animation(Theme.motion(reduceMotion, Theme.layout), value: state.banner)
         .animation(Theme.motion(reduceMotion, Theme.layout), value: title)
         .animation(Theme.motion(reduceMotion, Theme.layout), value: state.isAddingWorkspace)
-        .onAppear { prefillFromActiveWorkspace() }
+        .onAppear {
+            prefillFromActiveWorkspace()
+            prefillSavedAPIKey()
+        }
         .onChange(of: state.isAddingWorkspace) { _, adding in
-            if !adding { prefillFromActiveWorkspace() }
+            if !adding {
+                prefillFromActiveWorkspace()
+                prefillSavedAPIKey()
+            }
         }
     }
 
@@ -59,7 +69,7 @@ struct OnboardingView: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title.localizedDisplay(for: appLanguage)).font(.title.weight(.semibold))
-                Text("检查过程只读。只有点击“完成设置”后，才会创建缺失的“待归类”目录。")
+                Text(subtitle.localizedDisplay(for: appLanguage))
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
@@ -88,15 +98,16 @@ struct OnboardingView: View {
 
     private var credentialSection: some View {
         Section {
-            SecureField(
-                (state.credentialConfigured ? "阿里云百炼 API Key（已保存；留空保持）" : "阿里云百炼 API Key")
-                    .localizedDisplay(for: appLanguage),
-                text: $apiKey
-            )
-            Text("此 Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。凭证只在启动时通过私有管道交给自有后端。")
-                .font(.caption).foregroundStyle(.secondary)
+            RevealableAPIKeyField(title: "API Key", prompt: "必填", text: $apiKey, revealed: $revealAPIKey)
+            VStack(alignment: .leading, spacing: 4) {
+                if !savedAPIKey.isEmpty, apiKey == savedAPIKey {
+                    Text("已填入这台 Mac 上保存过的 Key（删除 App 不会删除它）。可以直接使用，也可以换成新的。")
+                }
+                Text("用于语音转文字，以及默认的笔记整理和联网核实。完成设置后，可在“设置 → API 配置”中改用自定义模型或 Firecrawl。")
+            }
+            .font(.caption).foregroundStyle(.secondary)
         } header: {
-            Text("音频转写")
+            Text("阿里云百炼 API Key")
         }
     }
 
@@ -108,7 +119,7 @@ struct OnboardingView: View {
                     .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.messageOffset))
             }
             if state.isAddingWorkspace, needsFullSetupBeforeAdding {
-                Button("打开首次启动引导") { state.repairActiveWorkspace() }
+                Button("打开完整设置引导") { state.repairActiveWorkspace() }
                     .disabled(completing)
             }
             Spacer()
@@ -145,6 +156,12 @@ struct OnboardingView: View {
         return CredentialInput.canSubmit(apiKey: apiKey, storedCredentialAvailable: state.credentialConfigured)
     }
 
+    private var subtitle: String {
+        state.isAddingWorkspace
+            ? "选择要添加的 Obsidian 知识库。检查只读，点击“完成设置”后才会创建缺失的“待归类”目录。"
+            : "依次确认本地依赖、Obsidian 知识库和阿里云百炼 API Key。检查只读，点击“完成设置”后才会创建缺失的“待归类”目录。"
+    }
+
     private var title: String {
         if state.isAddingWorkspace { return "添加工作区" }
         if state.workspaceLoadError != nil { return "工作区配置无法读取" }
@@ -165,6 +182,14 @@ struct OnboardingView: View {
         if state.vaultInspection == nil {
             Task { await state.inspectVault(profile.vaultURL) }
         }
+    }
+
+    private func prefillSavedAPIKey() {
+        guard !state.isAddingWorkspace, apiKey.isEmpty,
+              let saved = try? state.storedCredentials()?.apiKey else { return }
+        savedAPIKey = saved
+        apiKey = saved
+        revealAPIKey = false
     }
 
     private func finish() async {

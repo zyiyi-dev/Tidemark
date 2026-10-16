@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.database import Database
+from app.downloader import DownloadResult
 from app.models import VideoMetadata
 from app.pipeline import JobManager
 from app.service_instance_lock import ServiceInstanceLock
@@ -203,13 +204,13 @@ async def test_stop_keeps_instance_lock_until_worker_thread_finishes(
     manager = make_started_manager(tmp_path)
     started, release = threading.Event(), threading.Event()
 
-    def blocked_download(url: str, work_dir: Path, _method: str, _fallback_enabled: bool):
+    def blocked_download(url: str, work_dir: Path, _request):
         started.set()
         assert release.wait(timeout=3)
         audio_path = work_dir / "audio.mp3"
         audio_path.parent.mkdir(parents=True, exist_ok=True)
         audio_path.write_bytes(b"audio")
-        return VideoMetadata(url, url, video_id="video"), audio_path
+        return DownloadResult(VideoMetadata(url, url, video_id="video"), audio_path=audio_path)
 
     monkeypatch.setattr(manager.downloader, "_download_sync", blocked_download)
 

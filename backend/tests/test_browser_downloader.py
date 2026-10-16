@@ -9,16 +9,8 @@ from websockets.exceptions import ConnectionClosedError
 
 from app import browser_downloader
 from app.browser_downloader import AnonymousChromeDownloader, BrowserDownloadError, _Cdp
-from app.downloader import DouyinDownloader
+from app.downloader import DownloadError, DownloadRequest, VideoDownloader
 from tests.fakes import anonymous_chrome, response_body_cdp
-
-
-def test_browser_fallback_is_narrow() -> None:
-    assert DouyinDownloader._needs_browser_fallback(
-        RuntimeError("ERROR: [Douyin] 123: Fresh cookies are needed")
-    )
-    assert not DouyinDownloader._needs_browser_fallback(RuntimeError("Fresh cookies are needed"))
-    assert not DouyinDownloader._needs_browser_fallback(RuntimeError("Douyin network timeout"))
 
 
 def test_video_response_requires_https_allowlisted_host_and_video_mime() -> None:
@@ -180,7 +172,7 @@ def test_cdp_connection_failures_become_browser_errors(monkeypatch) -> None:
         _closed_cdp(send_fails=False).receive(0.1)
 
 
-def test_cdp_failure_cleans_up_chrome_then_uses_ytdlp_fallback(
+def test_cdp_failure_cleans_up_chrome_and_never_falls_back_to_ytdlp(
     tmp_path: Path, monkeypatch
 ) -> None:
     chrome = tmp_path / "fake-chrome"
@@ -211,29 +203,24 @@ def test_cdp_failure_cleans_up_chrome_then_uses_ytdlp_fallback(
     monkeypatch.setattr(AnonymousChromeDownloader, "_free_port", staticmethod(lambda: 12345))
     monkeypatch.setattr(AnonymousChromeDownloader, "_new_page", lambda _self, _port: "ws://fake")
     monkeypatch.setattr(browser_downloader, "connect", closed)
-    downloader = DouyinDownloader()
-    media = tmp_path / "source.mp4"
-    monkeypatch.setattr(
-        downloader,
-        "_download_with_ytdlp",
-        lambda _url, _work_dir: ({"webpage_url": "https://yt-dlp", "id": "1"}, media),
-    )
+    monkeypatch.setattr("app.media_tools.find_media_tool", lambda name: name)
+    downloader = VideoDownloader()
+    # yt-dlp cannot download Douyin, so a browser failure is the answer.
+    monkeypatch.setattr(downloader, "_download_with_ytdlp", lambda *_args: pytest.fail("抖音不得改用 yt-dlp"))
 
-    info, downloaded = downloader._fetch_source_media(
-        "https://v.douyin.com/a/", tmp_path / "work", "browser", True
-    )
+    with pytest.raises(DownloadError, match="^抖音下载失败："):
+        downloader._download_sync("https://v.douyin.com/a/", tmp_path / "work", DownloadRequest())
 
-    assert (info["id"], downloaded) == ("1", media)
     assert terminated == [True]
     assert profiles and not Path(profiles[0]).exists()
 
 
-def test_downloader_uses_anonymous_browser_before_ytdlp(tmp_path: Path, monkeypatch) -> None:
+def test_douyin_downloads_only_through_the_anonymous_browser(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.browser.mp4"
 
     class ForbiddenYtdlp:
         def __init__(self, *_args, **_kwargs) -> None:
-            raise AssertionError("浏览器成功时不应导入或调用 yt-dlp")
+            raise AssertionError("抖音不应导入或调用 yt-dlp")
 
     def fake_run(command, **_kwargs):
         if "ffprobe" in str(command[0]):
@@ -245,15 +232,14 @@ def test_downloader_uses_anonymous_browser_before_ytdlp(tmp_path: Path, monkeypa
         return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr("app.downloader.AnonymousChromeDownloader", anonymous_chrome(media))
-    monkeypatch.setattr(DouyinDownloader, "_find_media_tool", staticmethod(lambda name: name))
+    monkeypatch.setattr("app.media_tools.find_media_tool", lambda name: name)
     monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
     monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=ForbiddenYtdlp))
 
-    metadata, audio = DouyinDownloader()._download_sync(
-        "https://v.douyin.com/a", tmp_path, "browser", True
-    )
-    assert metadata.video_id == "123"
-    assert audio.read_bytes() == b"audio"
+    result = VideoDownloader()._download_sync("https://v.douyin.com/a", tmp_path, DownloadRequest())
+    # Douyin IDs stay bare, so a video recorded before keeps its duplicate check.
+    assert (result.metadata.video_id, result.language, result.subtitles) == ("123", "zh", None)
+    assert result.audio_path.read_bytes() == b"audio"
     assert not media.exists()
     assert not any(tmp_path.glob("source.*"))
 

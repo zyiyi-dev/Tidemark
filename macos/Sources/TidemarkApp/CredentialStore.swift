@@ -305,7 +305,7 @@ enum CredentialError: LocalizedError {
         case .invalidAPIKey: "API Key 格式无效"
         case .corruptRecord: "本地凭证文件已损坏，请重新填写 API Key"
         case .storage(let detail): "无法保存凭证：\(detail)"
-        case .incompleteModelConfiguration: "自定义模型须同时填写 URL、API Key 和模型名；全部留空则使用阿里云百炼默认模型"
+        case .incompleteModelConfiguration: "自定义模型须同时填写接口地址、API Key 和模型名"
         case .invalidModelURL: "自定义模型 URL 必须是有效地址，且不能包含账号、查询参数或片段"
         case .insecureModelURL: "远程自定义模型 URL 必须使用 HTTPS；仅本机回环地址可使用 HTTP"
         case .invalidModelAPIKey: "自定义模型 API Key 至少需要 8 个字符，且不能包含空白字符"

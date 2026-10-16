@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from app import note_quality_warnings, note_unverified
+from app import note_unverified
 from app.models import is_source_tag
 from app.note_links import (
     body_contains_external_link,
@@ -85,16 +85,6 @@ class NoteFormatter:
     )
     _SPOKEN_TIME_LABEL = re.compile(r"口播时间")
     _EMPTY_WRAPPER = re.compile(r"[（(]\s*[)）]")
-
-    # Quality-warning operations live in their own module; these names are part of
-    # the NoteFormatter surface other modules and tests use.
-    humanize_quality_warnings = staticmethod(note_quality_warnings.humanize_quality_warnings)
-    content_unresolved_warnings = staticmethod(note_quality_warnings.content_unresolved_warnings)
-    extract_quality_warnings = staticmethod(note_quality_warnings.extract_quality_warnings)
-    remove_quality_warnings = staticmethod(note_quality_warnings.remove_quality_warnings)
-    quality_warning_anchor_texts = staticmethod(note_quality_warnings.quality_warning_anchor_texts)
-    insert_quality_warning = staticmethod(note_quality_warnings.insert_quality_warning)
-    apply_unverified_callouts = staticmethod(note_unverified.apply_unverified_callouts)
 
     @staticmethod
     def strip_markdown_fence(text: str) -> str:
@@ -863,7 +853,7 @@ class NoteFormatter:
         if len({tag.strip() for tag in tags}) != len(tags):
             return "YAML tags 不得重复"
         if any(is_source_tag(tag) for tag in tags):
-            return "YAML tags 不得使用抖音、视频或字幕等来源标签"
+            return "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签"
         return None
 
     @classmethod

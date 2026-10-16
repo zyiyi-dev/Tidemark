@@ -167,8 +167,8 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
         WindowAppearance.solidnessKey: WindowAppearance.defaultSolidness,
         WindowAppearance.blurKey: WindowAppearance.defaultBlur,
         WindowDarkTone.storageKey: WindowDarkTone.gray.rawValue,
-        DownloadMethod.storageKey: DownloadMethod.ytDlp.rawValue,
-        DownloadFallback.storageKey: true,
+        TranscriptionEngine.storageKey: TranscriptionEngine.cloud.rawValue,
+        VideoUnderstandingPreference.storageKey: false,
         NoteEvidenceOutput.storageKey: true,
     ]
     func pin() {
@@ -238,7 +238,7 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
                 name: "settings-\(pageName)-\(schemeName)",
                 scheme: scheme,
                 // The card's width; taller than the card so a whole page exports.
-                size: NSSize(width: Theme.settingsCardWidth, height: 1360)
+                size: NSSize(width: Theme.settingsCardMaxSize.width, height: 1360)
             )
         }
         state.activeWorkspace = nil
@@ -261,6 +261,35 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
             scheme: scheme,
             size: NSSize(width: 720, height: 1080)
         )
+        // A key left on this Mac by an earlier install, plus a custom model
+        // and Firecrawl, for the filled-in variants of both pages.
+        let credentials = root.appending(path: "state/credentials/credentials.json")
+        try state.credentialStore.save(StoredCredentials(
+            apiKey: "sk-test-00000000000000000000",
+            ingestionModel: CustomModelConfiguration(
+                baseURL: "https://models.example.com/v1",
+                apiKey: "test-model-key",
+                requestFormat: .openAIChat,
+                model: "example-model"
+            ),
+            firecrawlAPIKey: "fc-test-00000000"
+        ))
+        state.credentialConfigured = true
+        try capture(
+            OnboardingView().environmentObject(state),
+            name: "onboarding-saved-key-\(schemeName)",
+            scheme: scheme,
+            size: NSSize(width: 720, height: 1080)
+        )
+        state.activeWorkspace = profile
+        state.vaultInspection = nil
+        try capture(
+            SettingsView(initialPage: .api).environmentObject(state),
+            name: "settings-api-configured-\(schemeName)",
+            scheme: scheme,
+            size: NSSize(width: Theme.settingsCardMaxSize.width, height: 1360)
+        )
+        try manager.removeItem(at: credentials)
         state.activeWorkspace = profile
         state.credentialConfigured = true
         state.vaultInspection = nil
@@ -277,7 +306,7 @@ func testSettingsPagePaintsAnOpaqueBackground() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-settings-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let state = isolatedAppState(root: root)
-    let size = NSSize(width: Theme.settingsCardWidth, height: Theme.settingsCardHeight)
+    let size = Theme.settingsCardMaxSize
     let window = NSWindow(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.titled, .fullSizeContentView],
@@ -327,7 +356,7 @@ func testHiddenSettingsPagesLeaveTheFocusChain() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-settings-focus-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let state = isolatedAppState(root: root)
-    let size = NSSize(width: Theme.settingsCardWidth, height: Theme.settingsCardHeight)
+    let size = Theme.settingsCardMaxSize
     let window = NSWindow(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.titled],
@@ -481,6 +510,77 @@ func testCategoryMapPickerRendersInBothAppearances() throws {
         let path = root.appending(path: "\(name).png")
         try pngSnapshot(of: host, name: "移动目录地图").write(to: path)
         print("移动目录地图检查图：\(path.path)")
+    }
+}
+
+/// Setup lists the vault's folders as the same tree as "Move to…", one
+/// 28-point row per folder, rather than a switch per full path, and picks
+/// where low-confidence notes go from that tree too.  While capturing,
+/// exports both appearances.
+@MainActor
+func testCategoryChecklistDrawsTheFolderTree() throws {
+    _ = NSApplication.shared
+    let capture = ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1"
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-checklist-\(UUID().uuidString)")
+    if capture { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+    let paths = [
+        "AI 工具实战", "AI 工具实战/AI 写作", "AI 工具实战/MCP 与部署", "AI 工具实战/PPT 制作",
+        "AI 知识与原理", "AI 知识与原理/基础概念", "AI 知识与原理/学习路线",
+        "Java", "技术", "技术/人工智能", "技术/人工智能/模型", "待归类",
+    ]
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    for scheme in [ColorScheme.light, .dark] {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: Form {
+            Section {
+                CategoryChecklist(
+                    paths: paths,
+                    isOn: { path in .constant(path != "AI 工具实战/MCP 与部署" && path != "Java") },
+                    fallbackPath: "待归类"
+                )
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 640)
+        .fixedSize(horizontal: false, vertical: true)
+        .environment(\.appLanguage, .chinese)
+        .environment(\.colorScheme, scheme)
+        .transaction { $0.disablesAnimations = true }
+        .background(Color(nsColor: .windowBackgroundColor)))
+        host.appearance = appearance
+        window.appearance = appearance
+        window.setContentSize(host.fittingSize)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(capture ? 1.5 : 0.1))
+        let rows = CGFloat(paths.count) * CategoryMapPicker.rowHeight
+        try expect(host.fittingSize.height > rows && host.fittingSize.height < rows + 160, "每个目录应占一行树形行：\(host.fittingSize)")
+        // Without 待归类 on disk it leads the tree as a new folder.
+        let fallback = NSHostingView(rootView: FallbackFolderTree(
+            paths: paths.filter { $0 != "待归类" },
+            selection: "技术/人工智能",
+            onPick: { _ in }
+        )
+        .environment(\.appLanguage, .chinese)
+        .environment(\.colorScheme, scheme)
+        .transaction { $0.disablesAnimations = true }
+        .background(Color(nsColor: .windowBackgroundColor)))
+        fallback.appearance = appearance
+        try expect(fallback.fittingSize.width == 360, "低置信度目录树应与移动目录地图同宽：\(fallback.fittingSize)")
+        guard capture else { continue }
+        let schemeName = scheme == .dark ? "dark" : "light"
+        let path = root.appending(path: "\(schemeName).png")
+        try pngSnapshot(of: host, name: "输出分类目录树").write(to: path)
+        print("输出分类目录树检查图：\(path.path)")
+        window.setContentSize(fallback.fittingSize)
+        window.contentView = fallback
+        fallback.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        let fallbackPath = root.appending(path: "fallback-\(schemeName).png")
+        try pngSnapshot(of: fallback, name: "低置信度目录树").write(to: fallbackPath)
+        print("低置信度目录树检查图：\(fallbackPath.path)")
     }
 }
 

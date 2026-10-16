@@ -472,13 +472,13 @@ async def test_confirm_category_rejects_unusable_job_before_moving(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("warned", [True, False])
 async def test_acknowledge_warnings_records_review_without_touching_any_note(tmp_path: Path, monkeypatch, warned) -> None:
-    from app.note_format import NoteFormatter
+    from app.note_quality_warnings import insert_quality_warning
 
     database, vault, _manifest = _confirmed_category_harness(tmp_path, monkeypatch)
     warning = "公开来源与视频说法不一致：这项事实"
     markdown = "# 标题\n\n> [!abstract] 核心摘要\n> 结论\n> - 一\n\n## 正文\n\n其余内容保持不变。\n"
     if warned:
-        markdown = NoteFormatter.insert_quality_warning(markdown, [warning])
+        markdown = insert_quality_warning(markdown, [warning])
     note = vault / "待归类" / "测试.md"
     note.write_text(markdown, encoding="utf-8")
     neighbor = vault / "待归类" / "旁注.md"
@@ -703,9 +703,9 @@ async def post_jobs(monkeypatch, body: dict, result=([{"id": "a"}], [], [])):
     ("body", "status", "detail", "created"),
     [
         ({"text": "x" * 30001}, 422, "提交内容过长，最多 30000 个字符", []),
-        ({}, 422, "没有找到有效的抖音公开链接", []),
-        ({"text": "   "}, 422, "没有找到有效的抖音公开链接", []),
-        ({"text": "https://[douyin.com"}, 422, "没有找到有效的抖音公开链接", []),
+        ({}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
+        ({"text": "   "}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
+        ({"text": "https://[douyin.com"}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
         ({"text": "https://[douyin.com https://v.douyin.com/abc" + " " * 29_950}, 202, None, [["https://v.douyin.com/abc"]]),
     ],
 )

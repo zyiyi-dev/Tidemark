@@ -9,10 +9,12 @@ from typing import Any, Awaitable, Callable
 
 from app.async_utils import await_cancellation_safe, to_thread_cancellation_safe
 from app.categories import CategoryError, CategoryRegistry, validate_category_path
-from app.checkpoints import JobCheckpointStore
-from app.config import settings
+from app.checkpoints import DownloadCheckpoint, JobCheckpointStore
+from app.config import processing, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
+from app.downloader import PLATFORM_LABELS, DownloadRequest
+from app.local_asr import LOCAL_ENGINE_LABELS, transcribe_locally
 from app.models import (
     ACTIVE_STATUSES,
     RESEARCH_UI_KEYS,
@@ -22,12 +24,16 @@ from app.models import (
     TranscriptionResult,
     Usage,
     VideoMetadata,
+    VisualReading,
+    extract_asr_hotwords,
 )
 from app.redaction import redact
 from app.note_format import NoteFormatter
 from app.organizer import AnalysisParseError, QualityGateError
 from app.organizer_category_policy import registered_category_path
+from app.security import video_platform_of
 from app.vault import VaultWriteError, VaultWriter, content_sha256
+from app.video_understanding import GLANCE_STAGE, INDEX_STAGE, VideoUnderstanding
 from app.workspace import load_author_categories
 
 
@@ -69,10 +75,20 @@ async def cleanup_to_completion(
     return ""
 
 
+def token_totals(usage: Usage, details: dict[str, Any]) -> dict[str, int]:
+    """The job's token columns: the organizer's totals plus what video understanding spent.
+
+    Callers replace the columns with these; they do not add.
+    """
+    return {
+        "input_tokens": max(int(usage.input_tokens or 0), 0) + int(details.get("visual_input_tokens") or 0),
+        "output_tokens": max(int(usage.output_tokens or 0), 0) + int(details.get("visual_output_tokens") or 0),
+    }
+
+
 def stamp_recorded_note(
     note: OrganizedNote, metadata: VideoMetadata, completed_at: str
 ) -> str:
-    """Return the note markdown stamped with its source video and recording time."""
     return NoteFormatter.stamp_note_metadata(
         note.markdown,
         original_video_url=metadata.canonical_url or metadata.source_url,
@@ -83,7 +99,8 @@ def stamp_recorded_note(
 
 
 class JobProcessor:
-    """Runs one queued job through download, ASR and organizing into a draft."""
+    """Runs one queued job into a draft: the source, its words, optionally its
+    picture, then organizing."""
 
     def __init__(
         self,
@@ -141,7 +158,6 @@ class JobProcessor:
         self._search_high_water = int(job.get("search_count") or 0)
 
     def _details_json(self, **changes: Any) -> dict[str, Any]:
-        """Merge `changes` into the job details and return a copy to persist."""
         self._details.update(changes)
         return dict(self._details)
 
@@ -209,49 +225,105 @@ class JobProcessor:
             ),
         }
 
-    async def _ensure_audio(
+    async def _ensure_source(
         self,
         job_id: str,
         work_dir: Path,
         checkpoints: JobCheckpointStore,
         source_url: str,
         metadata: VideoMetadata,
-        downloaded: VideoMetadata | None,
-    ) -> tuple[VideoMetadata, Path] | None:
-        if downloaded is not None:
-            if metadata.video_id and metadata.video_id != downloaded.video_id:
+        downloaded: DownloadCheckpoint | None,
+        request: DownloadRequest,
+    ) -> tuple[VideoMetadata, TranscriptionResult | None, Path | None] | None:
+        """What later stages need from the source: its metadata, creator subtitles
+        when they replace recognition, and the kept picture."""
+        subtitles = None
+        if downloaded is not None and downloaded.covers(transcript=request.transcript, video=request.video):
+            if metadata.video_id and metadata.video_id != downloaded.metadata.video_id:
                 raise RuntimeError("下载检查点与数据库的视频 ID 冲突，已停止恢复")
-            metadata = downloaded
+            metadata, video_path = downloaded.metadata, downloaded.video_path
         else:
             self._details.pop("asr_task_id", None)
+            platform = video_platform_of(source_url)
+            platform_label = PLATFORM_LABELS[platform] if platform is not None else ""
             await self.update(
                 job_id,
                 status="downloading",
-                stage="下载抖音音频",
+                stage=f"获取{platform_label}视频",
                 progress=8,
                 details_json=self._details_json(),
             )
             started = time.monotonic()
             try:
-                metadata, audio_path = await self.downloader.download(
-                    source_url, work_dir
-                )
-                if audio_path.resolve() != checkpoints.audio_path.resolve():
+                result = await self.downloader.download(source_url, work_dir, request)
+                if result.audio_path is not None and result.audio_path.resolve() != checkpoints.audio_path.resolve():
                     raise RuntimeError("下载器返回了未知音频路径")
+                metadata, subtitles, video_path = result.metadata, result.subtitles, result.video_path
+                changes: dict[str, Any] = {"spoken_language": result.language}
+                if subtitles is not None:
+                    # Saved before the download record, so a restart never
+                    # finds a download that promises words it does not hold.
+                    await to_thread_cancellation_safe(checkpoints.save_transcription, subtitles)
+                    changes["transcript_source"] = "subtitles"
                 await to_thread_cancellation_safe(
-                    checkpoints.save_download, source_url, metadata
+                    checkpoints.save_download,
+                    source_url,
+                    metadata,
+                    audio=result.audio_path is not None,
+                    video_path=video_path,
                 )
+                self._details_json(**changes)
             finally:
                 await self._write_stage_elapsed(job_id, "download", started)
         if await self._register_or_cancel_duplicate(job_id, work_dir, metadata):
             return None
-        return metadata, checkpoints.audio_path
+        return metadata, subtitles, video_path
 
-    async def _transcribe_audio(
+    async def _transcribe(
         self,
         job_id: str,
         checkpoints: JobCheckpointStore,
-        audio_path: Path,
+        metadata: VideoMetadata,
+    ) -> tuple[TranscriptionResult, Any] | None:
+        """Recognize the audio with the engine chosen in Settings when this stage starts."""
+        engine = processing.asr_engine
+        language = str(self._details.get("spoken_language") or "")
+        if engine == "cloud":
+            await self._enter_stage("asr", job_id, waiting_stage="等待转写")
+            return await self._transcribe_in_cloud(job_id, checkpoints, language)
+        await self._enter_stage("local_asr", job_id, waiting_stage="等待本机转写")
+        label = LOCAL_ENGINE_LABELS[engine]
+        self._details.pop("asr_task_id", None)
+        await self.update(
+            job_id,
+            status="transcribing",
+            stage=f"本机转写中（{label}）",
+            progress=32,
+            details_json=self._details_json(transcript_source=engine),
+        )
+        started = time.monotonic()
+
+        async def local_progress(percent: int) -> None:
+            await self.update(job_id, stage=f"本机转写中（{label}，{percent}%）")
+
+        try:
+            transcription = await transcribe_locally(
+                engine,
+                checkpoints.audio_path,
+                language=language,
+                hotwords=extract_asr_hotwords(metadata.author, metadata.title, metadata.description),
+                progress=local_progress,
+            )
+            checkpoints.save_transcription(transcription)
+            return transcription, None
+        finally:
+            await self._write_stage_elapsed(job_id, "transcribe", started)
+
+    async def _transcribe_in_cloud(
+        self,
+        job_id: str,
+        checkpoints: JobCheckpointStore,
+        language: str,
     ) -> tuple[TranscriptionResult, Any] | None:
         client = await self._new_client(job_id)
         if client is None:
@@ -261,6 +333,7 @@ class JobProcessor:
             status="transcribing",
             stage="上传并转写音频",
             progress=32,
+            details_json=self._details_json(transcript_source="cloud"),
         )
         started = time.monotonic()
 
@@ -278,9 +351,10 @@ class JobProcessor:
 
         try:
             transcription, asr_usage = await client.transcribe(
-                audio_path,
+                checkpoints.audio_path,
                 progress=asr_progress,
                 existing_task_id=str(self._details.get("asr_task_id") or "") or None,
+                language=language,
             )
             checkpoints.save_transcription(transcription)
             self._details.pop("asr_task_id", None)
@@ -295,6 +369,54 @@ class JobProcessor:
             return transcription, client
         finally:
             await self._write_stage_elapsed(job_id, "transcribe", started)
+
+    async def _understand_video(
+        self,
+        job_id: str,
+        checkpoints: JobCheckpointStore,
+        metadata: VideoMetadata,
+        transcription: TranscriptionResult,
+        video_path: Path | None,
+        client: Any | None,
+    ) -> tuple[VisualReading, Any] | None:
+        """Read the picture where it carries content. A failure here costs the
+        note its picture, not the job."""
+        started = time.monotonic()
+        if video_path is None:
+            reading = VisualReading(error="下载到的视频没有可读取的画面")
+        else:
+            if client is None:
+                client = await self._new_client(job_id)
+                if client is None:
+                    return None
+            await self._enter_stage("vision", job_id, waiting_stage="等待理解画面")
+            await self.update(job_id, status="analyzing", stage=INDEX_STAGE, progress=46)
+            started = time.monotonic()
+
+            async def progress(stage: str) -> None:
+                value = 46 if stage == INDEX_STAGE else 48 if stage == GLANCE_STAGE else 51
+                await self.update(job_id, stage=stage, progress=value)
+
+            try:
+                reading = await VideoUnderstanding(client).read(video_path, metadata, transcription, progress)
+            except Exception as exc:
+                reading = VisualReading(error=safe_error(exc))
+        try:
+            await to_thread_cancellation_safe(checkpoints.save_visual, transcription.text, reading)
+            await to_thread_cancellation_safe(checkpoints.discard_kept_video)
+            self._record_visual(reading)
+        finally:
+            await self._write_stage_elapsed(job_id, "vision", started)
+        return reading, client
+
+    def _record_visual(self, reading: VisualReading) -> None:
+        self._details_json(
+            visual_findings=len(reading.findings),
+            visual_looks=reading.looks,
+            visual_error=reading.error,
+            visual_input_tokens=reading.input_tokens,
+            visual_output_tokens=reading.output_tokens,
+        )
 
     async def _organize_note(
         self,
@@ -351,9 +473,18 @@ class JobProcessor:
                 "stage": stage,
                 "progress": value,
             }
-            fields.update(
-                {key: val for key, val in extra.items() if key in {"search_count", "input_tokens", "output_tokens"}}
-            )
+            if "search_count" in extra:
+                fields["search_count"] = extra["search_count"]
+            if "input_tokens" in extra or "output_tokens" in extra:
+                fields.update(
+                    token_totals(
+                        Usage(
+                            input_tokens=int(extra.get("input_tokens") or 0),
+                            output_tokens=int(extra.get("output_tokens") or 0),
+                        ),
+                        self._details,
+                    )
+                )
             if isinstance(research_state, dict):
                 fields["details_json"] = self._details_json(
                     research_state=self._research_summary(research_state)
@@ -412,9 +543,8 @@ class JobProcessor:
             await self.update(
                 job_id,
                 search_count=self._search_high_water,
-                input_tokens=saved_usage.input_tokens,
-                output_tokens=saved_usage.output_tokens,
                 details_json=self._details_json(),
+                **token_totals(saved_usage, self._details),
             )
 
         async def save_draft(markdown: str) -> None:
@@ -466,12 +596,21 @@ class JobProcessor:
             transcription = (
                 checkpoints.load_transcription() if restored is None else None
             )
+            visual = None
+            if transcription is not None and self._details.get("video_understanding"):
+                visual = checkpoints.load_visual(transcription)
+            request = DownloadRequest(
+                transcript=transcription is None,
+                video=bool(self._details.get("video_understanding")) and visual is None,
+            )
             downloaded = None
-            if restored is None and transcription is None:
+            if restored is None and (request.transcript or request.video):
                 downloaded = await to_thread_cancellation_safe(
                     checkpoints.load_download, peek["source_url"]
                 )
-                if downloaded is None:
+                if downloaded is None or not downloaded.covers(
+                    transcript=request.transcript, video=request.video
+                ):
                     # Claim the job only once it can actually start downloading.
                     await self._enter_stage("download", job_id, waiting_stage="等待下载")
             job = self.db.claim_queued_job(job_id)
@@ -489,7 +628,7 @@ class JobProcessor:
             if restored is None:
                 produced = await self._run_stages(
                     job_id, work_dir, checkpoints, job["source_url"], metadata,
-                    transcription, downloaded,
+                    transcription, visual, downloaded, request,
                 )
                 if produced is None:
                     return
@@ -524,30 +663,44 @@ class JobProcessor:
         source_url: str,
         metadata: VideoMetadata,
         transcription: TranscriptionResult | None,
-        downloaded: VideoMetadata | None,
+        visual: VisualReading | None,
+        downloaded: DownloadCheckpoint | None,
+        request: DownloadRequest,
     ) -> tuple[VideoMetadata, OrganizedNote, Usage, Analysis, str] | None:
-        """Download, transcribe and organize from the latest checkpoint.
+        """Source, words, picture and organizing, each from its latest checkpoint.
 
         Each stage slot is released as soon as its stage finishes.
         """
         client: Any | None = None
-        if transcription is None:
-            audio = await self._ensure_audio(
-                job_id, work_dir, checkpoints, source_url, metadata, downloaded
+        video_path: Path | None = None
+        if request.transcript or request.video:
+            source = await self._ensure_source(
+                job_id, work_dir, checkpoints, source_url, metadata, downloaded, request
             )
             self._leave_stage()
-            if audio is None:
+            if source is None:
                 return None
-            metadata, audio_path = audio
-            await self._enter_stage("asr", job_id, waiting_stage="等待转写")
-            transcribed = await self._transcribe_audio(job_id, checkpoints, audio_path)
+            metadata, subtitles, video_path = source
+            if subtitles is not None:
+                transcription = subtitles
+        if transcription is None:
+            transcribed = await self._transcribe(job_id, checkpoints, metadata)
             self._leave_stage()
             if transcribed is None:
                 return None
             transcription, client = transcribed
+        if request.video:
+            understood = await self._understand_video(
+                job_id, checkpoints, metadata, transcription, video_path, client
+            )
+            self._leave_stage()
+            if understood is None:
+                return None
+            visual, client = understood
+        material = visual.merged_into(transcription) if visual is not None else transcription
         await self._enter_stage("organize", job_id, waiting_stage="等待整理")
         organized = await self._organize_note(
-            job_id, checkpoints, metadata, transcription, client
+            job_id, checkpoints, metadata, material, client
         )
         self._leave_stage()
         if organized is None:
@@ -568,7 +721,7 @@ class JobProcessor:
         author_preference_provided: bool,
         process_started: float,
     ) -> None:
-        transcription = checkpoints.load_transcription()
+        transcription = checkpoints.load_material()
         transcript_chars = (
             len(transcription.text)
             if transcription is not None
@@ -625,8 +778,7 @@ class JobProcessor:
             stage="确认写入草稿",
             progress=96,
             search_count=max(self._search_high_water, usage.search_rounds),
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
+            **token_totals(usage, self._details),
             target_path=target_value,
             content_sha256=digest,
             completed_at=recorded_at,

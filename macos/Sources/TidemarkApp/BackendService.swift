@@ -441,10 +441,17 @@ struct BackendLaunchConfiguration: Sendable {
     let dataDirectory: URL
     let manifestURL: URL
     let runtimeDirectory: URL
+    let modelsDirectory: URL
     let credentials: StoredCredentials
-    let downloadMethod: DownloadMethod
-    let downloadFallbackEnabled: Bool
+    let transcriptionEngine: TranscriptionEngine
+    let videoUnderstandingEnabled: Bool
     let noteEvidenceEnabled: Bool
+    /// The Apple speech helper the App ships next to its own executable; "" when it is not there.
+    var speechHelperPath: String = {
+        guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appending(path: "TidemarkSpeech"),
+              FileManager.default.isExecutableFile(atPath: helper.path) else { return "" }
+        return helper.path
+    }()
 }
 
 private struct BackendBootstrapPayload: Encodable {
@@ -459,9 +466,11 @@ private struct BackendBootstrapPayload: Encodable {
     let apiKey: String
     let modelConfigurations: ModelConfigurations
     let firecrawlAPIKey: String
-    let downloadMethod: DownloadMethod
-    let downloadFallbackEnabled: Bool
     let noteEvidenceEnabled: Bool
+    let transcriptionEngine: TranscriptionEngine
+    let videoUnderstandingEnabled: Bool
+    let modelsDirectory: String
+    let speechHelperPath: String
     let sessionToken: String
     let startupProofSecret: String
 
@@ -477,9 +486,11 @@ private struct BackendBootstrapPayload: Encodable {
         apiKey = configuration.credentials.apiKey
         modelConfigurations = ModelConfigurations(ingestion: configuration.credentials.ingestionModel)
         firecrawlAPIKey = configuration.credentials.firecrawlAPIKey
-        downloadMethod = configuration.downloadMethod
-        downloadFallbackEnabled = configuration.downloadFallbackEnabled
         noteEvidenceEnabled = configuration.noteEvidenceEnabled
+        transcriptionEngine = configuration.transcriptionEngine
+        videoUnderstandingEnabled = configuration.videoUnderstandingEnabled
+        modelsDirectory = configuration.modelsDirectory.path
+        speechHelperPath = configuration.speechHelperPath
         self.sessionToken = sessionToken
         self.startupProofSecret = startupProofSecret
     }
@@ -496,9 +507,11 @@ private struct BackendBootstrapPayload: Encodable {
         case apiKey = "api_key"
         case modelConfigurations = "model_configs"
         case firecrawlAPIKey = "firecrawl_api_key"
-        case downloadMethod = "download_method"
-        case downloadFallbackEnabled = "download_fallback_enabled"
         case noteEvidenceEnabled = "note_evidence_enabled"
+        case transcriptionEngine = "asr_engine"
+        case videoUnderstandingEnabled = "video_understanding_enabled"
+        case modelsDirectory = "models_dir"
+        case speechHelperPath = "speech_helper_path"
         case sessionToken = "session_token"
         case startupProofSecret = "startup_proof_secret"
     }

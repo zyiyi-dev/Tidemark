@@ -845,12 +845,10 @@ def test_tool_errors_for_the_planner_are_redacted_then_bounded(monkeypatch, fire
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("error", "kind", "paused"), [
-    (DashScopeError("网关 502 校准条件 upstream detail"), "temp", False),
+    (DashScopeError("网关 502 校准条件 upstream detail", status_code=502), "temp", False),
     (RuntimeError("意外 校准条件 upstream detail"), "other", True),
 ])
 async def test_tool_error_logs_one_warning_without_content(caplog, error, kind, paused) -> None:
-    if isinstance(error, DashScopeError):
-        error.status_code = 502
     client = StageClient(planner=[search(), stop()], search=error)
     caplog.set_level("WARNING", logger="app.organizer_research")
     call = research(calibration_analysis(), client)

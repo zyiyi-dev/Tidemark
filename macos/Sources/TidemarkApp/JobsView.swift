@@ -154,7 +154,7 @@ private struct ClawdCorner: View {
                 .speechBubble(tail: tail)
             } else if hovering {
                 SpeechBubble(
-                    text: (state.canSubmit ? "⌘V 或把抖音链接拖给我" : "工作台还没准备好，我先睡会儿").localizedDisplay(for: appLanguage),
+                    text: (state.canSubmit ? "⌘V 或把视频链接拖给我" : "工作台还没准备好，我先睡会儿").localizedDisplay(for: appLanguage),
                     tail: tail
                 )
             }

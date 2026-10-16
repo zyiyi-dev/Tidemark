@@ -73,11 +73,6 @@ extension AppState {
     }
 
     /// Re-points the existing workspace at a new Vault.
-    ///
-    /// Distinct from `beginAddingWorkspace`: `completeOnboarding` reuses the
-    /// active profile's id only while `isAddingWorkspace` is false, so repairing
-    /// a moved Vault must not go through the "add" path or the user ends up with
-    /// a second workspace and the broken one still there.
     func repairActiveWorkspace() {
         guard activeWorkspace != nil, canBeginSetupFlow else { return }
         isAddingWorkspace = false

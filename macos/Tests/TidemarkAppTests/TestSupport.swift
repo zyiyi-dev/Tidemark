@@ -123,6 +123,8 @@ func readyHealthStatus() -> SettingsStatus {
         vaultWritable: true,
         notePolicyAvailable: true,
         runtimeAvailable: true,
+        localSpeech: LocalSpeechAvailability(qwen3: false, apple: true),
+        visionModel: "qwen3.8-flash",
         startupProof: nil,
         vaultSync: VaultSyncStatus(
             state: "idle", noteCount: 0, lastSyncAt: "", lastError: "", changes: 0,
@@ -148,6 +150,8 @@ func settingsStatusJSON(
         "vault_writable": true,
         "note_policy_available": true,
         "runtime_available": true,
+        "local_asr_available": ["qwen3": false, "apple": true],
+        "vision_model": "qwen3.8-flash",
         "vault_sync": ["state": "idle", "note_count": 0, "last_sync_at": "", "last_error": "", "changes": 0],
         "startup_proof": startupProof.map { $0 as Any } ?? NSNull(),
     ]

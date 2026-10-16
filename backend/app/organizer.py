@@ -36,7 +36,15 @@ from app.models import (
     VideoMetadata,
 )
 from app.note_format import NoteFormatter
-from app.note_quality_warnings import is_workflow_quality_warning
+from app.note_quality_warnings import (
+    content_unresolved_warnings,
+    extract_quality_warnings,
+    humanize_quality_warnings,
+    insert_quality_warning,
+    is_workflow_quality_warning,
+    quality_warning_anchor_texts,
+    remove_quality_warnings,
+)
 from app.organizer_category_policy import (
     inbox_decision,
     registered_category_path,
@@ -45,6 +53,7 @@ from app.organizer_category_policy import (
 from app.organizer_protocols import (
     JsonObjectError,
     analysis_system_prompt,
+    has_visual_segments,
     align_analysis_sources,
     extract_json,
     normalize_analysis,
@@ -356,7 +365,7 @@ class TranscriptOrganizer:
             markdown = await self._render(run, search_attempts)
         else:
             markdown = initial_markdown
-        quality_warnings.extend(NoteFormatter.extract_quality_warnings(markdown))
+        quality_warnings.extend(extract_quality_warnings(markdown))
         if (
             initial_usage is not None
             and initial_markdown is not None
@@ -366,8 +375,8 @@ class TranscriptOrganizer:
             if initial_usage.review_status == "blocked":
                 reasons = self._blocked_reasons(reasons)
             quality_warnings.extend(self._reader_review_warnings(reasons, analysis, run.evidence))
-        quality_warnings = NoteFormatter.content_unresolved_warnings(quality_warnings)
-        markdown = await self._finalize_or_repair(run, NoteFormatter.remove_quality_warnings(markdown))
+        quality_warnings = content_unresolved_warnings(quality_warnings)
+        markdown = await self._finalize_or_repair(run, remove_quality_warnings(markdown))
 
         restored_review = (
             initial_usage is not None
@@ -389,8 +398,8 @@ class TranscriptOrganizer:
             title=self._note_title(markdown, metadata, analysis),
             category=decision.path,
             markdown=markdown.rstrip() + "\n",
-            unresolved=NoteFormatter.content_unresolved_warnings(
-                NoteFormatter.extract_quality_warnings(markdown)
+            unresolved=content_unresolved_warnings(
+                extract_quality_warnings(markdown)
             ),
             sources=unique_by_url(research.sources, lambda source: source.url),
         )
@@ -452,7 +461,12 @@ class TranscriptOrganizer:
         Returns the analysis and whether a restored analysis had to be rebuilt.
         """
         fresh = initial_analysis is None
-        system_prompt = analysis_system_prompt(run.note_policy, run.categories, run.preferred_category)
+        system_prompt = analysis_system_prompt(
+            run.note_policy,
+            run.categories,
+            run.preferred_category,
+            with_visuals=has_visual_segments(run.transcription),
+        )
         if initial_analysis is None:
             await run.progress(_ANALYSIS_STAGE, 58, {})
             analysis = self._parse_analysis_response(await self._request_analysis(run, system_prompt))
@@ -504,7 +518,14 @@ class TranscriptOrganizer:
 
     def _render_messages(self, run: _OrganizeRun) -> list[dict[str, str]]:
         return [
-            {"role": "system", "content": render_system_prompt(run.note_policy, run.related_notes)},
+            {
+                "role": "system",
+                "content": render_system_prompt(
+                    run.note_policy,
+                    run.related_notes,
+                    with_visuals=has_visual_segments(run.transcription),
+                ),
+            },
             {
                 "role": "user",
                 "content": render_user_prompt(
@@ -610,9 +631,9 @@ class TranscriptOrganizer:
         """Blocked-review reasons in reader wording; a reason without a content prefix gets one."""
         return [
             text
-            if NoteFormatter.content_unresolved_warnings([text]) or is_workflow_quality_warning(text)
+            if content_unresolved_warnings([text]) or is_workflow_quality_warning(text)
             else f"部分内容与外部来源不一致：{text}"
-            for text in NoteFormatter.humanize_quality_warnings(list(reasons or []))
+            for text in humanize_quality_warnings(list(reasons or []))
         ]
 
     def _record_review(self, usage: Usage, status: str, reasons: list[str]) -> None:
@@ -628,8 +649,8 @@ class TranscriptOrganizer:
         quality_warnings: list[str],
     ) -> str:
         markdown = self._insert_quality_warnings(
-            NoteFormatter.remove_quality_warnings(markdown),
-            NoteFormatter.content_unresolved_warnings(quality_warnings),
+            remove_quality_warnings(markdown),
+            content_unresolved_warnings(quality_warnings),
             run.analysis,
         )
         markdown = run.finalize(markdown)
@@ -727,10 +748,10 @@ class TranscriptOrganizer:
         warnings: list[str],
         analysis: Analysis,
     ) -> str:
-        return NoteFormatter.insert_quality_warning(
+        return insert_quality_warning(
             markdown,
             warnings,
-            anchors=NoteFormatter.quality_warning_anchor_texts(analysis.content_units),
+            anchors=quality_warning_anchor_texts(analysis.content_units),
         )
 
     @staticmethod
@@ -742,7 +763,7 @@ class TranscriptOrganizer:
         synthesized = TranscriptOrganizer._content_unresolved_from_evidence(
             analysis, evidence
         )
-        return NoteFormatter.content_unresolved_warnings([*(reasons or []), *synthesized])
+        return content_unresolved_warnings([*(reasons or []), *synthesized])
 
     @staticmethod
     def _content_unresolved_from_evidence(
@@ -763,7 +784,7 @@ class TranscriptOrganizer:
             if status != "conflicted" or not claim:
                 continue
             items.append(_LISTED_CONFLICT_SUMMARY if claim in listed else f"公开来源与视频说法不一致：{claim}")
-        return NoteFormatter.content_unresolved_warnings(items)
+        return content_unresolved_warnings(items)
 
     @staticmethod
     def _evidence_targets_key_sentence(analysis: Analysis, item: Evidence) -> bool:
@@ -798,7 +819,7 @@ class TranscriptOrganizer:
         markdown: str,
         note_policy: str,
     ) -> tuple[QualityReview, Usage]:
-        system_prompt = review_system_prompt(note_policy)
+        system_prompt = review_system_prompt(note_policy, with_visuals=has_visual_segments(transcription))
         user_prompt = review_user_prompt(transcription, analysis, evidence, markdown)
         usage = Usage()
         try:

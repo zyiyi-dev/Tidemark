@@ -13,13 +13,14 @@ from urllib.parse import unquote_to_bytes
 from app.config import APP_IDENTIFIER, EXCLUDED_VAULT_COMPONENTS, RESERVED_CATEGORY_NAMES
 from app.database import HISTORY_WINDOW_MONTHS
 from app.main import API_VERSION
+from app.pipeline import STOPPABLE_STATUSES
 from app.runtime_credentials import (
     CredentialFormatError,
     _ingestion_model_config,
     _require_firecrawl_api_key,
 )
 from app.search_tools import _PROBE_ERROR_MESSAGES
-from app.security import DOUYIN_PUBLIC_DOMAINS, TRAILING_PUNCTUATION, URL_RE, extract_douyin_urls
+from app.security import PLATFORM_DOMAINS, TRAILING_PUNCTUATION, URL_RE, extract_video_urls
 from app.workspace import discover_workspace_categories
 
 
@@ -80,6 +81,17 @@ def test_history_window_matches_worker() -> None:
     assert swift_months == HISTORY_WINDOW_MONTHS
 
 
+def test_stoppable_statuses_match_worker() -> None:
+    models = _swift("Models.swift")
+    raw_value_switch = models.partition("var rawValue: String {")[2].partition("\n    }")[0]
+    raw_values = dict(re.findall(r'case \.(\w+): "([^"]+)"', raw_value_switch))
+    cases = re.findall(
+        r"\.(\w+)",
+        _value(r"var canStop: Bool \{ \[([^]]+)\]\.contains\(status\) \}", models, "Swift 可停止状态"),
+    )
+    assert {raw_values[case] for case in cases} == STOPPABLE_STATUSES
+
+
 def test_vault_exclusions_match_worker() -> None:
     swift_names = set(re.findall(
         r'"([^"]+)"',
@@ -89,11 +101,13 @@ def test_vault_exclusions_match_worker() -> None:
     assert RESERVED_CATEGORY_NAMES <= swift_names
 
 
-def test_public_douyin_hosts_match_worker() -> None:
-    host_check = _swift("DouyinInput.swift").partition("private static func isDouyinHost")[2]
-    exact = set(re.findall(r'name == "([^"]+)"', host_check))
-    subdomains = set(re.findall(r'name\.hasSuffix\("\.([^"]+)"\)', host_check))
-    assert exact == subdomains == set(DOUYIN_PUBLIC_DOMAINS)
+def test_public_video_hosts_match_worker() -> None:
+    table = _swift("VideoLinkInput.swift").partition("static let platformDomains")[2].partition("]\n")[0]
+    swift = {
+        platform: tuple(re.findall(r'"([^"]+)"', domains))
+        for platform, domains in re.findall(r"\(\.(\w+), \[([^\]]+)\]\)", table)
+    }
+    assert swift == {platform.value: domains for platform, domains in PLATFORM_DOMAINS.items()}
 
 
 def test_request_length_limits_match_worker() -> None:
@@ -122,8 +136,8 @@ def _field_max_length(source: str, class_name: str, field: str) -> int:
     return int(match.group(1).replace("_", ""))
 
 
-def test_douyin_url_tokenization_matches_worker() -> None:
-    source = _swift("DouyinInput.swift")
+def test_video_url_tokenization_matches_worker() -> None:
+    source = _swift("VideoLinkInput.swift")
     swift_pattern = _value(r'pattern: "([^"]*(?:\\"[^"]*)*)",', source, "Swift URL 正则")
     assert swift_pattern.replace("\\\\", "\\").replace('\\"', '"') == URL_RE.pattern
     swift_trailing = _value(r'CharacterSet\(charactersIn: "([^"]+)"\)', source, "Swift URL 尾随标点")
@@ -132,7 +146,7 @@ def test_douyin_url_tokenization_matches_worker() -> None:
 
 # The worker is the final gate, so its result is the expected one. Swift's URL
 # percent-encodes what the worker keeps raw; both sides compare as bytes.
-_DOUYIN_URL_SAMPLES = (
+_VIDEO_URL_SAMPLES = (
     # Trailing punctuation: Chinese and ASCII marks are stripped, the fullwidth ")" is not.
     ("https://v.douyin.com/abc。", ["https://v.douyin.com/abc"]),
     ("https://v.douyin.com/abc，", ["https://v.douyin.com/abc"]),
@@ -167,6 +181,14 @@ _DOUYIN_URL_SAMPLES = (
     ("https://v.douyin.com:-1/a", []),
     ("https://v.douyin.com:/a", ["https://v.douyin.com:/a"]),
     ("https://v.douyin.com:00080/a", ["https://v.douyin.com:00080/a"]),
+    # YouTube and Bilibili, with their share domains, follow the same rules.
+    ("https://youtu.be/abc?si=x。", ["https://youtu.be/abc?si=x"]),
+    ("https://m.youtube.com/watch?v=abc", ["https://m.youtube.com/watch?v=abc"]),
+    ("https://b23.tv/AbC1，", ["https://b23.tv/AbC1"]),
+    ("https://m.bilibili.com/video/BV1xx411c7mD", ["https://m.bilibili.com/video/BV1xx411c7mD"]),
+    ("https://youtube.com.evil.com/x", []),
+    ("https://evilbilibili.com/video/1", []),
+    ("https://b23.tv.evil.com/x", []),
     ("https://v.douyin.com/abc\uff09", ["https://v.douyin.com/abc\uff09"]),
     ("https://v.douyin.com/\u4e2d\u6587", ["https://v.douyin.com/\u4e2d\u6587"]),
     ("https://v.douyin.com/a%xx", ["https://v.douyin.com/a%xx"]),
@@ -193,21 +215,21 @@ _DOUYIN_URL_SAMPLES = (
 )
 
 
-def _swift_douyin_urls(texts: list[str]) -> list[list[str]]:
+def _swift_video_urls(texts: list[str]) -> list[list[str]]:
     driver = r'''
 import Foundation
 
 @main
-struct DouyinProbe {
+struct VideoLinkProbe {
     static func main() {
         let data = FileHandle.standardInput.readDataToEndOfFile()
         let texts = try! JSONSerialization.jsonObject(with: data) as! [String]
-        let urls = texts.map { DouyinInput.urls(in: $0).map(\.absoluteString) }
+        let urls = texts.map { VideoLinkInput.urls(in: $0).map(\.absoluteString) }
         FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: urls))
     }
 }
 '''
-    binary = _compiled_swift_probe([SWIFT / "DouyinInput.swift"], driver)
+    binary = _compiled_swift_probe([SWIFT / "VideoLinkInput.swift"], driver)
     completed = subprocess.run(
         [str(binary)],
         input=json.dumps(texts),
@@ -223,14 +245,14 @@ def _same_urls(urls: list[str]) -> list[bytes]:
     return list(dict.fromkeys(unquote_to_bytes(url) for url in urls))
 
 
-def test_douyin_url_extraction_matches_between_swift_and_worker() -> None:
-    texts = [text for text, _expected in _DOUYIN_URL_SAMPLES]
-    swift = _swift_douyin_urls(texts)
-    assert len(swift) == len(_DOUYIN_URL_SAMPLES)
+def test_video_url_extraction_matches_between_swift_and_worker() -> None:
+    texts = [text for text, _expected in _VIDEO_URL_SAMPLES]
+    swift = _swift_video_urls(texts)
+    assert len(swift) == len(_VIDEO_URL_SAMPLES)
     mismatches = [
         (text, python, swift_urls, expected)
-        for (text, expected), swift_urls in zip(_DOUYIN_URL_SAMPLES, swift, strict=True)
-        if (python := extract_douyin_urls(text)) != expected
+        for (text, expected), swift_urls in zip(_VIDEO_URL_SAMPLES, swift, strict=True)
+        if (python := extract_video_urls(text)) != expected
         or _same_urls(swift_urls) != _same_urls(expected)
     ]
     assert mismatches == []
@@ -257,17 +279,21 @@ def _worker_stage_labels() -> tuple[set[str], set[str]]:
         elif isinstance(node, ast.Name) and node.id in constants:
             literals.add(constants[node.id])
 
-    for path in sorted((ROOT / "backend/app").glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        constants = {
-            target.id: node.value.value
-            for node in tree.body
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-            for target in node.targets
-            if isinstance(target, ast.Name) and target.id.endswith("_STAGE")
-        }
+    sources = {path: path.read_text(encoding="utf-8") for path in sorted((ROOT / "backend/app").glob("*.py"))}
+    trees = {path: ast.parse(source) for path, source in sources.items()}
+    # A *_STAGE constant may be imported by the module that sends it.
+    constants = {
+        target.id: node.value.value
+        for tree in trees.values()
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id.endswith("_STAGE")
+    }
+    for path, tree in trees.items():
+        source = sources[path]
+        literals.update(constants.values())
         literals.update(re.findall(r"stage='([^']+)'", source))
         for node in ast.walk(tree):
             if isinstance(node, ast.keyword) and node.arg in {"stage", "waiting_stage"}:
@@ -276,10 +302,12 @@ def _worker_stage_labels() -> tuple[set[str], set[str]]:
                 for key, value in zip(node.keys, node.values):
                     if isinstance(key, ast.Constant) and key.value == "stage":
                         collect(value, constants)
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                # ProgressCallback(stage, value, extra), _ResearchSession.report(stage, value)
-                # and _ResearchSession.finish(status, stop_reason, stage).
-                index = {"progress": 0, "report": 0, "finish": 2}.get(node.func.attr)
+            elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Attribute, ast.Name)):
+                # ProgressCallback(stage, value, extra), _ResearchSession.report(stage, value),
+                # _ResearchSession.finish(status, stop_reason, stage) and a stage's own
+                # progress(stage) callback.
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
+                index = {"progress": 0, "report": 0, "finish": 2}.get(name)
                 if index is not None and len(node.args) > index:
                     collect(node.args[index], constants)
     return literals, prefixes
@@ -565,12 +593,15 @@ _USER_FACING_ERRORS = {
     "FileCollisionError",
     "FirecrawlError",
     "JsonObjectError",
+    "LocalAsrError",
+    "MediaToolMissing",
     "OrganizerError",
     "QualityGateError",
     "ResearchPaused",
     "RuntimeError",
     "ValueError",
     "VaultWriteError",
+    "VideoUnderstandingError",
 }
 # Called name -> index of the positional argument that carries user-facing text.
 _USER_FACING_ARGUMENTS = {
@@ -602,8 +633,8 @@ _CLIENT_TEXTS = (
     "分类过短。",
     "搜索服务不能为空。",
     "检索操作不符合要求。",
-    "下载方式不符合要求。",
-    "下载后备不符合要求。",
+    "转写方式不符合要求。",
+    "视频理解不符合要求。",
     "笔记证据不符合要求。",
     "确认建议分类不符合要求。",
     "请求参数不符合要求。",
@@ -675,6 +706,20 @@ def _string_names(tree: ast.Module) -> dict[str, list[str]]:
     return names
 
 
+def _message_tables(tree: ast.Module) -> list[tuple[str, int]]:
+    """Fixed messages looked up at run time from a module table such as `_YTDLP_MESSAGES`."""
+    texts = []
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id.endswith(("_MESSAGES", "_ERRORS")) for target in node.targets
+        )):
+            continue
+        for constant in ast.walk(node.value):
+            if isinstance(constant, ast.Constant) and isinstance(constant.value, str) and _HAN.search(constant.value):
+                texts.append((re.sub(r"\{\w+\}", _SAMPLE_VALUE, constant.value), constant.lineno))
+    return texts
+
+
 def _worker_user_texts() -> dict[str, str]:
     """Every fixed text the worker can show in the App, mapped to one source location."""
     texts = {label: "stage" for label in _worker_stage_labels()[0]}
@@ -683,6 +728,8 @@ def _worker_user_texts() -> dict[str, str]:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         constants = _string_names(tree)
+        for text, line in _message_tables(tree):
+            texts.setdefault(text, f"{path.name}:{line}")
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue

@@ -6,13 +6,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app import main, organizer_research, pipeline
+from app import main, pipeline, research_refresh
 from app.checkpoints import JobCheckpointStore
 from app.database import Database
 from app.job_processor import JobProcessor
 from app.models import Analysis, ContentUnit, Evidence, OrganizedNote, SearchSource, TranscriptionResult, Usage
-from app.note_format import NoteFormatter
 from app.note_markdown import load_yaml_mapping, split_frontmatter_block
+from app.note_quality_warnings import extract_quality_warnings
 from app.organizer_protocols import align_analysis_sources
 from app.organizer_research import ResearchControl, ResearchPaused
 from app.pipeline import JobManager
@@ -263,7 +263,7 @@ async def test_cancelled_refresh_restores_paused_and_keeps_edited_body(tmp_path,
         finally:
             cancelled.set()
 
-    monkeypatch.setattr(organizer_research, "research_evidence", block_refresh)
+    monkeypatch.setattr(research_refresh, "research_evidence", block_refresh)
     await manager.research_action("refresh-cancel", "refresh", provider="bailian")
     task = manager.research.tasks["refresh-cancel"]
     await asyncio.wait_for(started.wait(), timeout=2)
@@ -313,7 +313,7 @@ async def test_queued_refresh_after_restart_routes_to_refresh_without_rerenderin
         usage = args[4]
         usage.research_state["status"] = "completed"
 
-    monkeypatch.setattr(organizer_research, "research_evidence", finish_refresh)
+    monkeypatch.setattr(research_refresh, "research_evidence", finish_refresh)
     await manager._process("refresh-restart")
 
     job = manager.db.get_job("refresh-restart")
@@ -347,7 +347,7 @@ async def test_cancelled_and_deleted_queued_refresh_is_not_resurrected(tmp_path,
         calls.append(args)
         args[4].research_state["status"] = "completed"
 
-    monkeypatch.setattr(organizer_research, "research_evidence", finish_refresh)
+    monkeypatch.setattr(research_refresh, "research_evidence", finish_refresh)
     assert (await manager.cancel("refresh-cancelled"))["status"] == "cancelled"
     await manager.cleanup.delete("refresh-cancelled")
     await manager._process("refresh-cancelled")  # the worker dequeues the id afterwards
@@ -395,7 +395,7 @@ async def test_refresh_start_persists_active_research_state(tmp_path, monkeypatc
     async def capture(*_args, **_kwargs):
         seen.append(manager.db.get_job("refresh-start"))
 
-    monkeypatch.setattr(organizer_research, "research_evidence", capture)
+    monkeypatch.setattr(research_refresh, "research_evidence", capture)
     started = await manager.research_action("refresh-start", "refresh", provider="bailian")
     await asyncio.wait_for(manager.research.tasks["refresh-start"], timeout=2)
 
@@ -419,7 +419,7 @@ async def test_queued_refresh_start_persists_active_research_state(tmp_path, mon
     async def capture(*_args, **_kwargs):
         seen.append(manager.db.get_job("refresh-queued-start"))
 
-    monkeypatch.setattr(organizer_research, "research_evidence", capture)
+    monkeypatch.setattr(research_refresh, "research_evidence", capture)
     await manager._process("refresh-queued-start")
 
     _assert_new_round_state(seen[0])
@@ -480,7 +480,7 @@ async def test_refresh_merges_new_sources_preserves_draft_and_rejects_forged_sam
         ]
         await kwargs["checkpoint"](args[0], saved_evidence, saved_usage)
 
-    monkeypatch.setattr(organizer_research, "research_evidence", refresh_with_new_source)
+    monkeypatch.setattr(research_refresh, "research_evidence", refresh_with_new_source)
     await manager.research_action("refresh-sources", "refresh", provider="bailian")
     await asyncio.wait_for(manager.research.tasks["refresh-sources"], timeout=2)
 
@@ -566,7 +566,7 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
 
     monkeypatch.setattr(pipeline, "runtime_credentials", _configured_runtime_store())
     monkeypatch.setattr(pipeline, "DashScopeClient", DummyClient)
-    monkeypatch.setattr(organizer_research, "research_evidence", pause_refresh)
+    monkeypatch.setattr(research_refresh, "research_evidence", pause_refresh)
     await refresh_manager.research_action("refresh-pause", "refresh", provider="bailian")
     refresh_task = refresh_manager.research.tasks["refresh-pause"]
     await asyncio.wait_for(refresh_task, timeout=2)
@@ -600,7 +600,7 @@ async def test_deleted_quality_warning_does_not_return_when_old_draft_is_committ
 
     saved = manager.writer.target.read_text(encoding="utf-8")
     assert _DRAFT_CONTENT_WARNING not in saved
-    assert NoteFormatter.extract_quality_warnings(saved) == []
+    assert extract_quality_warnings(saved) == []
     assert committed["details"]["unresolved"] == []
 
 
@@ -613,7 +613,7 @@ async def _refresh(monkeypatch, tmp_path: Path, job_id: str, research):
     })
     monkeypatch.setattr(pipeline, "runtime_credentials", _configured_runtime_store())
     monkeypatch.setattr(pipeline, "DashScopeClient", DummyClient)
-    monkeypatch.setattr(organizer_research, "research_evidence", research)
+    monkeypatch.setattr(research_refresh, "research_evidence", research)
     await manager.research_action(job_id, "refresh", provider="bailian")
     await manager.research.tasks[job_id]
     return manager.db.get_job(job_id)

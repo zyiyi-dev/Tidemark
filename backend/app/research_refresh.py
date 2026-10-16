@@ -5,32 +5,22 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-# research_evidence is looked up on the module at call time so tests can replace it.
-from app import organizer_research
 from app.checkpoints import JobCheckpointStore
 from app.config import note_output, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
 from app.job_cleanup import raise_if_cleanup_busy, work_dir_for_job
-from app.job_processor import JobProcessor, safe_error
+from app.job_processor import JobProcessor, safe_error, token_totals
 from app.models import Analysis, OrganizedNote, Usage
 from app.note_format import NoteFormatter
 from app.organizer import evidence_trace, verification_label
 from app.organizer_protocols import align_analysis_sources
-from app.organizer_research import ResearchControl, ResearchPaused, select_sources
+from app.organizer_research import ResearchControl, ResearchPaused, research_evidence, select_sources
 from app.page_fetcher import SafePageFetcher
 from app.runtime_credentials import RuntimeCredentialStore
 
 if TYPE_CHECKING:
     from app.pipeline import StageLimiter
-
-
-def _token_fields(usage: Usage) -> dict[str, int]:
-    """Absolute checkpoint totals. Callers replace the job columns; they do not add."""
-    return {
-        "input_tokens": max(int(usage.input_tokens or 0), 0),
-        "output_tokens": max(int(usage.output_tokens or 0), 0),
-    }
 
 
 def _record_refresh_attempt(details: dict[str, Any], started: float) -> None:
@@ -181,7 +171,7 @@ class ResearchRefresh:
             organize_held = True
             note, usage, analysis = self._load_draft(job)
             checkpoints = JobCheckpointStore(self.jobs_root, work_dir_for_job(self.jobs_root, job), expected_job_id=job_id)
-            transcription = checkpoints.load_transcription()
+            transcription = checkpoints.load_material()
             if transcription is None:
                 raise ValueError("转写检查点已缺失，无法重新核实")
             restored = checkpoints.load_research(transcription.text)
@@ -210,7 +200,7 @@ class ResearchRefresh:
                 checkpoints.save_organized(note, saved_usage, saved_analysis)
                 details["research_state"] = JobProcessor._research_summary(saved_usage.research_state)
                 details["research_findings"] = JobProcessor._research_findings(saved_evidence)
-                await self._update(job_id, details_json=details, **_token_fields(saved_usage))
+                await self._update(job_id, details_json=details, **token_totals(saved_usage, details))
 
             async def progress(stage, value, extra):
                 if isinstance(extra.get("research_state"), dict):
@@ -220,11 +210,11 @@ class ResearchRefresh:
                     stage=stage,
                     search_count=int(extra.get("search_count", usage.search_rounds)),
                     details_json=details,
-                    **_token_fields(usage),
+                    **token_totals(usage, details),
                 )
 
             client = client_from_credentials(credentials, client_factory)
-            await organizer_research.research_evidence(
+            await research_evidence(
                 analysis, client, SafePageFetcher(), progress, usage,
                 note_policy=settings.note_policy_path.read_text(encoding="utf-8"),
                 initial_search_attempts=usage.search_rounds, initial_evidence=evidence,
@@ -233,14 +223,14 @@ class ResearchRefresh:
             details["research_state"] = JobProcessor._research_summary(usage.research_state)
             await self._update(
                 job_id, status="awaiting_confirmation", stage="核实完成，正文编辑已保留", error="",
-                details_json=details, **_token_fields(usage),
+                details_json=details, **token_totals(usage, details),
             )
         except ResearchPaused as exc:
             details["research_state"] = JobProcessor._research_summary(exc.state)
             await self._update(
                 job_id, status="awaiting_confirmation", stage="检索已暂停，草稿已保留",
                 error=safe_error(exc), details_json=details,
-                **(_token_fields(usage) if usage is not None else {}),
+                **(token_totals(usage, details) if usage is not None else {}),
             )
         except asyncio.CancelledError:
             details["research_state"] = {
@@ -251,7 +241,7 @@ class ResearchRefresh:
             await self._update(
                 job_id, status="awaiting_confirmation", stage="检索已暂停，草稿已保留",
                 details_json=details,
-                **(_token_fields(usage) if usage is not None else {}),
+                **(token_totals(usage, details) if usage is not None else {}),
             )
             raise
         except Exception as exc:
@@ -259,7 +249,7 @@ class ResearchRefresh:
             await self._update(
                 job_id, status="awaiting_confirmation", stage="重新核实未完成，草稿已保留",
                 error=safe_error(exc), details_json=details,
-                **(_token_fields(usage) if usage is not None else {}),
+                **(token_totals(usage, details) if usage is not None else {}),
             )
         finally:
             _record_refresh_attempt(details, started)
@@ -267,7 +257,7 @@ class ResearchRefresh:
                 await self._update(
                     job_id,
                     details_json=details,
-                    **(_token_fields(usage) if usage is not None else {}),
+                    **(token_totals(usage, details) if usage is not None else {}),
                 )
             except Exception:
                 pass

@@ -6,6 +6,7 @@ import pytest
 from app.checkpoints import JobCheckpointStore
 from app.database import Database
 from app.job_processor import JobProcessor
+from app.downloader import DownloadResult
 from app.models import Analysis, OrganizedNote, TranscriptionResult, Usage, VideoMetadata
 from app.pipeline import StageLimiter
 from tests.fakes import FakeRuntimeCredentials, seed_download, seed_job
@@ -23,11 +24,15 @@ def make_processor(tmp_path: Path):
     calls = {"download": 0, "client": 0, "transcribe_audio": b"", "organize": 0}
 
     class Downloader:
-        async def download(self, requested_url: str, requested_dir: Path):
+        async def download(self, requested_url: str, requested_dir: Path, _request=None):
             calls["download"] += 1
             audio_path = requested_dir / "audio.mp3"
             audio_path.write_bytes(b"fresh-audio")
-            return VideoMetadata(requested_url, "https://www.douyin.com/video/fresh", video_id="fresh"), audio_path
+            return DownloadResult(
+                VideoMetadata(requested_url, "https://www.douyin.com/video/fresh", video_id="fresh"),
+                audio_path=audio_path,
+                language="zh",
+            )
 
     class Client:
         async def transcribe(self, audio_path: Path, **_kwargs):

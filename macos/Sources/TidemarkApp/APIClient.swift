@@ -18,8 +18,7 @@ enum APIClientError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Length caps copied from the worker request models. The cross-language
-/// contract test compares these literals with `Field(max_length=...)`.
+/// Length caps copied from the worker request models.
 enum RequestLimits {
     static let draftBodyMaxCharacters = 200_000
 
@@ -179,12 +178,19 @@ actor APIClient {
         let _: JSONValue = try await request(path: "/api/vault-index/rebuild", method: "POST")
     }
 
-    /// Omitted (`nil`) settings stay unchanged on the worker.
-    func updateDownloadSettings(method: DownloadMethod? = nil, fallbackEnabled: Bool? = nil) async throws {
+    func updateTranscriptionEngine(_ engine: TranscriptionEngine) async throws {
         let _: JSONValue = try await request(
-            path: "/api/settings/download-method",
+            path: "/api/settings/asr-engine",
             method: "POST",
-            body: DownloadSettingsPayload(downloadMethod: method, downloadFallbackEnabled: fallbackEnabled)
+            body: ["asr_engine": engine.rawValue]
+        )
+    }
+
+    func updateVideoUnderstandingEnabled(_ enabled: Bool) async throws {
+        let _: JSONValue = try await request(
+            path: "/api/settings/video-understanding",
+            method: "POST",
+            body: ["video_understanding_enabled": enabled]
         )
     }
 
@@ -396,8 +402,8 @@ private func validationFieldLabel(_ name: String) -> String {
     case "path": "目录"
     case "provider": "搜索服务"
     case "action": "检索操作"
-    case "download_method": "下载方式"
-    case "download_fallback_enabled": "下载后备"
+    case "asr_engine": "转写方式"
+    case "video_understanding_enabled": "视频理解"
     case "note_evidence_enabled": "笔记证据"
     case "confirm_suggested_category": "确认建议分类"
     case "": "请求参数"
@@ -437,14 +443,4 @@ private struct ResearchActionPayload: Encodable, Sendable {
 
 private struct SearchTestPayload: Encodable, Sendable {
     let provider: SearchProvider
-}
-
-private struct DownloadSettingsPayload: Encodable, Sendable {
-    let downloadMethod: DownloadMethod?
-    let downloadFallbackEnabled: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case downloadMethod = "download_method"
-        case downloadFallbackEnabled = "download_fallback_enabled"
-    }
 }

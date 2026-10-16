@@ -5,16 +5,13 @@ import SwiftUI
 ///
 /// Every colour resolves through AppKit, so the interface follows the system
 /// appearance instead of painting a fixed light palette over a dark desktop.
-/// The only colour-scheme override lives in AppPreferences.swift, where the
-/// user's explicit Light/Dark/System choice is applied to each presentation.
 ///
 /// Durations, scales and offsets live here so pages do not invent their own.
 enum Theme {
     static let surface = Color(nsColor: .controlBackgroundColor)
 
     /// Opaque end of the window-glass slider: solid white in light, slightly
-    /// lifted grey in dark.  Dynamic NSColor so it tracks appearance without
-    /// a fixed SwiftUI RGB literal, which the contract tests reject.
+    /// lifted grey in dark.
     private static let windowGrayFill = appearanceColor(
         "tidemark.windowSolidFill",
         dark: NSColor(calibratedWhite: 0.16, alpha: 1),
@@ -72,9 +69,7 @@ enum Theme {
     }
 
     /// Maps the blur slider onto the opacity of AppKit's system-managed
-    /// behind-window effect. The quadratic curve preserves the previous
-    /// control response without reaching into AppKit's private layer tree.
-    /// 0 must stay exact so the effect view can be removed from composition.
+    /// behind-window effect.
     static func windowBlurBlendOpacity(blur: Double) -> CGFloat {
         let clamped = min(max(blur, 0), 1)
         return CGFloat(clamped * clamped)
@@ -195,11 +190,22 @@ enum Theme {
     static let readingWidth: CGFloat = 780
     /// The welcome page's four-panel strip.
     static let storyboardWidth: CGFloat = 940
-    /// Settings floats over the workbench as a card of this size, shrunk to
-    /// fit a smaller window with a margin around.
-    static let settingsCardWidth: CGFloat = 560
-    static let settingsCardHeight: CGFloat = 680
+    /// Settings floats over the workbench as a card that takes a share of the
+    /// window between these bounds, so the workbench stays visible around it,
+    /// and always leaves a margin in a small window.
+    static let settingsCardMinSize = CGSize(width: 560, height: 600)
+    static let settingsCardMaxSize = CGSize(width: 740, height: 820)
     static let settingsCardMargin: CGFloat = 24
+
+    static func settingsCardSize(in window: CGSize) -> CGSize {
+        func side(_ length: CGFloat, share: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
+            min(max(length * share, lower), upper, length - 2 * settingsCardMargin)
+        }
+        return CGSize(
+            width: side(window.width, share: 0.62, lower: settingsCardMinSize.width, upper: settingsCardMaxSize.width),
+            height: side(window.height, share: 0.9, lower: settingsCardMinSize.height, upper: settingsCardMaxSize.height)
+        )
+    }
     static let settingsCardCornerRadius: CGFloat = 14
     static let settingsCardShadowRadius: CGFloat = 24
     static let settingsCardShadowY: CGFloat = 8
@@ -307,7 +313,6 @@ enum Theme {
     /// than the travel and relaxes with it, so the glass leads into the move
     /// and settles into the new option.
     static let segmentStretchRise: Animation = .easeOut(duration: 0.14)
-    /// Option press.
     static let segmentPress: Animation = .easeOut(duration: pressDuration)
 
     // MARK: - Motion

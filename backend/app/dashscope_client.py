@@ -24,17 +24,23 @@ from app.runtime_credentials import ModelConfig, RuntimeCredentialStore
 
 
 class DashScopeError(RuntimeError):
-    def __init__(self, message: str, *, usage: Usage | None = None, kind: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: Usage | None = None,
+        kind: str = "",
+        status_code: int | None = None,
+        retryable: bool = False,
+    ) -> None:
         super().__init__(message)
         # Tokens a rejected but billed response consumed; callers add them to the job.
         self.usage = usage
         # "length" is an output-limit stop; "model_unavailable" means Bailian no longer
         # serves the built-in model. Callers branch on this, not on the message.
         self.kind = kind
-        # Independent of the constructor arguments so existing DashScopeError(message)
-        # and DashScopeError(message, usage=...) calls stay valid.
-        self.status_code: int | None = None
-        self.retryable = False
+        self.status_code = status_code
+        self.retryable = retryable
 
 
 # 429/5xx only. Two retries on top of the first response. Each wait and the
@@ -47,6 +53,11 @@ _HTTP_STATUS_RETRY_CAP_SECONDS = 8.0
 _ASR_ACTIVE_STATUSES = frozenset({"PENDING", "RUNNING"})
 _ASR_TERMINAL_FAILURES = frozenset({"FAILED", "CANCELED", "CANCELLED"})
 _ASR_INVALID_STATUS_LIMIT = 3
+# Languages qwen3-asr-flash-filetrans takes as a hint; without one it detects
+# the language itself.
+_ASR_LANGUAGES = frozenset(
+    {"zh", "yue", "en", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "ar"}
+)
 
 
 _LENGTH_LIMIT = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
@@ -204,7 +215,6 @@ async def _collect_native_stream(
 
 
 async def aclose_generation_http_client() -> None:
-    """Close the shared generation pool. Wire from FastAPI lifespan shutdown."""
     global _generation_http, _generation_loop
     client = _generation_http
     _generation_http = None
@@ -232,7 +242,6 @@ class DashScopeClient:
 
     @staticmethod
     def upload_timeout_seconds(file_size: int, base: float = 90.0) -> float:
-        # Small files get a 90s floor.
         # 2s/MiB covers ~0.5 MiB/s uploads; cap 600s so a 500 MiB file cannot hang forever.
         return min(600.0, max(float(base), 90.0) + max(int(file_size), 0) / (1024 * 1024) * 2.0)
 
@@ -279,7 +288,9 @@ class DashScopeClient:
         audio_path: Path,
         progress: Callable[[int, str, str], Awaitable[None]] | None = None,
         existing_task_id: str | None = None,
+        language: str = "zh",
     ) -> tuple[TranscriptionResult, Usage]:
+        """``language`` is a spoken-language tag; one the model does not list is auto-detected."""
         headers = {
             **self.auth_headers,
             "Content-Type": "application/json",
@@ -290,7 +301,7 @@ class DashScopeClient:
             task_id = existing_task_id
             if not task_id:
                 oss_url = await self.upload_temporary_file(audio_path, settings.asr_model)
-                payload = self._build_asr_payload(oss_url)
+                payload = self._build_asr_payload(oss_url, language)
                 response = await _send_with_status_retry(
                     lambda: client.post(
                         f"{settings.dashscope_api_root}/services/audio/asr/transcription",
@@ -318,16 +329,19 @@ class DashScopeClient:
         return transcription, Usage(asr_seconds=seconds)
 
     @staticmethod
-    def _build_asr_payload(oss_url: str) -> dict[str, Any]:
+    def _build_asr_payload(oss_url: str, language: str = "zh") -> dict[str, Any]:
+        parameters: dict[str, Any] = {
+            "channel_id": [0],
+            "enable_itn": True,
+            "enable_words": True,
+        }
+        primary = language.strip().replace("_", "-").split("-", 1)[0].lower()
+        if primary in _ASR_LANGUAGES:
+            parameters["language"] = primary
         return {
             "model": settings.asr_model,
             "input": {"file_url": oss_url},
-            "parameters": {
-                "channel_id": [0],
-                "enable_itn": True,
-                "enable_words": True,
-                "language": "zh",
-            },
+            "parameters": parameters,
         }
 
     @staticmethod
@@ -466,6 +480,41 @@ class DashScopeClient:
         return self._checked_generation(
             response, self._parse_native_generation, self._native_usage, allow_truncated=allow_truncated
         )
+
+    async def look(
+        self, messages: list[dict[str, Any]], *, max_tokens: int
+    ) -> tuple[str, Usage]:
+        """One call to Bailian's vision model. Each message's content is a list of
+        ``{"text": ...}`` and ``{"image": "data:image/jpeg;base64,..."}`` parts."""
+        payload = {
+            "model": settings.vision_model,
+            "input": {"messages": messages},
+            "parameters": {
+                "result_format": "message",
+                "enable_thinking": False,
+                "max_tokens": max_tokens,
+            },
+        }
+        try:
+            response = await self._post_generation(
+                f"{settings.dashscope_api_root}/services/aigc/multimodal-generation/generation",
+                {**self.auth_headers, "Content-Type": "application/json"},
+                payload,
+                attempts=self._generation_attempts,
+                secret=self.api_key,
+                label="画面理解模型",
+            )
+        except DashScopeError as exc:
+            if "model not exist" not in str(exc).casefold():
+                raise
+            raise DashScopeError(
+                f"内置画面理解模型 {settings.vision_model} 已不可用。请在设置中关闭视频理解，或更新 Tidemark。",
+                kind="model_unavailable",
+            ) from exc
+        text, _sources, usage = self._checked_generation(
+            response, self._parse_native_generation, self._native_usage
+        )
+        return text, usage
 
     def _ingestion_config(self) -> ModelConfig | None:
         config = self.model_configs.get("ingestion")
@@ -877,11 +926,11 @@ class DashScopeClient:
             if secret:
                 message = message.replace(secret, "<secret>")
         suffix = f"：{message[:240]}" if message else f"（HTTP {response.status_code}）"
-        error = DashScopeError(prefix + suffix)
-        # The organizer lowers a raised output budget after a 400.
-        error.status_code = int(response.status_code)
-        error.retryable = _retryable_http_status(response.status_code)
-        raise error
+        raise DashScopeError(
+            prefix + suffix,
+            status_code=int(response.status_code),
+            retryable=_retryable_http_status(response.status_code),
+        )
 
 
 def client_from_credentials(

@@ -10,7 +10,7 @@ from tests.fakes import clear_runtime_probe_cache
 def test_health_reports_identity_memory_credentials_and_startup_proof(monkeypatch) -> None:
     monkeypatch.setattr(main.runtime_credentials, "get", lambda: None)
     monkeypatch.setattr(main.runtime_credentials, "startup_proof", lambda challenge: f"proof:{challenge}")
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
+    monkeypatch.setattr(main, "find_media_tool", lambda _name: None)
     monkeypatch.setattr(main, "CHROME_PATHS", ())
     clear_runtime_probe_cache()
 
@@ -29,7 +29,7 @@ def test_only_startup_probe_bypasses_bearer_authentication(monkeypatch) -> None:
         session_token="t" * 64,
         startup_proof_secret="p" * 64,
     )
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
+    monkeypatch.setattr(main, "find_media_tool", lambda _name: None)
     monkeypatch.setattr(main, "CHROME_PATHS", ())
     clear_runtime_probe_cache()
 
@@ -51,7 +51,7 @@ def test_runtime_probe_cache_reuses_lookups_within_ttl(monkeypatch) -> None:
         calls["count"] += 1
         return "/bin/true"
 
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", find)
+    monkeypatch.setattr(main, "find_media_tool", find)
     monkeypatch.setattr(main, "CHROME_PATHS", ())
     clear_runtime_probe_cache()
 

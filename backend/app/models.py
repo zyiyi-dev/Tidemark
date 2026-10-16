@@ -144,6 +144,9 @@ _HOTWORD_STOP = frozenset(
         "关注",
         "评论",
         "抖音视频",
+        "YouTube",
+        "B站",
+        "哔哩哔哩",
     }
 )
 _MIN_MS_PER_CHAR = 40
@@ -374,6 +377,64 @@ class TranscriptionResult:
         return cls(text=stripped, segments=[segment] if segment else [])
 
 
+# The speaker label of segments that video understanding read off the picture.
+VISUAL_SPEAKER = "画面"
+
+
+@dataclass
+class VisualFinding:
+    """One thing read off the picture, cited like a subtitle line as ``finding_id`` (v1, v2, …)."""
+
+    finding_id: str
+    begin_ms: int
+    end_ms: int
+    kind: str
+    text: str
+
+
+@dataclass
+class VisualReading:
+    """What video understanding saw, and what it cost."""
+
+    findings: list[VisualFinding] = field(default_factory=list)
+    overview: str = ""
+    shots: int = 0
+    looks: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    # Why the reading stopped short; the job goes on with the words alone.
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def merged_into(self, transcription: TranscriptionResult) -> TranscriptionResult:
+        """The transcript with each finding as a 画面 segment at its time.
+
+        A finding sorts after the subtitle that starts at the same moment, so a
+        line keeps the picture it talks about right after it.
+        """
+        if not self.findings:
+            return transcription
+        visual = [
+            TranscriptSegment(
+                finding.finding_id,
+                finding.begin_ms,
+                finding.end_ms,
+                f"{finding.kind}：{finding.text}" if finding.kind else finding.text,
+                speaker=VISUAL_SPEAKER,
+            )
+            for finding in self.findings
+        ]
+        merged = sorted(
+            [*transcription.segments, *visual],
+            key=lambda segment: (segment.begin_ms, segment.speaker == VISUAL_SPEAKER),
+        )
+        return TranscriptionResult(
+            text="\n".join(segment.text for segment in merged), segments=merged
+        )
+
+
 @dataclass
 class SearchSource:
     title: str
@@ -548,16 +609,17 @@ class Analysis:
 
 # Tags that only name where a note came from. A topic tag that merely contains
 # one of these words (短视频运营, 视频剪辑, 字幕翻译) is still a topic tag.
-SOURCE_TAGS = frozenset({"抖音", "douyin", "抖音视频", "视频", "短视频", "字幕", "tiktok"})
+SOURCE_TAGS = frozenset(
+    {"抖音", "douyin", "抖音视频", "视频", "短视频", "字幕", "tiktok", "youtube", "油管", "bilibili", "b站", "哔哩哔哩"}
+)
 
 
 def is_source_tag(tag: str) -> bool:
-    """Whether ``tag`` is itself a source label, ignoring whitespace, a leading # and case."""
     return re.sub(r"\s+", "", tag).lstrip("#").lower() in SOURCE_TAGS
 
 
 def _analysis_tags(raw_tags: Any) -> list[str]:
-    """Up to five unique topic tags; source labels (抖音/视频/字幕) are dropped."""
+    """Up to five unique topic tags; source labels (抖音/YouTube/B站/视频/字幕) are dropped."""
     tags: list[str] = []
     if isinstance(raw_tags, list):
         for item in raw_tags:

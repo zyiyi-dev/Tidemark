@@ -74,23 +74,25 @@ enum WindowDarkTone: String, CaseIterable, Sendable {
     }
 }
 
-enum DownloadMethod: String, CaseIterable, Codable, Sendable {
-    case ytDlp = "yt_dlp"
-    case anonymousBrowser = "browser"
+/// Who turns the audio into words. The raw values are the worker's `ASR_ENGINES`.
+enum TranscriptionEngine: String, CaseIterable, Codable, Sendable {
+    case cloud
+    case qwen3
+    case apple
 
-    static let storageKey = "downloadMethod"
+    static let storageKey = "transcriptionEngine"
 
-    static func resolved(_ rawValue: String?) -> DownloadMethod {
-        rawValue.flatMap(Self.init(rawValue:)) ?? .ytDlp
+    static func resolved(_ rawValue: String?) -> TranscriptionEngine {
+        rawValue.flatMap(Self.init(rawValue:)) ?? .cloud
     }
 }
 
-enum DownloadFallback {
-    static let storageKey = "downloadFallbackEnabled"
+/// Reading the picture costs time and tokens, so it is off until the user turns it on.
+enum VideoUnderstandingPreference {
+    static let storageKey = "videoUnderstandingEnabled"
 
-    /// The App only ever stores a Bool; anything else falls back to on.
     static func resolved(_ stored: Any?) -> Bool {
-        stored as? Bool ?? true
+        stored as? Bool ?? false
     }
 }
 
@@ -113,11 +115,15 @@ enum AppPreferences {
         if AppAppearance(rawValue: defaults.string(forKey: AppAppearance.storageKey) ?? "") == nil {
             defaults.set(AppAppearance.system.rawValue, forKey: AppAppearance.storageKey)
         }
-        if DownloadMethod(rawValue: defaults.string(forKey: DownloadMethod.storageKey) ?? "") == nil {
-            defaults.set(DownloadMethod.ytDlp.rawValue, forKey: DownloadMethod.storageKey)
+        if TranscriptionEngine(rawValue: defaults.string(forKey: TranscriptionEngine.storageKey) ?? "") == nil {
+            defaults.set(TranscriptionEngine.cloud.rawValue, forKey: TranscriptionEngine.storageKey)
         }
-        if defaults.object(forKey: DownloadFallback.storageKey) == nil {
-            defaults.set(true, forKey: DownloadFallback.storageKey)
+        if defaults.object(forKey: VideoUnderstandingPreference.storageKey) == nil {
+            defaults.set(false, forKey: VideoUnderstandingPreference.storageKey)
+        }
+        // Each platform now has one way to download, so the download choice is gone.
+        for retired in ["downloadMethod", "downloadFallbackEnabled"] where defaults.object(forKey: retired) != nil {
+            defaults.set(nil, forKey: retired)
         }
         if defaults.object(forKey: NoteEvidenceOutput.storageKey) == nil {
             defaults.set(true, forKey: NoteEvidenceOutput.storageKey)

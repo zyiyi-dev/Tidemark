@@ -24,9 +24,15 @@ def _rename_skill_stage_label(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE jobs SET stage=? WHERE stage=?", ("生成知识文章", "按 Skill 生成知识文章"))
 
 
+def _rename_douyin_download_stage_label(conn: sqlite3.Connection) -> None:
+    """3 → 4: the download stage gets the picture too and names its platform."""
+    conn.execute("UPDATE jobs SET stage=? WHERE stage=?", ("获取抖音视频", "下载抖音音频"))
+
+
 STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _drop_unused_category_rules,
     2: _rename_skill_stage_label,
+    3: _rename_douyin_download_stage_label,
 }
 
 

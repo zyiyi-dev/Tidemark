@@ -57,7 +57,7 @@ struct JobDetailColumn: View {
                 } else {
                     jobBrowserPlaceholder(isHistory: state.view == .history, jobsEmpty: state.jobs.isEmpty) {
                         InteractiveEmptyState(
-                            title: "喂 Clawd 几条抖音链接",
+                            title: "喂 Clawd 几条视频链接",
                             art: .clawd,
                             description: "⌘V 粘贴、拖到他身上，或复制后点他；可以连喂几条，喂好了按「开工」。"
                         )

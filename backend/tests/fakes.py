@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 
 from app.database import Database
+from app.downloader import DownloadResult
 from app.models import (
     Analysis,
     ContentUnit,
@@ -147,7 +148,7 @@ def fake_downloader(*, author_and_id_from_url: bool = False):
     class FakeDownloader:
         calls = 0
 
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             type(self).calls += 1
             audio = work_dir / "audio.mp3"
             audio.write_bytes(b"audio")
@@ -162,7 +163,7 @@ def fake_downloader(*, author_and_id_from_url: bool = False):
                 )
             else:
                 metadata = VideoMetadata(source_url, source_url, title="标题")
-            return metadata, audio
+            return DownloadResult(metadata, audio_path=audio, language="zh")
 
     return FakeDownloader
 
@@ -218,9 +219,11 @@ def bootstrap_fields(tmp_path: Path, **overrides: object) -> dict[str, object]:
         "api_key": TEST_BOOTSTRAP_API_KEY,
         "model_configs": {},
         "firecrawl_api_key": "",
-        "download_method": "yt_dlp",
-        "download_fallback_enabled": True,
         "note_evidence_enabled": True,
+        "asr_engine": "cloud",
+        "video_understanding_enabled": False,
+        "models_dir": str(tmp_path / "models"),
+        "speech_helper_path": "",
         "session_token": "s" * 64,
         "startup_proof_secret": "p" * 64,
     }
@@ -241,6 +244,7 @@ def seed_download(work: Path, source_url: str, video_id: str, audio: bytes = b"a
     store.save_download(
         source_url,
         VideoMetadata(source_url, f"https://www.douyin.com/video/{video_id}", title="标题", video_id=video_id),
+        audio=True,
     )
 
 

@@ -23,7 +23,12 @@ if /usr/bin/plutil -extract TidemarkBackendPath raw "$plist" >/dev/null 2>&1; th
 if /usr/bin/plutil -extract LSUIElement raw "$plist" >/dev/null 2>&1; then print -u2 "Info.plist 不得固定 LSUIElement"; exit 1; fi
 
 [[ "$(/usr/bin/file -b "$executable")" == *"Mach-O 64-bit executable arm64"* ]]
+speech_helper="$app_path/Contents/MacOS/TidemarkSpeech"
+[[ -x "$speech_helper" && "$(/usr/bin/file -b "$speech_helper")" == *"Mach-O 64-bit executable arm64"* ]]
+/usr/bin/codesign --verify --strict "$speech_helper"
+/usr/bin/plutil -extract NSSpeechRecognitionUsageDescription raw "$plist" >/dev/null
 [[ -f "$resources/InstallDependencies.command" && -x "$resources/InstallDependencies.command" ]]
+[[ -f "$resources/InstallLocalSpeechModel.command" && -x "$resources/InstallLocalSpeechModel.command" ]]
 [[ -f "$resources/en.lproj/Localizable.strings" && -f "$resources/zh-hans.lproj/Localizable.strings" ]]
 [[ -f "$app_path/Contents/Resources/en.lproj/Localizable.strings" ]]
 [[ -f "$app_path/Contents/Resources/zh-hans.lproj/Localizable.strings" ]]

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.models import Analysis, ContentUnit, Evidence, SearchSource
 from app.note_format import NoteFormatter
+from app.note_quality_warnings import extract_quality_warnings, insert_quality_warning
 from app.note_unverified import apply_unverified_callouts
 from app.organizer import TranscriptOrganizer
 from app.organizer_protocols import unverified_claim_texts
@@ -61,8 +62,8 @@ def test_listed_contradiction_is_summarized_once_and_unlisted_ones_stay_itemized
     assert len(warnings) == 2
 
     # The summary is still a content warning, so the job keeps "含质量提示".
-    markdown = NoteFormatter.insert_quality_warning(NOTE.replace("{body}", CLAIM + "。"), warnings)
-    assert len(NoteFormatter.extract_quality_warnings(markdown)) == 2
+    markdown = insert_quality_warning(NOTE.replace("{body}", CLAIM + "。"), warnings)
+    assert len(extract_quality_warnings(markdown)) == 2
     assert markdown.count(CLAIM) == 1
 
 

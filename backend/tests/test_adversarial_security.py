@@ -168,7 +168,7 @@ async def test_startup_probe_is_get_only_and_does_not_leak_secrets(
         startup_proof_secret="advprf_" + "i" * 57,
     )
     monkeypatch.setattr(main, "runtime_credentials", store)
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
+    monkeypatch.setattr(main, "find_media_tool", lambda _name: None)
     monkeypatch.setattr(main, "CHROME_PATHS", ())
     clear_runtime_probe_cache()
     vault = tmp_path / "vault"
@@ -182,16 +182,8 @@ async def test_startup_probe_is_get_only_and_does_not_leak_secrets(
             vault_path=vault,
             note_policy_path=note_policy,
             dashscope_api_root="https://example.invalid",
+            vision_model="qwen3.8-flash",
             port=0,
-        ),
-    )
-    monkeypatch.setattr(
-        main,
-        "manager",
-        SimpleNamespace(
-            downloader=SimpleNamespace(
-                preferred_method="yt_dlp", fallback_enabled=True
-            )
         ),
     )
     challenge = "c" * 32

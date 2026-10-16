@@ -69,16 +69,14 @@ struct VaultSetupForm: View {
             .font(.caption).foregroundStyle(.secondary)
         if !inspection.candidateCategories.isEmpty {
             DisclosureGroup("确认允许作为输出分类的目录") {
-                ForEach(inspection.candidateCategories) { category in
-                    Toggle(category.path, isOn: categoryBinding(category.path))
-                }
+                CategoryChecklist(
+                    paths: inspection.candidateCategories.map(\.path),
+                    isOn: categoryBinding,
+                    fallbackPath: fallbackPath
+                )
             }
-            Picker("低置信度内容写入", selection: $fallbackPath) {
-                Text((inspection.fallbackExists ? "待归类" : "新建“待归类”").localizedDisplay(for: appLanguage))
-                    .tag("待归类")
-                ForEach(inspection.candidateCategories) { category in
-                    Text(category.path).tag(category.path)
-                }
+            LabeledContent("低置信度内容写入") {
+                FallbackFolderPicker(paths: inspection.candidateCategories.map(\.path), selection: $fallbackPath)
             }
         } else {
             fallbackCreationNotice(inspection)

@@ -15,6 +15,7 @@ from app.models import (
     Evidence,
     TranscriptSegment,
     TranscriptionResult,
+    VISUAL_SPEAKER,
     VideoMetadata,
     extract_asr_hotwords,
 )
@@ -45,10 +46,24 @@ _EVIDENCE_INPUT = (
 )
 
 
+# Only material with video-understanding findings carries these lines, so the
+# prompts mention them only then.
+_VISUAL_SEGMENTS = (
+    "标“画面”的句段（编号以 v 开头）是从视频画面读出的内容，如屏幕文字、代码、表格、图表和操作步骤，"
+    "排在同一时刻的字幕之后，和字幕一样是视频本身的内容；写成 □ 的字没读清，不得补全或猜测。"
+)
+
+
+def has_visual_segments(transcription: TranscriptionResult) -> bool:
+    return any(segment.speaker == VISUAL_SPEAKER for segment in transcription.segments)
+
+
 def analysis_system_prompt(
     policy: str,
     categories: list[CategorySpec] | None = None,
     preferred_category: str = "",
+    *,
+    with_visuals: bool = False,
 ) -> str:
     category_specs = categories or [
         CategorySpec(path=path, parent_path=parent, description=description)
@@ -61,11 +76,16 @@ def analysis_system_prompt(
         "- 视频资料：作者、发布时间、视频标题和描述、已知专名，以及带编号的字幕句段。\n"
         "- 字幕句段写成“<编号> 文字”。多人视频带说话人标签，只用来判断归属；"
         "“低置信：”后面是转写没把握的片段，涉及它的素材 confidence 不得为 high。\n"
-        "- 已知专名只用于识别专名、写 proposed_title、tags 和 query；不改动字幕原句，不发明没出现的专名。\n\n"
+        + (
+            f"- {_VISUAL_SEGMENTS}画面内容可以单独作为素材，kind 写它的类型，如代码、表格、操作。\n"
+            if with_visuals
+            else ""
+        )
+        + "- 已知专名只用于识别专名、写 proposed_title、tags 和 query；不改动字幕原句，不发明没出现的专名。\n\n"
         "JSON 字段：\n"
         "- proposed_title：根据字幕提炼的可检索文章标题，不得用“等待获取视频标题”等占位文案。\n"
         "- content_type：" + "、".join(CONTENT_TYPES) + " 之一。\n"
-        "- tags：3–5 个内容主题标签，不用抖音、视频、字幕等来源本身；含这些字的主题词可以用（如“视频剪辑”）。\n"
+        "- tags：3–5 个内容主题标签，不用抖音、YouTube、B站、视频、字幕等来源本身；含这些字的主题词可以用（如“视频剪辑”）。\n"
         "- content_units：内容账本数组，每项含 unit_id、kind、text、source_segment_ids、importance（core|supporting）、"
         "attribution（author|external）、confidence（high|medium|low）、"
         "claim_type（personal_account|opinion|external_fact|general_claim）、verification_required。\n"
@@ -99,6 +119,8 @@ def analysis_system_prompt(
 def render_system_prompt(
     policy: str,
     related_notes: list[RetrievedNote] | None = None,
+    *,
+    with_visuals: bool = False,
 ) -> str:
     if related_notes:
         wiki_rule = (
@@ -113,13 +135,19 @@ def render_system_prompt(
         "只输出完整的 Markdown，不加解释或代码围栏。\n\n"
         "输入：\n"
         "- 视频资料：作者、发布时间、视频标题和描述、已知专名，以及带编号的字幕句段。\n"
-        "- 内容账本 JSON：从字幕抽出的素材，每项含 kind、text、importance、attribution、claim_type 和 confidence。"
+        + (
+            f"- {_VISUAL_SEGMENTS}字幕里的专名或数字与画面文字不一致时，按画面写。"
+            "画面里的代码、命令和表格可以照原样写进代码块和表格，不算逐字稿。\n"
+            if with_visuals
+            else ""
+        )
+        + "- 内容账本 JSON：从字幕抽出的素材，每项含 kind、text、importance、attribution、claim_type 和 confidence。"
         "importance 区分 core 和 supporting，claim_type 和 attribution 标明谁在为这句话负责。\n"
         f"- {_EVIDENCE_INPUT}\n"
         "- 可能还有“来源不支持”清单和相关笔记。\n\n"
         "成品格式：\n"
         "1. YAML 只写 title 和 tags，来源、作者、发布时间等属性由系统写入。title 与 H1 完全一致；tags 写 3–5 个内容主题标签，"
-        "不用抖音、视频、字幕等来源本身，含这些字的主题词可以用（如“视频剪辑”）。\n"
+        "不用抖音、YouTube、B站、视频、字幕等来源本身，含这些字的主题词可以用（如“视频剪辑”）。\n"
         "2. YAML 之后依次是一个 H1、核心摘要、正文、`## 总结`（标题固定）。\n"
         "3. H1 是根据字幕提炼的可检索标题，不得用“等待获取视频标题”等占位文案。"
         "系统会在 H1 下方写原视频标题，不要自己写。\n"
@@ -145,7 +173,7 @@ def render_system_prompt(
     )
 
 
-def review_system_prompt(policy: str) -> str:
+def review_system_prompt(policy: str, *, with_visuals: bool = False) -> str:
     return (
         "你是视频字幕整理工作台的复核员：联网核实发现视频里有说法被来源否定，或者关键说法需要更正。"
         "你检查成品文章有没有按规则写这些说法，必要时改正。"
@@ -155,7 +183,8 @@ def review_system_prompt(policy: str) -> str:
         f"- {_EVIDENCE_INPUT}\n"
         "- 内容账本 JSON：从字幕抽出的素材，attribution 和 claim_type 标明谁在为这句话负责。\n"
         "- 字幕句段：写成“<编号> 文字”。说话人标签只用来判断归属；“低置信：”后面是转写没把握的片段。\n"
-        "- 成品文章：要复核的 Markdown。\n\n"
+        + (f"- {_VISUAL_SEGMENTS}\n" if with_visuals else "")
+        + "- 成品文章：要复核的 Markdown。\n\n"
         "复核范围：conflicted 的说法和带 correction 的 verified 说法，在正文、核心摘要、总结、表格和图里"
         "是否都按下面“归属与证据”的规则写了；文章其它地方有没有和证据相矛盾的说法。其它写作问题不在复核范围内。\n\n"
         "JSON 字段：\n"
@@ -545,10 +574,12 @@ def transcript_lines(transcription: TranscriptionResult) -> str:
     """Numbered subtitle lines with speaker labels and low-confidence spans, no timestamps."""
     lines = []
     for segment in transcription.segments:
+        # Code and tables read off the picture keep their lines, indented under the number.
+        text = segment.text.replace("\n", "\n  ")
         if segment.speaker:
-            line = f"<{segment.segment_id}> {segment.speaker}：{segment.text}"
+            line = f"<{segment.segment_id}> {segment.speaker}：{text}"
         else:
-            line = f"<{segment.segment_id}> {segment.text}"
+            line = f"<{segment.segment_id}> {text}"
         if segment.uncertain_spans:
             line += " 低置信：" + "、".join(segment.uncertain_spans)
         lines.append(line)

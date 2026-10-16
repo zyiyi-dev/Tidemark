@@ -162,7 +162,6 @@ struct Job: Decodable, Identifiable, Equatable, Sendable {
     }
     var canRetry: Bool { status == .failed || status == .needsAction }
     var canCancel: Bool { status == .queued }
-    /// `JobManager.stop_job` accepts these; verifying stops through `canStopResearch`.
     var canStop: Bool { [.downloading, .transcribing, .analyzing, .organizing].contains(status) }
     var canCommit: Bool { status == .awaitingConfirmation }
     var canDiscard: Bool { status == .awaitingConfirmation }
@@ -242,6 +241,11 @@ struct JobDetails: Decodable, Equatable, Sendable {
     var warningsAcknowledged: Bool? = nil
     var researchState: ResearchState? = nil
     var researchFindings: [ResearchFinding]? = nil
+    /// Where the words came from: "subtitles", "cloud", "qwen3" or "apple".
+    var transcriptSource: String? = nil
+    /// Set only when the job read the picture; an error means it stopped short.
+    var visualFindings: Int? = nil
+    var visualError: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case duplicateOf = "duplicate_of", tempCleaned = "temp_cleaned"
@@ -258,6 +262,8 @@ struct JobDetails: Decodable, Equatable, Sendable {
         case warningsAcknowledged = "warnings_acknowledged"
         case researchState = "research_state"
         case researchFindings = "research_findings"
+        case transcriptSource = "transcript_source"
+        case visualFindings = "visual_findings", visualError = "visual_error"
     }
 }
 

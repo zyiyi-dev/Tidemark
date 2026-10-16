@@ -653,73 +653,83 @@ func testFailedJobsWithEmptyCompletedAtSortByUpdateTime() throws {
 }
 
 func testInputFilteringSortingAndViews() throws {
-    let urls = DouyinInput.urls(in: "复制 https://v.douyin.com/abc/。 重复 https://v.douyin.com/abc/ 其他 https://example.com/no")
+    let urls = VideoLinkInput.urls(in: "复制 https://v.douyin.com/abc/。 重复 https://v.douyin.com/abc/ 其他 https://example.com/no")
     try expect(urls.map(\.absoluteString) == ["https://v.douyin.com/abc/"], "应只识别并去重抖音链接")
     let markdownShare = "9.74 aaa:/ 01/13 p\\@q.Rk :7pm 示例教程-进阶篇 # 示例 # 教程 # 样本 [https://v.douyin.com/SampleLink01/](https://v.douyin.com/SampleLink01/) 复制此链接，打开Dou音搜索，直接观看视频！"
-    try expect(DouyinInput.urls(in: markdownShare).map(\.absoluteString) == ["https://v.douyin.com/SampleLink01/"], "Markdown 分享链接应只识别干净短链")
+    try expect(VideoLinkInput.urls(in: markdownShare).map(\.absoluteString) == ["https://v.douyin.com/SampleLink01/"], "Markdown 分享链接应只识别干净短链")
     let onboardingShare = "5.64 z@G.Vl 05/18 :9pm Rxf:/ 示例入职指南 # 示例# 求职# 样本# 新人# 入职  https://v.douyin.com/Sample-Link02/ 复制此链接，打开Dou音搜索，直接观看视频！"
     let gatewayShare = "6.97 :9pm lca:/ g@O.xs 02/01 什么是示例网关？为什么请求不直接访问后端？ 示例网关是放在后端前面的一层服务，它先接收请求，再把请求转交给对应的后端处理。调用方只看到一个统一入口，并不知道后面有多少个实例。示例网关可以隐藏内部地址、集中做权限检查，还能统一处理限流、缓存、HTTPS 配置等事务，是示例系统里常见的基础组件。# 示例 # 教程 # 样本# 网关 # 后端  https://v.douyin.com/SampleLink03/ 复制此链接，打开Dou音搜索，直接观看视频！"
     try expect(
-        DouyinInput.urls(in: onboardingShare).map(\.absoluteString) == ["https://v.douyin.com/Sample-Link02/"],
+        VideoLinkInput.urls(in: onboardingShare).map(\.absoluteString) == ["https://v.douyin.com/Sample-Link02/"],
         "抖音分享文本应识别短链，而不是把 z@G.Vl 或 Rxf:/ 当成网址"
     )
     try expect(
-        DouyinInput.urls(in: gatewayShare).map(\.absoluteString) == ["https://v.douyin.com/SampleLink03/"],
+        VideoLinkInput.urls(in: gatewayShare).map(\.absoluteString) == ["https://v.douyin.com/SampleLink03/"],
         "正文里的 HTTPS 一词不得被当成链接"
     )
     try expect(
-        DouyinInput.urls(in: onboardingShare + "\n" + gatewayShare).map(\.absoluteString)
+        VideoLinkInput.urls(in: onboardingShare + "\n" + gatewayShare).map(\.absoluteString)
             == ["https://v.douyin.com/Sample-Link02/", "https://v.douyin.com/SampleLink03/"],
         "一次粘贴两条分享文本应保序识别两条短链"
     )
     try expect(
-        !DouyinInput.urls(in: "HTTPS://V.DOUYIN.COM/video").isEmpty,
+        !VideoLinkInput.urls(in: "HTTPS://V.DOUYIN.COM/video").isEmpty,
         "大写 scheme 必须识别，与后端 URL 契约一致"
     )
     try expect(
-        DouyinInput.urls(in: "https://www.iesdouyin.com/share/video/7000000000000000001/")
+        VideoLinkInput.urls(in: "https://www.iesdouyin.com/share/video/7000000000000000001/")
             .map(\.absoluteString)
             == ["https://www.iesdouyin.com/share/video/7000000000000000001/"],
         "官方分享域 iesdouyin.com 必须识别"
     )
     try expect(
-        DouyinInput.urls(in: "https://iesdouyin.com.evil.com/share/video/1").isEmpty,
+        VideoLinkInput.urls(in: "https://iesdouyin.com.evil.com/share/video/1").isEmpty,
         "iesdouyin.com 的后缀仿冒域必须排除"
     )
     try expect(
-        DouyinInput.urls(in: "https://v.douyin.com/abc。").map(\.absoluteString) == ["https://v.douyin.com/abc"],
+        VideoLinkInput.urls(in: "https://v.douyin.com/abc。").map(\.absoluteString) == ["https://v.douyin.com/abc"],
         "中文句号必须剥离，与后端 SHARED_CASES 一致"
     )
     try expect(
-        DouyinInput.urls(in: "https://v.douyin.com/abc)").map(\.absoluteString) == ["https://v.douyin.com/abc"],
+        VideoLinkInput.urls(in: "https://v.douyin.com/abc)").map(\.absoluteString) == ["https://v.douyin.com/abc"],
         "半角右括号必须剥离"
     )
     try expect(
-        DouyinInput.urls(in: "https://douyin.com.evil.com/x").isEmpty
-            && DouyinInput.urls(in: "https://douyin.com.cn/x").isEmpty,
+        VideoLinkInput.urls(in: "https://douyin.com.evil.com/x").isEmpty
+            && VideoLinkInput.urls(in: "https://douyin.com.cn/x").isEmpty,
         "douyin.com 的后缀仿冒域必须排除"
     )
     try expect(
-        DouyinInput.urls(in: "www.douyin.com/video").isEmpty,
+        VideoLinkInput.urls(in: "www.douyin.com/video").isEmpty,
         "没有 scheme 的主机名不得识别"
     )
     try expect(
-        DouyinInput.urls(in: "https://v.douyin.com/abc%20def").map(\.absoluteString)
+        VideoLinkInput.urls(in: "https://v.douyin.com/abc%20def").map(\.absoluteString)
             == ["https://v.douyin.com/abc%20def"],
         "合法百分号序列必须保留"
     )
     let tooMany = (1...21).map { "https://v.douyin.com/\($0)/" }.joined(separator: "\n")
-    try expect(DouyinInput.urls(in: tooMany).count == 21, "输入层应稳定识别超过上限的链接供 UI 拒绝")
-    try expect(DouyinInput.urls(in: "https://user:pass@v.douyin.com/abc").isEmpty, "带用户名口令的抖音 URL 不得进入提交")
-    try expect(DouyinInput.urls(in: "https://user@v.douyin.com/abc").isEmpty, "只有用户名的 userinfo 也不得进入提交")
-    try expect(DouyinInput.urls(in: "https://v.douyin.com@evil.com/abc").isEmpty, "userinfo 主机混淆不得被当成抖音链接")
-    try expect(DouyinInput.urls(in: "https://v%2edouyin.com/abc").isEmpty, "主机名里的百分号编码不得解码成抖音域")
-    try expect(DouyinInput.urls(in: "javascript:alert(1)").isEmpty, "javascript: 不得被识别为链接")
-    try expect(DouyinInput.urls(in: "file:///etc/passwd").isEmpty, "file: 不得被识别为链接")
-    try expect(DouyinInput.urls(in: "data:text/html,hi").isEmpty, "data: 不得被识别为链接")
-    try expect(DouyinInput.urls(in: "https://v.douyin.com/abc%0d%0aX:1").isEmpty, "含 CRLF 百分号编码的抖音 URL 必须拒绝")
+    try expect(VideoLinkInput.urls(in: tooMany).count == 21, "输入层应稳定识别超过上限的链接供 UI 拒绝")
+    try expect(VideoLinkInput.urls(in: "https://user:pass@v.douyin.com/abc").isEmpty, "带用户名口令的抖音 URL 不得进入提交")
+    try expect(VideoLinkInput.urls(in: "https://user@v.douyin.com/abc").isEmpty, "只有用户名的 userinfo 也不得进入提交")
+    try expect(VideoLinkInput.urls(in: "https://v.douyin.com@evil.com/abc").isEmpty, "userinfo 主机混淆不得被当成抖音链接")
     try expect(
-        DouyinInput.urls(in: "https://v.douyin.com/abc?foo=bar&x=1").map(\.absoluteString)
+        VideoLinkInput.urls(in: "看 https://youtu.be/abc123 和 https://www.bilibili.com/video/BV1xx411c7mD/ 还有 https://b23.tv/AbC1，")
+            .map(\.absoluteString)
+            == ["https://youtu.be/abc123", "https://www.bilibili.com/video/BV1xx411c7mD/", "https://b23.tv/AbC1"],
+        "YouTube、B站和 B站短链都必须识别"
+    )
+    try expect(
+        VideoLinkInput.urls(in: "https://youtube.com.evil.com/watch?v=1 https://notbilibili.com/video/1 https://b23.tv.evil.com/x").isEmpty,
+        "YouTube 与 B站的后缀仿冒域必须排除"
+    )
+    try expect(VideoLinkInput.urls(in: "https://v%2edouyin.com/abc").isEmpty, "主机名里的百分号编码不得解码成抖音域")
+    try expect(VideoLinkInput.urls(in: "javascript:alert(1)").isEmpty, "javascript: 不得被识别为链接")
+    try expect(VideoLinkInput.urls(in: "file:///etc/passwd").isEmpty, "file: 不得被识别为链接")
+    try expect(VideoLinkInput.urls(in: "data:text/html,hi").isEmpty, "data: 不得被识别为链接")
+    try expect(VideoLinkInput.urls(in: "https://v.douyin.com/abc%0d%0aX:1").isEmpty, "含 CRLF 百分号编码的抖音 URL 必须拒绝")
+    try expect(
+        VideoLinkInput.urls(in: "https://v.douyin.com/abc?foo=bar&x=1").map(\.absoluteString)
             == ["https://v.douyin.com/abc?foo=bar&x=1"],
         "合法 query 必须保留"
     )
@@ -812,10 +822,20 @@ let backendStageLabels: [(String, KnowledgeFlowStage)] = [
     ("已跳过同一视频的重复链接", .acquire),
     ("已取消", .acquire),
     ("等待下载", .acquire),
-    ("下载抖音音频", .acquire),
+    ("获取抖音视频", .acquire),
+    ("获取YouTube视频", .acquire),
+    ("获取B站视频", .acquire),
     ("等待转写", .transcribe),
     ("上传并转写音频", .transcribe),
     ("云端转写中（已等待 3:05）", .transcribe),
+    ("等待本机转写", .transcribe),
+    ("本机转写中（Qwen3-ASR）", .transcribe),
+    ("本机转写中（Apple 语音识别，40%）", .transcribe),
+    ("等待理解画面", .understand),
+    ("理解画面：建立镜头索引", .understand),
+    ("理解画面：浏览全片", .understand),
+    ("理解画面：细看 4/8 处", .understand),
+    ("理解画面：放大细节", .understand),
     ("等待整理", .understand),
     ("分析字幕", .understand),
     ("分析字幕与核实需求", .understand),

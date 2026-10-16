@@ -22,7 +22,6 @@ from app.models import ACTIVE_STATUSES
 if TYPE_CHECKING:
     from app.pipeline import EventBroker
 
-# Cleanup messages log under the pipeline logger name.
 logger = logging.getLogger("app.pipeline")
 
 

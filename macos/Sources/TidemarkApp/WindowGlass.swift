@@ -123,7 +123,7 @@ struct NotebookDots: View {
 /// intentionally blends a public system effect instead of editing its backing
 /// layer tree. Editing the private layers exposes compositor tile seams on
 /// large Retina windows, with local mouse redraws briefly masking parts of
-/// the seam. Keep this view on public material and blending APIs.
+/// the seam.
 private struct WindowBackdropView: NSViewRepresentable {
     var strength: CGFloat
 

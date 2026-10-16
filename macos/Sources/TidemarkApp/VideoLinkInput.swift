@@ -1,6 +1,19 @@
 import Foundation
 
-enum DouyinInput {
+enum VideoPlatform: String, CaseIterable, Sendable {
+    case douyin
+    case youtube
+    case bilibili
+}
+
+enum VideoLinkInput {
+    /// Each platform's public pages, with their subdomains. Mirrors the worker's PLATFORM_DOMAINS.
+    static let platformDomains: [(platform: VideoPlatform, domains: [String])] = [
+        (.douyin, ["douyin.com", "iesdouyin.com"]),
+        (.youtube, ["youtube.com", "youtu.be"]),
+        (.bilibili, ["bilibili.com", "b23.tv"]),
+    ]
+
     private static let expression = try! NSRegularExpression(
         pattern: "https?://[^\\s\\x1c-\\x1f<>\\\"']+",
         options: [.caseInsensitive]
@@ -25,8 +38,8 @@ enum DouyinInput {
                   !encodedHost.isEmpty,
                   !encodedHost.contains("%"),
                   !containsUnsafeEncoding(raw),
-                  Self.isDouyinHost(encodedHost),
-                  Self.isDouyinHost(typedHost(raw)),
+                  platform(ofHost: encodedHost) != nil,
+                  platform(ofHost: typedHost(raw)) != nil,
                   (0...65535).contains(url.port ?? 0),
                   seen.insert(url.absoluteString).inserted else { continue }
             result.append(url)
@@ -48,9 +61,10 @@ enum DouyinInput {
         return String(hostAndPort.prefix { $0 != ":" })
     }
 
-    private static func isDouyinHost(_ host: String) -> Bool {
+    private static func platform(ofHost host: String) -> VideoPlatform? {
         let name = host.lowercased()
-        return name == "douyin.com" || name.hasSuffix(".douyin.com")
-            || name == "iesdouyin.com" || name.hasSuffix(".iesdouyin.com")
+        return platformDomains.first { entry in
+            entry.domains.contains { name == $0 || name.hasSuffix("." + $0) }
+        }?.platform
     }
 }

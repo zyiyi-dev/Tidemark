@@ -22,6 +22,7 @@ from app.models import (
     Usage,
 )
 from app.note_format import NoteFormatter
+from app.note_quality_warnings import extract_quality_warnings, insert_quality_warning
 from app.note_markdown import inner_frontmatter, load_yaml_mapping
 from app.organizer import (
     AnalysisParseError,
@@ -291,9 +292,7 @@ async def test_vault_context_search_does_not_block_event_loop() -> None:
 async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retries_without_it(tmp_path: Path, request_format, render_flags) -> None:
     def render(_messages, *, enable_thinking=False, **_kwargs):
         if enable_thinking:
-            error = DashScopeError("调用DeepSeek失败：enable_thinking is not supported")
-            error.status_code = 400
-            return error
+            return DashScopeError("调用DeepSeek失败：enable_thinking is not supported", status_code=400)
         return VALID.replace("正文内容。", "作者声称准确率为 99%。")
 
     client = StageClient(
@@ -530,7 +529,7 @@ async def test_blocked_or_broken_correction_reaches_the_reader_as_blocked(tmp_pa
 @pytest.mark.asyncio
 async def test_restored_reviewed_draft_skips_models_and_drops_deleted_workflow_warning(tmp_path: Path) -> None:
     restored = NoteFormatter.finalize_markdown(
-        NoteFormatter.insert_quality_warning(VALID.replace("正文内容。", "修正后的正文内容。"), ["内容复核已恢复"]),
+        insert_quality_warning(VALID.replace("正文内容。", "修正后的正文内容。"), ["内容复核已恢复"]),
         fallback_title="测试文章", fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="原视频", original_video_url="https://www.douyin.com/video/123",
     )
@@ -555,7 +554,7 @@ async def test_restored_reviewed_draft_skips_models_and_drops_deleted_workflow_w
 @pytest.mark.parametrize("review_status", ["blocked", "unavailable"])
 async def test_restored_content_warning_is_deduplicated_and_kept_unresolved(tmp_path: Path, review_status: str) -> None:
     warning = "公开来源与视频说法不一致：某项重要事实"
-    restored = NoteFormatter.insert_quality_warning(VALID, [warning]).replace(
+    restored = insert_quality_warning(VALID, [warning]).replace(
         "## 正文", f"> [!warning] 质量提示\n> 以下内容仍需人工复核：\n> - {warning}\n\n## 正文"
     )
 
@@ -570,7 +569,7 @@ async def test_restored_content_warning_is_deduplicated_and_kept_unresolved(tmp_
     )
 
     assert note.markdown.count("> [!warning] 质量提示") == 1
-    assert note.unresolved == NoteFormatter.extract_quality_warnings(note.markdown)
+    assert note.unresolved == extract_quality_warnings(note.markdown)
     assert set(note.unresolved) == {warning, "公开来源与视频说法不一致：这项 事实"}
     assert usage.review_status == review_status
 
@@ -715,7 +714,7 @@ async def test_new_category_suggestion_waits_for_the_user_even_when_the_folder_e
 async def test_final_validation_failure_does_not_create_category_directory(tmp_path: Path, monkeypatch) -> None:
     registry, database, vault = make_registry(tmp_path)
     organizer = TranscriptOrganizer(StageClient(render=VALID), write_note_policy(tmp_path), category_registry=registry)
-    monkeypatch.setattr("app.organizer.NoteFormatter.insert_quality_warning", lambda *_args, **_kwargs: "最终机械验收必然失败")
+    monkeypatch.setattr("app.organizer.insert_quality_warning", lambda *_args, **_kwargs: "最终机械验收必然失败")
     analysis = Analysis(
         "新分类笔记", "软件工程/交付实践", "知识讲解", tags=["软件工程", "交付", "实践"],
         category_decision=CategoryDecision(

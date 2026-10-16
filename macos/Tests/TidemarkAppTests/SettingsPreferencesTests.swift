@@ -109,28 +109,32 @@ func testLanguageAndAppearancePreferences() throws {
     try expect(AppAppearance.light.nsAppearance?.name == .aqua, "浅色必须映射到 aqua")
     try expect(AppAppearance.system.nsAppearance == nil, "跟随系统不得强制 NSAppearance")
 
+    try expect(TranscriptionEngine.allCases == [.cloud, .qwen3, .apple], "转写方式必须按云端、Qwen3-ASR、Apple 排列")
     try expect(
-        DownloadMethod.allCases == [.ytDlp, .anonymousBrowser],
-        "下载方式必须按 yt-dlp、匿名 Chrome 排列"
+        TranscriptionEngine.allCases.map(\.rawValue) == ["cloud", "qwen3", "apple"],
+        "转写方式必须使用后端约定值"
     )
-    try expect(DownloadMethod.anonymousBrowser.rawValue == "browser", "匿名浏览器必须使用后端约定值 browser")
-    try expect(DownloadMethod.ytDlp.rawValue == "yt_dlp", "yt-dlp 必须使用后端约定值 yt_dlp")
-    try expect(DownloadMethod.resolved("yt_dlp") == .ytDlp, "yt-dlp 持久化值应可恢复")
-    try expect(DownloadMethod.resolved("invalid") == .ytDlp, "无效下载方式应回退 yt-dlp")
+    try expect(TranscriptionEngine.resolved("apple") == .apple, "转写方式持久化值应可恢复")
+    try expect(TranscriptionEngine.resolved("invalid") == .cloud, "无效转写方式应回退云端")
+    try expect(VideoUnderstandingPreference.resolved(nil) == false, "视频理解默认必须关闭")
+    try expect(VideoUnderstandingPreference.resolved("invalid") == false, "无效视频理解配置必须回退关闭")
 
     let defaults = InMemoryPreferences()
-    defaults.set("invalid", forKey: DownloadMethod.storageKey)
+    defaults.set("invalid", forKey: TranscriptionEngine.storageKey)
+    defaults.set("browser", forKey: "downloadMethod")
+    defaults.set(false, forKey: "downloadFallbackEnabled")
     AppPreferences.bootstrap(defaults: defaults, preferredLanguages: ["en"])
     try expect(
-        defaults.string(forKey: DownloadMethod.storageKey) == DownloadMethod.ytDlp.rawValue,
-        "首次启动或无效配置必须持久化 yt-dlp 默认值"
+        defaults.string(forKey: TranscriptionEngine.storageKey) == TranscriptionEngine.cloud.rawValue,
+        "首次启动或无效配置必须持久化云端转写默认值"
     )
-    try expect(DownloadFallback.resolved(nil), "缺少后备开关时默认必须开启")
-    try expect(DownloadFallback.resolved(false) == false, "后备开关关闭值应可恢复")
-    try expect(DownloadFallback.resolved("invalid"), "无效后备开关必须回退为开启")
     try expect(
-        defaults.object(forKey: DownloadFallback.storageKey) as? Bool == true,
-        "首次启动必须持久化下载后备默认开启"
+        defaults.object(forKey: VideoUnderstandingPreference.storageKey) as? Bool == false,
+        "首次启动必须持久化视频理解默认关闭"
+    )
+    try expect(
+        defaults.object(forKey: "downloadMethod") == nil && defaults.object(forKey: "downloadFallbackEnabled") == nil,
+        "已退役的下载方式设置必须清除"
     )
     try expect(
         !AppAppearance.needsSync(
@@ -354,7 +358,7 @@ func testWindowGlassUsesPublicSystemBackdrop() throws {
 }
 
 @MainActor
-func testDownloadAndEvidencePreferencesPersistWithoutWorker() async throws {
+func testProcessingPreferencesPersistWithoutWorker() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-preferences-\(UUID().uuidString)")
     defer {
         try? FileManager.default.removeItem(at: root)
@@ -368,31 +372,35 @@ func testDownloadAndEvidencePreferencesPersistWithoutWorker() async throws {
         isolatedAppState(root: root.appending(path: UUID().uuidString), defaults: defaults)
     }
 
-    defaults.set(DownloadMethod.anonymousBrowser.rawValue, forKey: DownloadMethod.storageKey)
+    defaults.set(TranscriptionEngine.apple.rawValue, forKey: TranscriptionEngine.storageKey)
     let state = reopened()
-    try expect(state.downloadMethod == .anonymousBrowser, "AppState 必须恢复已持久化的下载方式")
-    try expect(state.downloadFallbackEnabled && state.noteEvidenceEnabled, "缺少配置时下载后备与 evidence 默认开启")
+    try expect(state.transcriptionEngine == .apple, "AppState 必须恢复已持久化的转写方式")
+    try expect(!state.videoUnderstandingEnabled && state.noteEvidenceEnabled, "缺少配置时视频理解默认关闭、evidence 默认开启")
 
     let saved = [
-        await state.updateDownloadMethod(.ytDlp),
-        await state.updateDownloadFallbackEnabled(false),
+        await state.updateTranscriptionEngine(.qwen3),
+        await state.updateVideoUnderstandingEnabled(true),
         await state.updateNoteEvidenceEnabled(false),
     ]
-    try expect(saved == [true, true, true], "未启动 worker 时应允许保存下载方式、下载后备与 evidence 开关")
+    try expect(saved == [true, true, true], "未启动 worker 时应允许保存转写方式、视频理解与 evidence 开关")
     try expect(
-        state.downloadMethod == .ytDlp && !state.downloadFallbackEnabled && !state.noteEvidenceEnabled,
+        state.transcriptionEngine == .qwen3 && state.videoUnderstandingEnabled && !state.noteEvidenceEnabled,
         "保存后界面状态必须更新"
     )
     let restored = reopened()
     try expect(
-        restored.downloadMethod == .ytDlp && !restored.downloadFallbackEnabled && !restored.noteEvidenceEnabled,
+        restored.transcriptionEngine == .qwen3 && restored.videoUnderstandingEnabled && !restored.noteEvidenceEnabled,
         "重建 AppState 后应恢复保存的设置"
     )
 
-    defaults.set("invalid", forKey: DownloadFallback.storageKey)
+    defaults.set("invalid", forKey: TranscriptionEngine.storageKey)
+    defaults.set("invalid", forKey: VideoUnderstandingPreference.storageKey)
     defaults.set("invalid", forKey: NoteEvidenceOutput.storageKey)
     let invalid = reopened()
-    try expect(invalid.downloadFallbackEnabled && invalid.noteEvidenceEnabled, "无效配置必须回退为开启")
+    try expect(
+        invalid.transcriptionEngine == .cloud && !invalid.videoUnderstandingEnabled && invalid.noteEvidenceEnabled,
+        "无效配置必须回退为云端、视频理解关闭、evidence 开启"
+    )
 }
 
 func testGlassSegmentSelectionStyleFallsBackWithoutTransparency() throws {
@@ -493,6 +501,18 @@ func testCommandCommaTogglesSettingsOnlyWhileOnScreen() throws {
     state.settingsPresented = true
     state.toggleSettings(onScreen: false)
     try expect(state.settingsPresented, "窗口关闭或最小化时 ⌘, 应重新显示设置而不是收起")
+}
+
+func testSettingsCardGrowsWithTheWindowButKeepsItVisible() throws {
+    let margin = Theme.settingsCardMargin
+    let defaultWindow = Theme.settingsCardSize(in: CGSize(width: 1120, height: 760))
+    try expect(defaultWindow.width > Theme.settingsCardMinSize.width, "默认窗口里设置卡片应比最小尺寸宽")
+    try expect(defaultWindow.height <= 760 - 2 * margin, "设置卡片上下必须留出边距")
+    let fullScreen = Theme.settingsCardSize(in: CGSize(width: 1728, height: 1117))
+    try expect(fullScreen == Theme.settingsCardMaxSize, "大窗口里设置卡片停在最大尺寸，不铺满窗口")
+    let smallest = Theme.settingsCardSize(in: CGSize(width: 760, height: 560))
+    try expect(smallest.width <= 760 - 2 * margin && smallest.height <= 560 - 2 * margin, "最小窗口里设置卡片仍留出边距")
+    try expect(smallest.width >= Theme.settingsCardMinSize.width, "窗口放得下时不得窄于最小宽度")
 }
 
 /// Stands in for UserDefaults so preference tests never write a plist into

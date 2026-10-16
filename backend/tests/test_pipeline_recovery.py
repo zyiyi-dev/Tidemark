@@ -8,6 +8,7 @@ import pytest
 
 from app.config import settings
 from app.database import Database
+from app.downloader import DownloadResult
 from app.models import Analysis, Evidence, OrganizedNote, SearchSource, Usage, VideoMetadata
 from app.note_format import NoteFormatter
 from app.note_markdown import split_frontmatter_block
@@ -170,7 +171,7 @@ async def test_concurrent_same_video_runs_paid_stages_once(tmp_path: Path) -> No
     downloads = 0
 
     class SameVideoDownloader:
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             nonlocal downloads
             downloads += 1
             audio = work_dir / "audio.mp3"
@@ -178,7 +179,9 @@ async def test_concurrent_same_video_runs_paid_stages_once(tmp_path: Path) -> No
             if downloads == 2:
                 both_downloaded.set()
             await both_downloaded.wait()
-            return VideoMetadata(source_url, "https://www.douyin.com/video/same", video_id="same"), audio
+            return DownloadResult(
+                VideoMetadata(source_url, "https://www.douyin.com/video/same", video_id="same"), audio_path=audio
+            )
 
     manager.downloader = SameVideoDownloader()
     await asyncio.gather(manager._process("one"), manager._process("two"))
@@ -356,10 +359,12 @@ async def test_author_category_preference_hints_later_jobs(tmp_path: Path, monke
         def __init__(self, video_id: str) -> None:
             self.video_id = video_id
 
-        async def download(self, source_url: str, work_dir: Path):
+        async def download(self, source_url: str, work_dir: Path, _request=None):
             audio = work_dir / "audio.mp3"
             audio.write_bytes(b"audio")
-            return VideoMetadata(source_url, source_url, author="示例作者", video_id=self.video_id), audio
+            return DownloadResult(
+                VideoMetadata(source_url, source_url, author="示例作者", video_id=self.video_id), audio_path=audio
+            )
 
     class HintOrganizer:
         preferred: list[str] = []
@@ -782,10 +787,10 @@ async def test_batch_submission_skips_duplicates_and_records_per_url_failures(tm
     bad_url = "https://v.douyin.com/bad"
     original = manager.db.create_job_if_available
 
-    def flaky_create(job_id: str, url: str, temp_dir: str):
+    def flaky_create(job_id: str, url: str, temp_dir: str, details=None):
         if url == bad_url:
             raise sqlite3.OperationalError("database is locked")
-        return original(job_id, url, temp_dir)
+        return original(job_id, url, temp_dir, details)
 
     monkeypatch.setattr(manager.db, "create_job_if_available", flaky_create)
 

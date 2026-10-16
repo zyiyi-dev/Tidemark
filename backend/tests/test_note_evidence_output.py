@@ -15,6 +15,7 @@ from app import main
 from app.checkpoints import JobCheckpointStore
 from app.config import _note_evidence_enabled_from_environment, note_output
 from app.note_format import NoteFormatter
+from app.note_quality_warnings import extract_quality_warnings
 from app.pipeline import JobManager
 from app.runtime_credentials import RuntimeCredentialStore, runtime_credentials
 from tests.fakes import (
@@ -104,7 +105,7 @@ def _assert_source_and_quality_kept(markdown: str) -> None:
     loaded = _frontmatter(markdown)
     assert loaded.get("source")
     assert loaded.get("verification") == "unresolved"
-    warnings = NoteFormatter.extract_quality_warnings(markdown)
+    warnings = extract_quality_warnings(markdown)
     assert warnings
     assert any(CONTENT_WARNING in item for item in warnings)
 
@@ -129,7 +130,7 @@ def test_bootstrap_note_evidence_false_matches_runtime_credentials(
     assert os.environ.get("TIDEMARK_NOTE_EVIDENCE_ENABLED") == "0"
     assert note_output.evidence_enabled is False
     assert TEST_BOOTSTRAP_API_KEY not in json.dumps(dict(os.environ))
-    assert os.environ.get("TIDEMARK_DOWNLOAD_METHOD") == "yt_dlp"
+    assert os.environ.get("TIDEMARK_ASR_ENGINE") == "cloud"
 
 
 def test_bootstrap_note_evidence_rejects_non_bool(monkeypatch, tmp_path: Path) -> None:
@@ -207,7 +208,7 @@ def test_runtime_configure_applies_note_evidence_flag() -> None:
 
 
 def test_note_evidence_api_updates_status_and_rejects_unknown_value(monkeypatch) -> None:
-    monkeypatch.setattr(main.DouyinDownloader, "_find_media_tool", lambda _name: None)
+    monkeypatch.setattr(main, "find_media_tool", lambda _name: None)
     monkeypatch.setattr(main, "CHROME_PATHS", ())
     original = note_output.evidence_enabled
 

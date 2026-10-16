@@ -69,8 +69,8 @@ final class AppState: ObservableObject {
     /// Settings is a page drawn over the workbench inside its own window, not
     /// a window of its own, so it never lands on another Space or desktop.
     @Published var settingsPresented = false
-    @Published private(set) var downloadMethod: DownloadMethod
-    @Published private(set) var downloadFallbackEnabled: Bool
+    @Published private(set) var transcriptionEngine: TranscriptionEngine
+    @Published private(set) var videoUnderstandingEnabled: Bool
     @Published private(set) var noteEvidenceEnabled: Bool
     /// Stops and relaunches in progress. Job changes wait for them to settle.
     @Published private(set) var workerReplacements = 0
@@ -113,9 +113,9 @@ final class AppState: ObservableObject {
         self.dependencyInstaller = DependencyInstaller()
         self.credentialStore = credentialStore
         self.defaults = defaults
-        self.downloadMethod = DownloadMethod.resolved(defaults.string(forKey: DownloadMethod.storageKey))
-        self.downloadFallbackEnabled = DownloadFallback.resolved(
-            defaults.object(forKey: DownloadFallback.storageKey)
+        self.transcriptionEngine = TranscriptionEngine.resolved(defaults.string(forKey: TranscriptionEngine.storageKey))
+        self.videoUnderstandingEnabled = VideoUnderstandingPreference.resolved(
+            defaults.object(forKey: VideoUnderstandingPreference.storageKey)
         )
         self.noteEvidenceEnabled = NoteEvidenceOutput.resolved(
             defaults.object(forKey: NoteEvidenceOutput.storageKey)
@@ -347,23 +347,28 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func updateDownloadMethod(_ method: DownloadMethod) async -> Bool {
-        await persistSetting(unchanged: method == downloadMethod) {
+    func updateTranscriptionEngine(_ engine: TranscriptionEngine) async -> Bool {
+        await persistSetting(unchanged: engine == transcriptionEngine) {
             if backend.ownership == .owned,
-               try await inCurrentSession({ try await api.updateDownloadSettings(method: method) }) == nil { return }
-            defaults.set(method.rawValue, forKey: DownloadMethod.storageKey)
-            downloadMethod = method
+               try await inCurrentSession({ try await api.updateTranscriptionEngine(engine) }) == nil { return }
+            defaults.set(engine.rawValue, forKey: TranscriptionEngine.storageKey)
+            transcriptionEngine = engine
         }
     }
 
     @discardableResult
-    func updateDownloadFallbackEnabled(_ enabled: Bool) async -> Bool {
-        await persistSetting(unchanged: enabled == downloadFallbackEnabled) {
+    func updateVideoUnderstandingEnabled(_ enabled: Bool) async -> Bool {
+        await persistSetting(unchanged: enabled == videoUnderstandingEnabled) {
             if backend.ownership == .owned,
-               try await inCurrentSession({ try await api.updateDownloadSettings(fallbackEnabled: enabled) }) == nil { return }
-            defaults.set(enabled, forKey: DownloadFallback.storageKey)
-            downloadFallbackEnabled = enabled
+               try await inCurrentSession({ try await api.updateVideoUnderstandingEnabled(enabled) }) == nil { return }
+            defaults.set(enabled, forKey: VideoUnderstandingPreference.storageKey)
+            videoUnderstandingEnabled = enabled
         }
+    }
+
+    /// Opens the Terminal script that downloads the optional Qwen3-ASR model.
+    func installLocalSpeechModel() {
+        do { try LocalSpeechModelInstaller().launch() } catch { show(error.localizedDescription) }
     }
 
     @discardableResult

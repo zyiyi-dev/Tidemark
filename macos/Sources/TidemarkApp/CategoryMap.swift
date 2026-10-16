@@ -93,8 +93,8 @@ struct CategoryMapPicker: View {
 
     static let rowHeight: CGFloat = 28
     /// Under the folder doodle, and the subfolder dots just past the twigs.
-    private static let trunkX: CGFloat = 16
-    private static let childIndent: CGFloat = 28
+    static let trunkX: CGFloat = 16
+    static let childIndent: CGFloat = 28
     private static let editorID = "category-map-editor"
 
     private var map: CategoryMap {
@@ -258,19 +258,14 @@ struct CategoryMapPicker: View {
 
     /// One top-level folder and its subfolders, joined by a pen trunk.
     private func branch(_ group: CategoryMap.Group, delay: Double) -> some View {
-        let height = Self.rowHeight
-        let trunkX = Self.trunkX
-        let indent = Self.childIndent
         let editingHere = editing == .child(of: group.root.path)
-        let twigs = group.children.count + (editingHere ? 1 : 0)
         // The name being typed hangs on a new twig too.
         let fresh = group.children.enumerated().filter { $0.element.isNew }.map(\.offset)
             + (editingHere ? [group.children.count] : [])
-        let seed = group.root.path.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
         return VStack(alignment: .leading, spacing: 0) {
             row(group.root, isRoot: true)
             ForEach(group.children) { child in
-                row(child, isRoot: false).padding(.leading, indent)
+                row(child, isRoot: false).padding(.leading, Self.childIndent)
             }
             if editingHere {
                 HStack(spacing: 8) {
@@ -278,42 +273,18 @@ struct CategoryMapPicker: View {
                     nameField
                 }
                 .padding(.horizontal, 6)
-                .frame(height: height)
-                .padding(.leading, indent)
+                .frame(height: Self.rowHeight)
+                .padding(.leading, Self.childIndent)
                 .id(Self.editorID)
             }
         }
         .background(alignment: .topLeading) {
-            if twigs > 0 {
-                ZStack(alignment: .topLeading) {
-                    InkSketch(
-                        path: { _ in
-                            var path = HandDrawn.line(
-                                CGPoint(x: trunkX, y: height - 3), CGPoint(x: trunkX, y: height * (CGFloat(twigs) + 0.5)),
-                                wobble: 0.6, seed: seed
-                            )
-                            for index in 0..<twigs where !fresh.contains(index) {
-                                path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
-                            }
-                            return path
-                        },
-                        color: Theme.ink.opacity(0.45),
-                        lineWidth: 1.2,
-                        delay: delay
-                    )
-                    // Not there yet: dashed orange twigs.
-                    SketchShape { _ in
-                        var path = Path()
-                        for index in fresh {
-                            path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
-                        }
-                        return path
-                    }
-                    .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3]))
-                }
-                .frame(width: indent + 6, height: height * CGFloat(twigs + 1))
-                .allowsHitTesting(false)
-            }
+            CategoryBranchLines(
+                root: group.root.path,
+                twigs: group.children.count + (editingHere ? 1 : 0),
+                fresh: fresh,
+                delay: delay
+            )
         }
     }
 
@@ -340,6 +311,54 @@ struct CategoryMapPicker: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(node.path)
+    }
+}
+
+/// The pen trunk down from a top-level folder's doodle, with a twig out to
+/// each of the `twigs` rows under it; the rows in `fresh` are not in the
+/// vault yet and hang on dashed orange twigs.
+struct CategoryBranchLines: View {
+    let root: String
+    let twigs: Int
+    var fresh: [Int] = []
+    var delay: Double = 0
+
+    var body: some View {
+        let (twigs, fresh) = (twigs, fresh)
+        let height = CategoryMapPicker.rowHeight
+        let trunkX = CategoryMapPicker.trunkX
+        let indent = CategoryMapPicker.childIndent
+        let seed = root.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+        if twigs > 0 {
+            ZStack(alignment: .topLeading) {
+                InkSketch(
+                    path: { _ in
+                        var path = HandDrawn.line(
+                            CGPoint(x: trunkX, y: height - 3), CGPoint(x: trunkX, y: height * (CGFloat(twigs) + 0.5)),
+                            wobble: 0.6, seed: seed
+                        )
+                        for index in 0..<twigs where !fresh.contains(index) {
+                            path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
+                        }
+                        return path
+                    },
+                    color: Theme.ink.opacity(0.45),
+                    lineWidth: 1.2,
+                    delay: delay
+                )
+                // Not there yet: dashed orange twigs.
+                SketchShape { _ in
+                    var path = Path()
+                    for index in fresh {
+                        path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
+                    }
+                    return path
+                }
+                .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3]))
+            }
+            .frame(width: indent + 6, height: height * CGFloat(twigs + 1))
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -409,5 +428,217 @@ private struct CategoryMapRow: View {
         Text(text.localizedDisplay(for: appLanguage))
             .font(.caption2)
             .foregroundStyle(color)
+    }
+}
+
+/// A category map laid out as ink trees, one `row` per folder: each
+/// top-level folder with its subfolders on twigs beneath it.
+struct CategoryTree<Row: View>: View {
+    let map: CategoryMap
+    @ViewBuilder let row: (_ node: CategoryMap.Node, _ isRoot: Bool) -> Row
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(map.groups.enumerated()), id: \.element.id) { index, group in
+                VStack(alignment: .leading, spacing: 0) {
+                    row(group.root, true)
+                    ForEach(group.children) { child in
+                        row(child, false).padding(.leading, CategoryMapPicker.childIndent)
+                    }
+                }
+                .background(alignment: .topLeading) {
+                    CategoryBranchLines(
+                        root: group.root.path,
+                        twigs: group.children.count,
+                        delay: Double(min(index, 8)) * Theme.inkDrawStagger
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// The folders a workspace may file notes into, drawn as the same ink tree
+/// as "Move to…": each top-level folder a doodled folder, its subfolders on
+/// twigs beneath it, and a pencil box at the end of every row.  Each folder
+/// is ticked on its own; ticking a parent leaves its subfolders as they are.
+struct CategoryChecklist: View {
+    let paths: [String]
+    let isOn: (String) -> Binding<Bool>
+    /// Where low-confidence notes go, which stays ticked.
+    let fallbackPath: String
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        CategoryTree(map: CategoryMap(paths: paths)) { node, isRoot in
+            row(node, isRoot: isRoot)
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func row(_ node: CategoryMap.Node, isRoot: Bool) -> some View {
+        if !node.exists {
+            // A parent only there because a subfolder is: a label, no box.
+            label(node, isRoot: isRoot).opacity(0.55)
+        } else if node.path == fallbackPath {
+            HStack(spacing: 8) {
+                label(node, isRoot: isRoot)
+                Text("低置信度内容写入这里，不能取消".localizedDisplay(for: appLanguage))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                InkCheckbox(isOn: true).opacity(0.55)
+            }
+        } else {
+            Toggle(isOn: isOn(node.path)) { label(node, isRoot: isRoot) }
+                .toggleStyle(InkCheckboxToggleStyle())
+                .accessibilityLabel(Text(verbatim: node.path))
+        }
+    }
+
+    private func label(_ node: CategoryMap.Node, isRoot: Bool) -> some View {
+        HStack(spacing: 8) {
+            if isRoot {
+                InkDoodle(kind: .folder, size: 20)
+            } else {
+                Circle().fill(Theme.ink.opacity(0.55)).frame(width: 4, height: 4)
+            }
+            Text(verbatim: node.name)
+                .font(isRoot ? .callout.weight(.semibold) : .callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: CategoryMapPicker.rowHeight)
+    }
+}
+
+/// Where low-confidence notes go: a button naming the folder, which opens
+/// the folder tree in a popover.
+struct FallbackFolderPicker: View {
+    let paths: [String]
+    @Binding var selection: String
+    @Environment(\.appLanguage) private var appLanguage
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing = true } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: selectionLabel).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+        }
+        .popover(isPresented: $showing, arrowEdge: .trailing) {
+            FallbackFolderTree(paths: paths, selection: selection) { path in
+                selection = path
+                showing = false
+            }
+        }
+    }
+
+    private var selectionLabel: String {
+        guard selection == FallbackFolderTree.inbox else { return selection }
+        return (paths.contains(FallbackFolderTree.inbox) ? "待归类" : "新建“待归类”").localizedDisplay(for: appLanguage)
+    }
+}
+
+/// The folders low-confidence notes may go to, as the same ink tree as
+/// "Move to…".  待归类 leads, marked new while setup has yet to create it;
+/// the current pick is ringed in orange pencil, and one click takes a folder.
+struct FallbackFolderTree: View {
+    let paths: [String]
+    let selection: String
+    let onPick: (String) -> Void
+    @Environment(\.appLanguage) private var appLanguage
+
+    static let inbox = "待归类"
+
+    var body: some View {
+        let isInbox = { (path: String) in path == Self.inbox || path.hasPrefix(Self.inbox + "/") }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("低置信度内容写入".localizedDisplay(for: appLanguage)).font(.headline)
+                Text("模型拿不准该归到哪个目录时，笔记写到这里。".localizedDisplay(for: appLanguage))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding([.horizontal, .top], 16)
+            .padding(.bottom, 10)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !paths.contains(Self.inbox) {
+                            row(CategoryMap.Node(name: Self.inbox, path: Self.inbox, exists: false, isNew: true), isRoot: true)
+                        }
+                        CategoryTree(map: CategoryMap(paths: paths.filter(isInbox) + paths.filter { !isInbox($0) })) { node, isRoot in
+                            row(node, isRoot: isRoot)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 440)
+                .fixedSize(horizontal: false, vertical: true)
+                .onAppear { proxy.scrollTo(selection, anchor: .center) }
+            }
+            .padding(.bottom, 10)
+        }
+        .frame(width: 360)
+    }
+
+    private func row(_ node: CategoryMap.Node, isRoot: Bool) -> some View {
+        CategoryMapRow(
+            node: node,
+            isRoot: isRoot,
+            isCurrent: false,
+            isPickable: node.isPickable,
+            isPicked: node.path == selection
+        ) {
+            if node.isPickable { onPick(node.path) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .id(node.path)
+    }
+}
+
+/// The whole row ticks a pencil box at its end; an unticked row fades.
+struct InkCheckboxToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 8) {
+                configuration.label.opacity(configuration.isOn ? 1 : 0.55)
+                Spacer(minLength: 8)
+                InkCheckbox(isOn: configuration.isOn)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+    }
+}
+
+/// A small pencil box with an ink tick that draws itself in when ticked,
+/// running a little past the box the way a quick hand does.
+struct InkCheckbox: View {
+    let isOn: Bool
+    var size: CGFloat = 14
+
+    var body: some View {
+        ZStack {
+            SketchShape { rect in
+                HandDrawn.roundedRect(rect.insetBy(dx: 1, dy: 1), radius: 3, wobble: 0.4, seed: 51, spacing: 4)
+            }
+            .stroke(Theme.ink.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+            if isOn {
+                InkSketch(
+                    path: { InkGlyph.mark(.success, in: $0.insetBy(dx: -2, dy: -2).offsetBy(dx: 2, dy: -2)) },
+                    lineWidth: 1.6
+                )
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

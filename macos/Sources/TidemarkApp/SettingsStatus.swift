@@ -3,7 +3,6 @@ import Foundation
 enum NoteEvidenceOutput {
     static let storageKey = "noteEvidenceEnabled"
 
-    /// The App only ever stores a Bool; anything else falls back to on.
     static func resolved(_ stored: Any?) -> Bool {
         stored as? Bool ?? true
     }
@@ -17,6 +16,8 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
     var vaultWritable: Bool
     var notePolicyAvailable: Bool
     var runtimeAvailable: Bool
+    var localSpeech: LocalSpeechAvailability
+    var visionModel: String
     /// `null` unless the request carried a challenge.
     var startupProof: String?
     var vaultSync: VaultSyncStatus
@@ -27,12 +28,14 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
         case vaultAvailable = "vault_available", vaultWritable = "vault_writable"
         case notePolicyAvailable = "note_policy_available"
         case runtimeAvailable = "runtime_available"
+        case localSpeech = "local_asr_available"
+        case visionModel = "vision_model"
         case startupProof = "startup_proof"
         case vaultSync = "vault_sync"
     }
 
     /// Worker's `API_VERSION` in `backend/app/main.py`.
-    static let expectedAPIVersion = 1
+    static let expectedAPIVersion = 2
 
     var identityMatches: Bool {
         appID == AppIdentity.bundleID && apiVersion == Self.expectedAPIVersion
@@ -47,6 +50,13 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
         status.vaultSync = sync
         return status
     }
+}
+
+/// Which on-device engines can run now: the Qwen3-ASR model is an optional
+/// download, and the Apple helper ships with the App.
+struct LocalSpeechAvailability: Decodable, Equatable, Sendable {
+    var qwen3: Bool
+    var apple: Bool
 }
 
 struct VaultSyncStatus: Decodable, Equatable, Sendable {

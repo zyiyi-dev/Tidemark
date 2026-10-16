@@ -316,10 +316,10 @@ def test_media_tool_output_does_not_reach_the_log(tmp_path: Path) -> None:
         "import time\n"
         "from pathlib import Path\n"
         "from app import browser_downloader\n"
-        "from app.downloader import DouyinDownloader\n"
+        "from app.downloader import VideoDownloader\n"
         "run._configure_logging()\n"
-        f"DouyinDownloader._probe_audio_duration({str(fake_ffprobe)!r}, Path({str(source)!r}))\n"
-        f"DouyinDownloader._transcode_to_mp3({str(fake_ffmpeg)!r}, Path({str(source)!r}), Path({str(tmp_path)!r}))\n"
+        f"VideoDownloader._probe_media({str(fake_ffprobe)!r}, Path({str(source)!r}))\n"
+        f"VideoDownloader._transcode_to_mp3({str(fake_ffmpeg)!r}, Path({str(source)!r}), Path({str(tmp_path)!r}))\n"
         f"browser_downloader.CHROME_PATHS = (Path({str(fake_chrome)!r}),)\n"
         "def no_page(self, port):\n"
         "    time.sleep(0.3)\n"
@@ -357,7 +357,10 @@ def test_yt_dlp_runs_quiet_through_the_silent_logger(monkeypatch, tmp_path: Path
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYoutubeDL)
     try:
-        downloader.DouyinDownloader()._download_with_ytdlp("https://v.douyin.com/a/", tmp_path)
+        downloader.VideoDownloader()._download_with_ytdlp(
+            "https://www.youtube.com/watch?v=abc", downloader.VideoPlatform.youtube, tmp_path,
+            downloader.DownloadRequest(), "ffmpeg",
+        )
     except Exception:
         pass
     assert captured["quiet"] is True

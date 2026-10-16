@@ -20,8 +20,8 @@ extension AppState {
         guard canSubmit else { show("工作台尚未就绪，请先解决上方提示。"); return }
         isSubmitting = true
         defer { isSubmitting = false }
-        let urls = DouyinInput.urls(in: input)
-        guard !urls.isEmpty else { show("没有检测到有效的抖音链接。"); return }
+        let urls = VideoLinkInput.urls(in: input)
+        guard !urls.isEmpty else { show("没有检测到有效的抖音、YouTube 或 B站链接。"); return }
         guard urls.count <= 20 else { show("一次最多提交 20 条链接。"); return }
         guard input.count <= 30_000 else { show("提交内容过长，最多 30000 个字符。"); return }
         let submittedInput = input
@@ -87,9 +87,9 @@ extension AppState {
             return false
         }
         let existing = fedLinks
-        let fresh = DouyinInput.urls(in: text).map(\.absoluteString).filter { !existing.contains($0) }
+        let fresh = VideoLinkInput.urls(in: text).map(\.absoluteString).filter { !existing.contains($0) }
         guard !fresh.isEmpty else {
-            show(DouyinInput.urls(in: text).isEmpty ? "没有检测到有效的抖音链接。" : "这些链接已经喂给 Clawd 了。")
+            show(VideoLinkInput.urls(in: text).isEmpty ? "没有检测到有效的抖音、YouTube 或 B站链接。" : "这些链接已经喂给 Clawd 了。")
             feedRefusals &+= 1
             return false
         }
@@ -328,7 +328,7 @@ extension AppState {
         }
     }
 
-    private func refreshHealth() async {
+    func refreshHealth() async {
         do {
             guard let status = try await inCurrentSession({ try await api.health() }) else { return }
             health = status

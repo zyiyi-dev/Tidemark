@@ -51,6 +51,8 @@ reject_matches "不得打开独立设置窗口，改用 AppState.settingsPresent
 reject_matches "SwiftPM 的 Bundle.module 会回退到构建目录的绝对路径并在缺失时崩溃，资源包只能经 AppResources.swift 定位" \
   -R --include='*.swift' --exclude='AppResources.swift' -nF 'Bundle.module' "$project_dir/macos/Sources"
 reject_matches "界面不得硬编码固定 RGB 配色" -rE 'Color\(red:' "$sources"
+reject_matches "配色方案只在 AppPreferences.swift 按用户的浅色/深色/跟随系统选择覆盖" \
+  -R --include='*.swift' --exclude='AppPreferences.swift' -nF '.preferredColorScheme(' "$sources"
 reject_matches "动画时长和循环必须集中在 Theme.swift" \
   -R --include='*.swift' --exclude='Theme.swift' -E 'duration:[[:space:]]*[0-9]|repeatForever' "$sources"
 for view in JobsView.swift JobSidebar.swift JobDetailColumn.swift JobDetailView.swift HistoryActivityChart.swift WorkbenchView.swift DraftReviewView.swift; do
@@ -128,7 +130,7 @@ swiftc \
   "$project_dir/macos/Sources/TidemarkApp/JobOrdering.swift" \
   "$project_dir/macos/Sources/TidemarkApp/HistoryArchive.swift" \
   "$project_dir/macos/Sources/TidemarkApp/KnowledgeFlow.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/DouyinInput.swift" \
+  "$project_dir/macos/Sources/TidemarkApp/VideoLinkInput.swift" \
   "$project_dir/macos/Sources/TidemarkApp/MessageError.swift" \
   "$project_dir/macos/Sources/TidemarkApp/Workspace.swift" \
   "$project_dir/macos/Sources/TidemarkApp/WorkspaceSync.swift" \

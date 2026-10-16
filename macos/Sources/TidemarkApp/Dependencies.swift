@@ -77,7 +77,6 @@ struct SystemReadOnlyCommandRunner: ReadOnlyCommandRunning {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Reads until end of file or the deadline, whichever comes first.
     private func read(_ descriptor: Int32, until deadline: Date) -> Data {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65_536)
@@ -264,6 +263,22 @@ struct DependencyInstaller {
 
     func launch() throws {
         guard let script = AppResources.bundle?.url(forResource: "InstallDependencies", withExtension: "command") else {
+            throw DependencyError.missingInstaller
+        }
+        guard opener.open(script) else { throw DependencyError.cannotOpenTerminal }
+    }
+}
+
+/// The optional Qwen3-ASR model is a separate download the user starts, in Terminal like the dependencies.
+struct LocalSpeechModelInstaller {
+    let opener: any DependencyInstallOpening
+
+    init(opener: any DependencyInstallOpening = WorkspaceDependencyInstallOpener()) {
+        self.opener = opener
+    }
+
+    func launch() throws {
+        guard let script = AppResources.bundle?.url(forResource: "InstallLocalSpeechModel", withExtension: "command") else {
             throw DependencyError.missingInstaller
         }
         guard opener.open(script) else { throw DependencyError.cannotOpenTerminal }

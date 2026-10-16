@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import hashlib
-from dataclasses import asdict
+import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -19,18 +20,35 @@ from app.models import (
     TranscriptionResult,
     Usage,
     VideoMetadata,
+    VisualFinding,
+    VisualReading,
 )
 from app.vault import content_sha256
 
 
 CHECKPOINT_VERSION = 1
-DOWNLOAD_CHECKPOINT_VERSION = 1
+DOWNLOAD_CHECKPOINT_VERSION = 2
+VISUAL_CHECKPOINT_VERSION = 1
+# The picture kept for video understanding, as video.<ext>.
+KEPT_VIDEO_EXTS = ("mp4", "mkv", "webm", "mov")
+_KEPT_VIDEO_NAME = re.compile(rf"video\.(?:{'|'.join(KEPT_VIDEO_EXTS)})")
 # Anything a corrupt or hand-edited transcript checkpoint can raise while decoding.
 _CORRUPT_TRANSCRIPT_ERRORS = (OSError, ValueError, TypeError, OverflowError, RecursionError)
 
 
 class CheckpointPathError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class DownloadCheckpoint:
+    metadata: VideoMetadata
+    has_audio: bool
+    video_path: Path | None
+
+    def covers(self, *, transcript: bool, video: bool) -> bool:
+        """Whether what was kept still serves the stages that need the source."""
+        return (not transcript or self.has_audio) and (not video or self.video_path is not None)
 
 
 def _require_fields(value: object, fields: Iterable[str]) -> dict[str, object]:
@@ -204,6 +222,8 @@ _VIDEO_METADATA_FIELDS = tuple(asdict(VideoMetadata("", "")))
 _TRANSCRIPT_FIELDS = tuple(TranscriptionResult("").to_dict())
 _TRANSCRIPT_SEGMENT_FIELDS = tuple(asdict(TranscriptSegment("", 0, 0, "")))
 _TRANSCRIPT_WORD_FIELDS = tuple(asdict(TranscriptWord("")))
+_VISUAL_READING_FIELDS = tuple(VisualReading().to_dict())
+_VISUAL_FINDING_FIELDS = tuple(asdict(VisualFinding("", 0, 0, "", "")))
 
 
 def save_organized_checkpoint(
@@ -313,6 +333,7 @@ class JobCheckpointStore:
         self.audio_path = self.work_dir / "audio.mp3"
         self.download_result_path = self.work_dir / "download.result.json"
         self.transcript_json_path = self.work_dir / "transcript.json"
+        self.visual_path = self.work_dir / "visual.result.json"
         self.research_path = self.work_dir / "research.result.json"
         self.organized_path = self.work_dir / "organized.md"
         self.organized_result_path = self.work_dir / "organized.result.json"
@@ -326,12 +347,17 @@ class JobCheckpointStore:
             self.audio_path,
             self.download_result_path,
             self.transcript_json_path,
+            self.visual_path,
             self.research_path,
             self.organized_path,
             self.organized_result_path,
             self.draft_path,
             self.analysis_response_path,
+            *self.kept_video_candidates(),
         )
+
+    def kept_video_candidates(self) -> tuple[Path, ...]:
+        return tuple(self.work_dir / f"video.{ext}" for ext in KEPT_VIDEO_EXTS)
 
     def has_audio(self) -> bool:
         return valid_file(self.audio_path)
@@ -341,41 +367,72 @@ class JobCheckpointStore:
         with path.open("rb") as handle:
             return hashlib.file_digest(handle, "sha256").hexdigest()
 
-    def save_download(self, source_url: str, metadata: VideoMetadata) -> None:
-        if not self.has_audio():
+    def save_download(
+        self,
+        source_url: str,
+        metadata: VideoMetadata,
+        *,
+        audio: bool,
+        video_path: Path | None = None,
+    ) -> None:
+        """Record what the download kept: the audio to recognize, the picture, or neither."""
+        if audio and not self.has_audio():
             raise ValueError("下载检查点缺少音频")
+        video_name = ""
+        if video_path is not None:
+            if video_path.parent.resolve() != self.work_dir or not _KEPT_VIDEO_NAME.fullmatch(video_path.name):
+                raise ValueError("下载检查点的视频不在任务目录")
+            if not valid_file(video_path):
+                raise ValueError("下载检查点缺少视频")
+            video_name = video_path.name
         payload = {
             "schema_version": DOWNLOAD_CHECKPOINT_VERSION,
             "source_url": source_url,
             "metadata": asdict(metadata),
-            "audio_sha256": self._file_sha256(self.audio_path),
+            "audio_sha256": self._file_sha256(self.audio_path) if audio else "",
+            "video_file": video_name,
+            "video_sha256": self._file_sha256(self.work_dir / video_name) if video_name else "",
         }
         atomic_write_text(self.download_result_path, json.dumps(payload, ensure_ascii=False))
 
-    def load_download(self, source_url: str) -> VideoMetadata | None:
+    def load_download(self, source_url: str) -> DownloadCheckpoint | None:
+        """The download checkpoint; files that changed since are left out of it."""
         try:
-            if not self.has_audio():
-                return None
             checkpoint_text = _read_checkpoint_text(self.download_result_path)
             if checkpoint_text is None:
                 return None
             payload = _load_versioned_payload(checkpoint_text, DOWNLOAD_CHECKPOINT_VERSION)
             if payload is None:
                 return None
-            _require_fields(payload, ("source_url", "metadata", "audio_sha256"))
-            if (
-                payload["source_url"] != source_url
-                or payload["audio_sha256"] != self._file_sha256(self.audio_path)
-            ):
+            _require_fields(
+                payload, ("source_url", "metadata", "audio_sha256", "video_file", "video_sha256")
+            )
+            if payload["source_url"] != source_url:
                 return None
             metadata = _require_fields(payload["metadata"], _VIDEO_METADATA_FIELDS)
             if not str(metadata["video_id"] or ""):
                 return None
-            return VideoMetadata(
-                **{name: str(metadata[name] or "") for name in _VIDEO_METADATA_FIELDS}
+            audio_sha = str(payload["audio_sha256"] or "")
+            has_audio = bool(audio_sha) and self.has_audio() and audio_sha == self._file_sha256(self.audio_path)
+            video_path = None
+            video_name = str(payload["video_file"] or "")
+            if _KEPT_VIDEO_NAME.fullmatch(video_name):
+                candidate = self.work_dir / video_name
+                if valid_file(candidate) and payload["video_sha256"] == self._file_sha256(candidate):
+                    video_path = candidate
+            return DownloadCheckpoint(
+                VideoMetadata(**{name: str(metadata[name] or "") for name in _VIDEO_METADATA_FIELDS}),
+                has_audio,
+                video_path,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError, OSError, UnicodeError):
             return None
+
+    def discard_kept_video(self) -> None:
+        """Free the picture once video understanding has read it."""
+        for path in self.kept_video_candidates():
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
 
     def load_transcription(self) -> TranscriptionResult | None:
         """The transcription checkpoint; anything invalid returns None and the stage reruns."""
@@ -407,6 +464,58 @@ class JobCheckpointStore:
     def save_transcription(self, transcription: TranscriptionResult) -> None:
         payload = {"schema_version": CHECKPOINT_VERSION, **transcription.to_dict()}
         atomic_write_text(self.transcript_json_path, json.dumps(payload, ensure_ascii=False))
+
+    def save_visual(self, transcript: str, reading: VisualReading) -> None:
+        payload = {
+            "schema_version": VISUAL_CHECKPOINT_VERSION,
+            "transcript_sha256": content_sha256(transcript),
+            **reading.to_dict(),
+        }
+        atomic_write_text(self.visual_path, json.dumps(payload, ensure_ascii=False))
+
+    def load_visual(self, transcription: TranscriptionResult) -> VisualReading | None:
+        """What video understanding saw, for this transcript only."""
+        checkpoint_text = _read_checkpoint_text(self.visual_path)
+        if checkpoint_text is None:
+            return None
+        try:
+            payload = _load_versioned_payload(checkpoint_text, VISUAL_CHECKPOINT_VERSION)
+            if payload is None:
+                return None
+            _require_fields(payload, ("transcript_sha256", *_VISUAL_READING_FIELDS))
+            if payload["transcript_sha256"] != content_sha256(transcription.text):
+                return None
+            findings = [
+                VisualFinding(
+                    finding_id=str(item["finding_id"]),
+                    begin_ms=int(item["begin_ms"]),
+                    end_ms=int(item["end_ms"]),
+                    kind=str(item["kind"]),
+                    text=str(item["text"]),
+                )
+                for item in (
+                    _require_fields(raw, _VISUAL_FINDING_FIELDS) for raw in _mapping_list(payload["findings"])
+                )
+            ]
+            return VisualReading(
+                findings=findings,
+                overview=str(payload["overview"]),
+                shots=int(payload["shots"]),
+                looks=int(payload["looks"]),
+                input_tokens=int(payload["input_tokens"]),
+                output_tokens=int(payload["output_tokens"]),
+                error=str(payload["error"]),
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    def load_material(self) -> TranscriptionResult | None:
+        """What the organizer reads: the transcript, with what video understanding saw."""
+        transcription = self.load_transcription()
+        if transcription is None:
+            return None
+        reading = self.load_visual(transcription)
+        return reading.merged_into(transcription) if reading is not None else transcription
 
     def load_research(
         self, transcript: str

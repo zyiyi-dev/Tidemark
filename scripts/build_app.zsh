@@ -39,6 +39,7 @@ resource_bundle="$bin_dir/Tidemark_TidemarkApp.bundle"
 
 mkdir -p "$built_app/Contents/MacOS" "$built_app/Contents/Resources/Backend/app"
 cp "$bin_dir/TidemarkApp" "$built_app/Contents/MacOS/TidemarkApp"
+cp "$bin_dir/TidemarkSpeech" "$built_app/Contents/MacOS/TidemarkSpeech"
 [[ -d "$resource_bundle" ]] && cp -R "$resource_bundle" "$built_app/Contents/Resources/"
 for localization in "$resource_bundle"/*.lproj; do
   [[ -d "$localization" ]] && cp -R "$localization" "$built_app/Contents/Resources/"
@@ -47,6 +48,7 @@ cp "$backend_dir/run.py" "$backend_dir/requirements.runtime.lock" "$built_app/Co
 cp "$project_dir/LICENSE" "$project_dir/NOTICE" "$project_dir/THIRD_PARTY_NOTICES.md" "$built_app/Contents/Resources/"
 stage_backend_package "$backend_dir/app" "$built_app/Contents/Resources/Backend/app"
 chmod +x "$built_app/Contents/Resources/Tidemark_TidemarkApp.bundle/InstallDependencies.command"
+chmod +x "$built_app/Contents/Resources/Tidemark_TidemarkApp.bundle/InstallLocalSpeechModel.command"
 
 source_icon="$macos_dir/Sources/TidemarkApp/Resources/Images/AppIconSource.png"
 master_icon="$build_root/app-icon-1024.png"
@@ -70,6 +72,8 @@ info_plist="$built_app/Contents/Info.plist"
 /usr/bin/plutil -insert NSHighResolutionCapable -bool true "$info_plist"
 /usr/bin/plutil -insert LSMinimumSystemVersion -string "26.0" "$info_plist"
 /usr/bin/plutil -insert CFBundleLocalizations -json '["zh-Hans","en"]' "$info_plist"
+# Asked for only when the user picks Apple transcription; TidemarkSpeech asks on the App's behalf.
+/usr/bin/plutil -insert NSSpeechRecognitionUsageDescription -string "选择“本机 Apple”转写时，Tidemark 用 macOS 的语音识别在这台 Mac 上把视频音频转成文字。" "$info_plist"
 /usr/bin/plutil -lint "$info_plist" >/dev/null
 
 reject_release_content "$built_app" \
@@ -80,10 +84,14 @@ reject_release_content "$built_app" \
 
 signing_identity="${TIDEMARK_CODE_SIGN_IDENTITY:--}"
 entitlements="$macos_dir/Tidemark.entitlements"
+# Nested code is signed before the App that seals it.
+speech_helper="$built_app/Contents/MacOS/TidemarkSpeech"
 if [[ "$signing_identity" == "-" ]]; then
   print -u2 "提示：当前使用临时签名，仅供本机测试，不得标记为 Stable Release。"
+  /usr/bin/codesign --force --identifier "io.github.zyiyidev.tidemark.speech" --sign - "$speech_helper"
   /usr/bin/codesign --force --entitlements "$entitlements" --sign - "$built_app"
 else
+  /usr/bin/codesign --force --options runtime --timestamp --identifier "io.github.zyiyidev.tidemark.speech" --sign "$signing_identity" "$speech_helper"
   /usr/bin/codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$signing_identity" "$built_app"
 fi
 /usr/bin/codesign --verify --strict "$built_app"

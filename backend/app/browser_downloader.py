@@ -136,7 +136,7 @@ class AnonymousChromeDownloader:
     def download(self, url: str, work_dir: Path) -> tuple[VideoMetadata, Path]:
         chrome = next((path for path in CHROME_PATHS if path.exists()), None)
         if not chrome:
-            raise BrowserDownloadError("未找到 Google Chrome 或 Chromium，无法启用匿名浏览器后备下载")
+            raise BrowserDownloadError("未找到 Google Chrome 或 Chromium，抖音视频需要用它匿名下载")
 
         work_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="tidemark-chrome-") as profile:
@@ -572,7 +572,7 @@ class AnonymousChromeDownloader:
                     client, media_url, safe_headers, output, max_media_bytes
                 )
         except httpx.HTTPError as exc:
-            # A BrowserDownloadError lets the downloader switch to the enabled fallback.
+            # A BrowserDownloadError carries a message the downloader can show as is.
             output.unlink(missing_ok=True)
             raise BrowserDownloadError(
                 f"公开视频媒体下载网络中断（{type(exc).__name__}）"

@@ -126,16 +126,19 @@ private struct SettingsAPIPage: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appLanguage) private var appLanguage
+    /// What is on disk; the fields below are edits until saved.
+    @State private var stored: StoredCredentials?
     @State private var apiKey = ""
     @State private var revealAPIKey = false
+    @State private var usesCustomModel = false
     @State private var ingestionBaseURL = ""
     @State private var ingestionAPIKey = ""
     @State private var revealIngestionAPIKey = false
     @State private var ingestionRequestFormat: ModelRequestFormat = .dashscope
     @State private var ingestionModel = ""
+    @State private var searchProvider: SearchProvider = .bailian
     @State private var firecrawlAPIKey = ""
     @State private var revealFirecrawlAPIKey = false
-    @State private var clearFirecrawlAPIKey = false
     @State private var searchTestResult: SearchTestResult?
     @Binding var savePhase: PrimaryActionPhase
     @Binding var testingProvider: SearchProvider?
@@ -144,133 +147,152 @@ private struct SettingsAPIPage: View {
 
     var body: some View {
         apiSections
-            .onAppear {
-                loadStoredFields()
-                revealAPIKey = apiKey.isEmpty
-            }
+            .onAppear { loadStoredFields() }
     }
 
     @ViewBuilder
     private var apiSections: some View {
         Section {
-            RevealableAPIKeyField(title: "API Key", text: $apiKey, revealed: $revealAPIKey)
-                .disabled(isSaving)
-            Text("此 API Key 用于 qwen3-asr-flash-filetrans 音频转写，并始终用于百炼搜索，即使整理模型使用自定义连接。未配置自定义整理模型时，也用于 deepseek-v4-flash-0731。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("凭证保存在 Application Support 目录下权限 0600 的文件里，不进入代码、SQLite 或 UserDefaults。")
+            RevealableAPIKeyField(title: "API Key", prompt: "必填", text: $apiKey, revealed: $revealAPIKey)
+            Text("语音转文字（qwen3-asr-flash-filetrans）始终使用这个 Key；下方选择内置模型或百炼搜索时，也用它调用。")
                 .font(.caption).foregroundStyle(.secondary)
         } header: {
-            Text("音频转写")
+            Text("阿里云百炼")
         }
+        .disabled(isSaving)
 
-        modelConfigurationSection
+        modelSection
             .disabled(isSaving)
 
-        searchServiceSection
-
-        Section {
-            HStack {
-                Spacer()
-                Button { Task { await save() } } label: {
-                    PrimaryActionLabel(
-                        phase: savePhase,
-                        title: savePhase == .submitting ? "正在保存" : savePhase == .success ? "已保存" : "保存连接配置"
-                    )
-                }
-                .primaryActionStyle(phase: savePhase)
-                .disabled(savePhase != .idle)
-            }
-        }
-
-        if !message.isEmpty {
-            InkLabel(message.localizedDisplay(for: appLanguage), kind: messageIsError ? .problem : .success)
-                .feedbackStyle(isError: messageIsError)
-                .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.messageOffset))
-        }
+        searchSection
     }
 
     /// A successful save reloads the stored fields, which would drop anything
     /// typed while it ran, so the fields wait for it.
     private var isSaving: Bool { savePhase == .submitting }
 
-    private var savedSearchProvider: SearchProvider {
-        state.hasFirecrawlAPIKey ? .firecrawl : .bailian
-    }
-
-    private var unsavedSearchNote: String? {
-        if clearFirecrawlAPIKey { return "未保存：保存后改用百炼搜索" }
-        if !firecrawlAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "未保存：保存后改用 Firecrawl"
-        }
-        return nil
-    }
-
-    @ViewBuilder
-    private var searchServiceSection: some View {
+    private var modelSection: some View {
         Section {
-            Text(
-                (savedSearchProvider == .firecrawl ? "当前生效：Firecrawl" : "当前生效：百炼搜索")
-                    .localizedDisplay(for: appLanguage)
-            )
-            .font(.callout)
-            Text("未配置 Firecrawl 时生效百炼原生搜索，固定使用 deepseek-v4-flash-0731，不使用自定义整理模型；配置后生效 Firecrawl Search/Scrape。失败不会静默切换。")
-                .font(.caption).foregroundStyle(.secondary)
-            RevealableAPIKeyField(
-                title: "Firecrawl API Key",
-                prompt: "未保存输入；留空保持已保存服务",
-                text: $firecrawlAPIKey,
-                revealed: $revealFirecrawlAPIKey,
-                onTextChange: { newValue in
-                    // Blank input keeps the saved key, so it cannot undo removing it.
-                    if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { clearFirecrawlAPIKey = false }
+            GlassSegmentedControl(values: [false, true], selection: $usesCustomModel) { custom in
+                Text((custom ? "自定义" : "内置").localizedDisplay(for: appLanguage))
+            }
+            .accessibilityLabel("整理模型".localizedDisplay(for: appLanguage))
+            if usesCustomModel {
+                Picker("请求格式", selection: $ingestionRequestFormat) {
+                    ForEach(ModelRequestFormat.allCases, id: \.self) { format in
+                        Text(format.label.localizedDisplay(for: appLanguage)).tag(format)
+                    }
                 }
-            )
+                .pickerStyle(.menu)
+                TextField(
+                    "接口地址",
+                    text: $ingestionBaseURL,
+                    prompt: Text(ingestionRequestFormat.baseURLPlaceholder.localizedDisplay(for: appLanguage))
+                )
+                .textContentType(.URL)
+                RevealableAPIKeyField(title: "API Key", prompt: "必填", text: $ingestionAPIKey, revealed: $revealIngestionAPIKey)
+                TextField("模型名", text: $ingestionModel, prompt: Text("必填".localizedDisplay(for: appLanguage)))
+                Text("四项都要填写，远程地址须使用 HTTPS。撰写笔记、选择分类和判断核实证据都改由这个模型完成；联网搜索仍由下方的服务执行。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("用上方的百炼 Key 调用 deepseek-v4-flash-0731，负责撰写笔记、选择分类和判断核实证据。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !usesCustomModel, stored?.ingestionModel != nil {
+                pendingNote("保存后改回内置模型，并删除已保存的自定义连接。")
+            }
+        } header: {
+            Text("整理模型")
+        }
+    }
+
+    private var searchSection: some View {
+        Section {
+            GlassSegmentedControl(values: SearchProvider.allCases, selection: $searchProvider) { provider in
+                Text(provider.label.localizedDisplay(for: appLanguage))
+            }
+            .accessibilityLabel("联网搜索".localizedDisplay(for: appLanguage))
             .disabled(isSaving)
-            if let note = unsavedSearchNote {
-                Text(note.localizedDisplay(for: appLanguage))
-                    .font(.caption)
-                    .foregroundStyle(Theme.warning)
+            if searchProvider == .firecrawl {
+                RevealableAPIKeyField(title: "Firecrawl API Key", prompt: "必填", text: $firecrawlAPIKey, revealed: $revealFirecrawlAPIKey)
+                    .disabled(isSaving)
+                Text("由 Firecrawl 搜索并读取网页。Firecrawl 出错时不会改用百炼搜索。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("用上方的百炼 Key，由 deepseek-v4-flash-0731 联网搜索，不经过自定义整理模型。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                Button("清除已保存的 Firecrawl Key") {
-                    firecrawlAPIKey = ""
-                    revealFirecrawlAPIKey = true
-                    clearFirecrawlAPIKey = true
-                }
-                .disabled(isSaving || (!state.hasFirecrawlAPIKey && !clearFirecrawlAPIKey))
-                Spacer()
+            if let note = searchChangeNote {
+                pendingNote(note)
             }
-            HStack {
-                searchTestButton(.bailian, title: "测试百炼搜索")
-                searchTestButton(.firecrawl, title: "测试 Firecrawl")
+            Button {
+                Task { await testSearch() }
+            } label: {
+                BusyLabel(title: "测试连接", busy: testingProvider != nil)
             }
-            if firecrawlTestNeedsSave {
-                Text("先保存再测试：测试 Firecrawl 只使用已保存的 Key。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .disabled(testingProvider != nil || savePhase != .idle || searchChangeNote != nil)
+            .help((searchChangeNote == nil ? "用已保存的配置试搜一次" : "测试只使用已保存的配置，请先保存").localizedDisplay(for: appLanguage))
             if let result = searchTestResult {
                 InkLabel(searchTestSummary(result).localizedDisplay(for: appLanguage), kind: result.ok ? .success : .problem)
                     .feedbackStyle(isError: !result.ok)
             }
         } header: {
-            Text("搜索服务")
+            Text("联网搜索")
+        } footer: {
+            saveFooter
         }
     }
 
-    private func searchTestButton(_ provider: SearchProvider, title: String) -> some View {
-        Button {
-            Task { await testSearch(provider) }
-        } label: {
-            BusyLabel(title: title, busy: testingProvider == provider)
+    /// One save for the whole page, under its last section.
+    private var saveFooter: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("所有 Key 只保存在这台 Mac 上，仅当前用户可读。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { Task { await save() } } label: {
+                    PrimaryActionLabel(
+                        phase: savePhase,
+                        title: savePhase == .submitting ? "正在保存" : savePhase == .success ? "已保存" : "保存"
+                    )
+                }
+                .primaryActionStyle(phase: savePhase)
+                .disabled(savePhase != .idle)
+            }
+            if !message.isEmpty {
+                InkLabel(message.localizedDisplay(for: appLanguage), kind: messageIsError ? .problem : .success)
+                    .feedbackStyle(isError: messageIsError)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.messageOffset))
+            }
         }
-        .disabled(testingProvider != nil || savePhase != .idle || (provider == .firecrawl && firecrawlTestNeedsSave))
+        .padding(.top, 4)
     }
 
-    /// The worker only holds the saved Key, so typed or cleared input is
-    /// saved before it can be tested.
-    private var firecrawlTestNeedsSave: Bool {
-        clearFirecrawlAPIKey || !firecrawlAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private func pendingNote(_ text: String) -> some View {
+        Text(text.localizedDisplay(for: appLanguage))
+            .font(.caption)
+            .foregroundStyle(Theme.warning)
+    }
+
+    private var savedSearchProvider: SearchProvider {
+        (stored?.firecrawlAPIKey ?? "").isEmpty ? .bailian : .firecrawl
+    }
+
+    /// The worker only holds what is saved, so a pending change also holds
+    /// back the connection test.
+    private var searchChangeNote: String? {
+        switch (searchProvider, savedSearchProvider) {
+        case (.bailian, .firecrawl): return "保存后改用百炼搜索，并删除已保存的 Firecrawl Key。"
+        case (.firecrawl, .bailian): return "保存后改用 Firecrawl。"
+        case (.firecrawl, .firecrawl) where trimmed(firecrawlAPIKey) != stored?.firecrawlAPIKey:
+            return "保存后使用新的 Firecrawl Key。"
+        default: return nil
+        }
+    }
+
+    private func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func searchTestSummary(_ result: SearchTestResult) -> String {
@@ -280,18 +302,10 @@ private struct SettingsAPIPage: View {
         return "\(name) \(status)：\(result.message)"
     }
 
-    private func testSearch(_ provider: SearchProvider) async {
+    private func testSearch() async {
         guard testingProvider == nil else { return }
-        if provider == .firecrawl, !state.hasFirecrawlAPIKey {
-            searchTestResult = SearchTestResult(
-                ok: false,
-                provider: provider.rawValue,
-                message: "请先填写 Firecrawl API Key"
-            )
-            return
-        }
-        testingProvider = provider
-        searchTestResult = await state.testSearch(provider: provider)
+        testingProvider = searchProvider
+        searchTestResult = await state.testSearch(provider: searchProvider)
         testingProvider = nil
     }
 
@@ -300,22 +314,15 @@ private struct SettingsAPIPage: View {
         savePhase = .submitting
         let success: Bool
         do {
-            let ingestion: CustomModelConfiguration?
-            do {
-                ingestion = try ModelConfigurationInput.resolve(
-                    baseURL: ingestionBaseURL,
-                    apiKey: ingestionAPIKey,
-                    requestFormat: ingestionRequestFormat,
-                    model: ingestionModel
-                )
-            } catch {
-                throw ModelSettingsError(role: "整理模型", underlying: error)
+            let ingestion = try customModelToSave()
+            if searchProvider == .firecrawl, trimmed(firecrawlAPIKey).isEmpty {
+                throw MessageError.message("请先填写 Firecrawl API Key")
             }
             success = await state.saveSettings(
                 apiKey: apiKey,
                 ingestionModel: ingestion,
-                firecrawlAPIKey: firecrawlAPIKey,
-                clearFirecrawlAPIKey: clearFirecrawlAPIKey
+                firecrawlAPIKey: searchProvider == .firecrawl ? firecrawlAPIKey : "",
+                clearFirecrawlAPIKey: searchProvider == .bailian
             )
         } catch {
             state.show(error.localizedDescription)
@@ -330,8 +337,22 @@ private struct SettingsAPIPage: View {
         report()
     }
 
+    private func customModelToSave() throws -> CustomModelConfiguration? {
+        guard usesCustomModel else { return nil }
+        do {
+            guard let model = try ModelConfigurationInput.resolve(
+                baseURL: ingestionBaseURL,
+                apiKey: ingestionAPIKey,
+                requestFormat: ingestionRequestFormat,
+                model: ingestionModel
+            ) else { throw CredentialError.incompleteModelConfiguration }
+            return model
+        } catch {
+            throw ModelSettingsError(role: "整理模型", underlying: error)
+        }
+    }
+
     private func loadStoredFields() {
-        let stored: StoredCredentials?
         do {
             stored = try state.storedCredentials()
         } catch {
@@ -340,60 +361,25 @@ private struct SettingsAPIPage: View {
             state.show(error.localizedDescription)
             return
         }
-        guard let stored else { return }
+        guard let stored else {
+            revealAPIKey = true
+            return
+        }
         apiKey = stored.apiKey
+        usesCustomModel = stored.ingestionModel != nil
         ingestionBaseURL = stored.ingestionModel?.baseURL ?? ""
         ingestionAPIKey = stored.ingestionModel?.apiKey ?? ""
         ingestionRequestFormat = stored.ingestionModel?.requestFormat ?? .dashscope
         ingestionModel = stored.ingestionModel?.model ?? ""
-        firecrawlAPIKey = ""
-        clearFirecrawlAPIKey = false
-        revealFirecrawlAPIKey = true
+        searchProvider = savedSearchProvider
+        firecrawlAPIKey = stored.firecrawlAPIKey
+        revealAPIKey = apiKey.isEmpty
+        revealFirecrawlAPIKey = firecrawlAPIKey.isEmpty
     }
 
     private func report() {
         message = state.banner?.message ?? ""
         messageIsError = state.banner?.kind == .error
-    }
-
-    private var modelConfigurationSection: some View {
-        Section {
-            TextField(
-                "自定义 URL",
-                text: $ingestionBaseURL,
-                prompt: Text(ingestionRequestFormat.baseURLPlaceholder.localizedDisplay(for: appLanguage))
-            )
-                .textContentType(.URL)
-            RevealableAPIKeyField(
-                title: "自定义 API Key",
-                prompt: "默认：阿里云百炼 API Key",
-                text: $ingestionAPIKey,
-                revealed: $revealIngestionAPIKey
-            )
-            Picker("请求格式", selection: $ingestionRequestFormat) {
-                ForEach(ModelRequestFormat.allCases, id: \.self) { format in
-                    Text(format.label.localizedDisplay(for: appLanguage)).tag(format)
-                }
-            }
-            .pickerStyle(.menu)
-            TextField(
-                "模型名",
-                text: $ingestionModel,
-                prompt: Text("默认：".localizedDisplay(for: appLanguage) + "deepseek-v4-flash-0731")
-            )
-            Text("此模型用于整理与分类；联网核实使用下方配置的搜索服务。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(
-                "全部留空时，默认通过阿里云百炼 API 调用 DeepSeek V4 Flash 进行整理、分类与证据判断。".localizedDisplay(for: appLanguage)
-                    + " "
-                    + "如使用自定义模型，须同时填写 URL、API Key 和模型名。".localizedDisplay(for: appLanguage)
-            )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("整理模型".localizedDisplay(for: appLanguage))
-        }
     }
 }
 
@@ -474,31 +460,73 @@ private struct SettingsGeneralPage: View {
         }
 
         Section {
-            LabeledContent {
-                GlassSegmentedControl(
-                    values: [DownloadMethod.ytDlp, DownloadMethod.anonymousBrowser],
-                    selection: downloadMethodBinding,
-                    equalWidths: false
-                ) { method in
-                    Text((method == .ytDlp ? "yt-dlp" : "匿名 Chrome").localizedDisplay(for: appLanguage))
-                }
-                .accessibilityLabel("视频下载方式".localizedDisplay(for: appLanguage))
-            } label: {
-                Text("视频下载方式".localizedDisplay(for: appLanguage))
+            GlassSegmentedControl(
+                values: TranscriptionEngine.allCases,
+                selection: transcriptionEngineBinding,
+                equalWidths: false
+            ) { engine in
+                Text(engine.settingsTitle.localizedDisplay(for: appLanguage))
             }
-            Toggle("失败时尝试另一种方式", isOn: downloadFallbackBinding)
-            Text("所选方式始终优先。关闭后，失败不再改用另一种方式。")
+            .accessibilityLabel("转写方式".localizedDisplay(for: appLanguage))
+            Text(state.transcriptionEngine.settingsDetail.localizedDisplay(for: appLanguage))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            switch state.transcriptionEngine {
+            case .qwen3: localSpeechModelRow
+            case .apple where state.health?.localSpeech.apple == false:
+                Text("App 缺少 Apple 语音识别组件，请重新安装 Tidemark。".localizedDisplay(for: appLanguage))
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+            default: EmptyView()
+            }
+        } header: {
+            Text("语音转写".localizedDisplay(for: appLanguage))
+        } footer: {
+            Text("视频带有作者上传、与视频语言相同的字幕时（常见于 YouTube），直接用字幕，不再转写。".localizedDisplay(for: appLanguage))
+        }
+
+        Section {
+            Toggle(isOn: videoUnderstandingBinding) {
+                Text("理解视频画面".localizedDisplay(for: appLanguage))
+                Text("转写之后，先在本机把视频切成镜头，再让百炼视觉模型浏览缩略图、细看有内容的镜头（幻灯片、代码、表格、图表、操作步骤），把读到的内容按时间并入字幕再写笔记。画面只是有人在说话时，浏览一遍就停。".localizedDisplay(for: appLanguage))
+            }
+            Text("开启后会额外下载视频画面（最高 720p），每条多花几分钟和一些 tokens，缩略图和截图会发给阿里云百炼。只对开启后提交的链接生效；关闭时只根据视频里说的话整理，和以前一样。".localizedDisplay(for: appLanguage))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let model = state.health?.visionModel {
+                Text("视觉模型：\(model)".localizedDisplay(for: appLanguage))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("视频理解".localizedDisplay(for: appLanguage))
         }
     }
 
-    private var downloadMethodBinding: Binding<DownloadMethod> {
-        stateBinding({ state.downloadMethod }, update: { await state.updateDownloadMethod($0) })
+    /// The model is optional: without it this engine is simply unavailable.
+    private var localSpeechModelRow: some View {
+        let installed = state.health?.localSpeech.qwen3 == true
+        return LabeledContent {
+            HStack {
+                if !installed {
+                    Button("下载模型…".localizedDisplay(for: appLanguage)) { state.installLocalSpeechModel() }
+                }
+                Button("重新检查".localizedDisplay(for: appLanguage)) { Task { await state.refreshHealth() } }
+            }
+        } label: {
+            Text((installed ? "Qwen3-ASR 模型已安装" : "Qwen3-ASR 模型未安装").localizedDisplay(for: appLanguage))
+            Text("约 880 MB，在 Terminal 中下载并校验。不想下载就不用选这一项，云端和 Apple 转写照常可用。".localizedDisplay(for: appLanguage))
+        }
     }
 
-    private var downloadFallbackBinding: Binding<Bool> {
-        stateBinding({ state.downloadFallbackEnabled }, update: { await state.updateDownloadFallbackEnabled($0) })
+    private var transcriptionEngineBinding: Binding<TranscriptionEngine> {
+        stateBinding({ state.transcriptionEngine }, update: { await state.updateTranscriptionEngine($0) })
+    }
+
+    private var videoUnderstandingBinding: Binding<Bool> {
+        stateBinding({ state.videoUnderstandingEnabled }, update: { await state.updateVideoUnderstandingEnabled($0) })
     }
 
     private var solidnessValueLabel: String { "\(percent(solidness))% 实色" }
@@ -533,33 +561,38 @@ private struct SettingsWorkspacePage: View {
         workspaceSection
 
         Section {
-            Toggle("使用本地索引关联笔记", isOn: metadataContextBinding)
-                .disabled(state.activeWorkspace == nil)
-            Text("最多向整理模型发送 5 篇相关笔记的标题和相对路径，不发送正文。")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("参考相关笔记正文（最多 5 篇、总计 6,000 字）", isOn: cloudContextBinding)
-                .disabled(state.activeWorkspace == nil || !(state.activeWorkspace?.metadataContextEnabled ?? false))
-            Text("联网搜索不会收到 Vault 片段；仅本应用生成的笔记可由你确认后移动。")
-                .font(.caption).foregroundStyle(.secondary)
+            Toggle(isOn: metadataContextBinding) {
+                Text("链接相关的已有笔记".localizedDisplay(for: appLanguage))
+                Text("在本机为知识库建索引。写新笔记时找出最多 5 篇相关笔记，把标题和相对路径发给整理模型，用来在新笔记里链接它们；不发送正文。".localizedDisplay(for: appLanguage))
+            }
+            .disabled(state.activeWorkspace == nil)
+            Toggle(isOn: cloudContextBinding) {
+                Text("同时发送相关笔记的正文摘录".localizedDisplay(for: appLanguage))
+                Text("每篇最多 1,200 字、合计最多 6,000 字，只发给整理模型，联网搜索收不到。".localizedDisplay(for: appLanguage))
+            }
+            .disabled(state.activeWorkspace == nil || !(state.activeWorkspace?.metadataContextEnabled ?? false))
         } header: {
-            Text("Vault 上下文")
+            Text("关联已有笔记")
         }
 
         Section {
-            Toggle("在笔记中保留 evidence", isOn: noteEvidenceBinding)
-            Text("关闭后，新写入的笔记不含 evidence 元数据；核实、来源和质量提示不受影响，也不改写已保存笔记。")
-                .font(.caption).foregroundStyle(.secondary)
+            Toggle(isOn: noteEvidenceBinding) {
+                Text("在笔记属性中记录核实证据（evidence）".localizedDisplay(for: appLanguage))
+                Text("列出联网核实查到的来源与结论。关闭后新笔记不写这一项；source、正文和质量提示照常保留，已保存的笔记不会改动。".localizedDisplay(for: appLanguage))
+            }
+        } header: {
+            Text("笔记内容")
         }
 
         if state.activeWorkspace != nil {
             Section {
-                Button("首次启动引导") {
+                Button("重新运行设置引导") {
                     state.settingsPresented = false
                     state.repairActiveWorkspace()
                 }
                 .disabled(!state.canBeginSetupFlow)
             } footer: {
-                Text("进入完整设置页。可随时返回工作台；已有工作区不会被自动改动。")
+                Text("重新检查本地依赖、知识库和 API Key。可随时返回工作台，不会自动改动已有工作区。")
             }
         }
     }
@@ -639,11 +672,12 @@ private struct SettingsWorkspacePage: View {
                     .disabled(state.activeWorkspace == nil)
                 Button("完整重建索引") { Task { await state.rebuildActiveVaultIndex() } }
                     .disabled(state.activeWorkspace?.vaultIndexEnabled != true)
+                Spacer()
+                Button("添加工作区…") { state.settingsPresented = false; state.beginAddingWorkspace() }
+                    .disabled(state.activeWorkspace == nil || !state.canBeginSetupFlow)
             }
-            Button("添加工作区…") { state.settingsPresented = false; state.beginAddingWorkspace() }
-                .disabled(state.activeWorkspace == nil || !state.canBeginSetupFlow)
         } header: {
-            Label("Obsidian 工作区", systemImage: "folder")
+            Text("Obsidian 工作区")
         }
     }
 }
@@ -703,6 +737,24 @@ private struct WindowBackdropSliderRow: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)
+        }
+    }
+}
+
+private extension TranscriptionEngine {
+    var settingsTitle: String {
+        switch self {
+        case .cloud: "云端百炼"
+        case .qwen3: "本机 Qwen3-ASR"
+        case .apple: "本机 Apple"
+        }
+    }
+
+    var settingsDetail: String {
+        switch self {
+        case .cloud: "音频上传到阿里云百炼，用 qwen3-asr-flash-filetrans 转写，按音频时长计费。"
+        case .qwen3: "在这台 Mac 上用 Qwen3-ASR 转写，音频不离开本机，不产生转写费用；速度取决于 CPU。"
+        case .apple: "用 macOS 自带的语音识别在本机转写，音频不离开本机，不用下载 Tidemark 的模型；首次转写某种语言时，macOS 可能自行下载该语言的语音资源。"
         }
     }
 }

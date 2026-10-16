@@ -21,6 +21,7 @@ export TIDEMARK_TEST_MODE=1
 export TIDEMARK_TEST_ROOT="$test_root"
 export TIDEMARK_DATA_DIR="$test_data_dir"
 export TIDEMARK_VAULT_PATH="$test_vault"
+export TIDEMARK_MODELS_DIR="$test_root/models"
 # Isolation is TEST_MODE + TEST_ROOT plus this network guard.
 export TIDEMARK_DISABLE_NETWORK=1
 export PYTHONPYCACHEPREFIX="$test_root/pycache"
