@@ -128,7 +128,8 @@ def test_check_worktree_allows_documented_test_keys_and_catches_trailing_space(
 def test_verify_zsh_fails_closed_without_venv(tmp_path: Path) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
-    shutil.copy2(ROOT / "scripts/verify.zsh", scripts / "verify.zsh")
+    for name in ("verify.zsh", "test_backend.zsh"):
+        shutil.copy2(ROOT / "scripts" / name, scripts / name)
     (tmp_path / "backend").mkdir()
     result = subprocess.run(
         ["zsh", str(scripts / "verify.zsh")],
@@ -138,6 +139,35 @@ def test_verify_zsh_fails_closed_without_venv(tmp_path: Path) -> None:
     )
     assert result.returncode == 1
     assert "backend/.venv" in result.stderr
+
+
+def test_backend_test_script_runs_only_pytest_in_a_removed_isolated_root(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy2(ROOT / "scripts/test_backend.zsh", scripts / "test_backend.zsh")
+    python = tmp_path / "backend/.venv/bin/python"
+    python.parent.mkdir(parents=True)
+    record = tmp_path / "calls.txt"
+    python.write_text(
+        "#!/bin/zsh\n"
+        f'print -r -- "$TIDEMARK_TEST_ROOT|$TIDEMARK_TEST_MODE|$TIDEMARK_DISABLE_NETWORK|$PYTHONPYCACHEPREFIX|$*" >> "{record}"\n'
+        '[[ -d "$TIDEMARK_DATA_DIR" && -d "$TIDEMARK_VAULT_PATH/.obsidian" && -d "$TIDEMARK_VAULT_PATH/待归类" ]]\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    result = subprocess.run(
+        ["zsh", str(scripts / "test_backend.zsh"), "tests/test_video_downloader.py", "-k", "cache"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    (call,) = record.read_text(encoding="utf-8").splitlines()
+    root, mode, network, pycache, arguments = call.split("|")
+    assert (mode, network) == ("1", "1")
+    assert pycache.startswith(root)
+    assert arguments.startswith("-m pytest") and arguments.endswith("tests/test_video_downloader.py -k cache")
+    assert not Path(root).exists()
 
 
 def test_swift_source_gate_fails_closed_when_grep_errors(tmp_path: Path) -> None:

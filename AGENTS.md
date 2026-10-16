@@ -25,30 +25,31 @@
 - 文件操作校验 Vault 边界，不跟随符号链接。隐藏目录和保留目录（含 `Clippings`）不可写。
 - 索引元数据与正文摘录分开授权，都不进联网搜索。换搜索服务不扩大发送范围。
 - API Key 不进命令行、环境变量、日志或 worker 磁盘，只经 stdin 进内存。日志不含 Key、笔记正文、转录、完整提示词或私人绝对路径。
+- 运行时文件只落在 `~/Library/Application Support/<bundle-id>/`、`~/Library/Logs/<bundle-id>/`、用户的 Vault 和用完即删的临时目录，这是 [PRIVACY.md](PRIVACY.md) 的承诺。引入或升级会写缓存的库和工具时，关掉默认缓存或改到这些目录（现有做法：yt-dlp 的 `cachedir`、`run.py` 设的 `DENO_DIR`、安装器的 `pip --no-cache-dir`）。App 包内不写，`__pycache__` 会破坏签名。
 - 本地 API 只听 loopback，并校验会话令牌与 worker 身份。App 只停自己启动的 worker。
 - “未核实”只给联网搜过且被来源否定的外部说法。个人自述（含自报数字）、没搜、没搜到或证据不足都不标；写作模型自加的标记不算。
 - 测试只用唯一临时目录和 fake，不碰真实 Vault、凭证、Keychain、浏览器 Profile 或系统依赖，不调真实外部服务。真实服务评估须用户另行确认样本、数据范围与费用，结果不能当回归。
-- 不提交运行数据、`.venv`、SQLite、媒体、日志、凭证或私人路径。个人状态放已忽略的 `.claude/`、`.local-dev/` 或 `AGENTS.local.md`。
+- 不提交运行数据、`.venv`、SQLite、媒体、日志、凭证或私人路径；`scripts/check_worktree.py` 拦截前几类和疑似 Key，私人路径要自己查。个人状态放已忽略的 `.claude/`、`.local-dev/` 或 `AGENTS.local.md`；只给自己用的 agent 指令放同样已忽略的 `CLAUDE.local.md`，Claude Code 会自动读取它。
 
 ## 验证
 
-纯文档只做 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口) 的文档项。改代码、提示词、依赖或构建脚本时，先跑定向测试，再跑 `scripts/verify.zsh`。只改 Swift 时先跑 `scripts/test_swift_contracts.zsh`，再跑同一条全量验收。汇报实际跑过的检查；fake 通过不等于真实模型或搜索已验证。
+纯文档只做 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口) 的文档项。改代码、提示词、依赖或构建脚本时，先跑定向测试（Python 用 `scripts/test_backend.zsh <测试文件>`，Swift 用 `scripts/test_swift_contracts.zsh`），交付前再跑一次 `scripts/verify.zsh`；它会重建并替换 `dist/Tidemark.app`。汇报实际跑过的检查；fake 通过不等于真实模型或搜索已验证。
 
 ## 容易踩的坑
 
 - HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`、`Research.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
 - 升级不能让用户丢数据。改落盘格式时把旧数据升级到新格式，升级逻辑集中在一处，不在各个读取点散落默认值、回退或兼容分支（以前就是这样变臃肿的）：
-  - 任务库：升 `database.py` 的 `SCHEMA_VERSION`（现在是 4），在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时怎么升级、何时拒绝打开见 [ARCHITECTURE.md](ARCHITECTURE.md#运行数据与发行边界)。
+  - 任务库：升 `database.py` 的 `SCHEMA_VERSION`，在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时怎么升级、何时拒绝打开见 [ARCHITECTURE.md](ARCHITECTURE.md#运行数据与发行边界)。
   - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
   - `workspace.json`（`schema_version` 1）、`credentials.json`、`profiles.json` 目前没有升级步骤。新增字段写成可选；Swift 合成的 Codable 解码不用属性默认值，非可选的新字段会让旧文件解码失败。其他格式变化在读取该文件的那一处加版本判断和升级步骤，带测试。
   - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
-- `Database.initialize` 在建表和写入分类之后才写版本号，所以“有表但版本为 0”是首次初始化中途停下，不是异常。
-- 定向跑 pytest 要带隔离环境变量，见 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口)。
-- 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`；颜色和动效放 `Theme.swift`。
+- 不要直接调用 pytest，用 `scripts/test_backend.zsh`：直接跑时 `test_guard` 会让启动 worker 的测试失败，还会在仓库里留下 `__pycache__` 和 `.pytest_cache`。
+- Swift 测试文件由 `scripts/test_swift_contracts.zsh` 用 `swiftc` 直接编译，不属于 Package target；编辑器在 `macos/Tests` 里报的找不到符号不算数，以脚本结果为准。
+- 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；颜色和动效放 `Theme.swift`。
+- 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `ClaudeComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。
-- App 包运行时不能写。`__pycache__` 会破坏签名；包内不放 agent 文档或 `.local-dev`。
 - 状态转换只在 `pipeline.py`、`job_processor.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新。
 - `backend/requirements.lock` 与 `backend/requirements.runtime.lock` 一起更新。
 - 用户可见变化写入 [CHANGELOG.md](CHANGELOG.md) 未发布段：写成能力说明，同一功能并进原条目。

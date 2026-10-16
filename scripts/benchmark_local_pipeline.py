@@ -1,4 +1,4 @@
-"""Bounded synthetic performance probe, invoked only by verify.zsh in test mode."""
+"""Bounded synthetic performance probe, invoked only by test_backend.zsh in test mode."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -27,7 +27,7 @@ def median_ms(action):
 
 def main():
     if os.environ.get("TIDEMARK_TEST_MODE") != "1":
-        raise RuntimeError("性能探针只允许通过 scripts/verify.zsh 在隔离测试中执行")
+        raise RuntimeError("性能探针只允许通过 scripts/test_backend.zsh 在隔离测试中执行")
     with tempfile.TemporaryDirectory(dir=os.environ["TIDEMARK_TEST_ROOT"], prefix="benchmark-") as name:
         root = Path(name)
         require_isolated_path(root)

@@ -500,7 +500,7 @@ def test_database_with_version_zero_and_some_current_tables_is_completed(tmp_pat
 
 def test_database_with_version_zero_and_older_tables_refuses_to_open(tmp_path: Path) -> None:
     # Version 0 with tables means a first start stopped before stamping the
-    # version (see AGENTS.md); it is completed only if the tables are current.
+    # version (see Database.initialize); it is completed only if the tables are current.
     import sqlite3
 
     from app.database import Database
