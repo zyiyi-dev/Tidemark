@@ -7,6 +7,7 @@ import SwiftUI
 @main
 private struct ContractTests {
     static func main() async throws {
+        try testDefaultSessionKeepsRepliesOffDisk()
         try testFragmentedSSE()
         try testMultipleDataLines()
         try testMenuBarDisplayRequestsWaitUntilTrackingEnds()

@@ -39,7 +39,15 @@ actor APIClient {
     private var sessionToken = ""
     private var startupProofSecret = ""
 
-    init(session: URLSession = .shared) { self.session = session }
+    init(session: URLSession = APIClient.uncachedSession()) { self.session = session }
+
+    /// Replies carry job lists and drafts, and the worker's port changes with
+    /// every launch, so a cache on disk would only pile up copies of them.
+    static func uncachedSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }
 
     func configure(baseURL: URL, sessionToken: String, startupProofSecret: String = "") {
         self.baseURL = baseURL

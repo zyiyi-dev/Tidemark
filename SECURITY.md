@@ -5,7 +5,7 @@
 保护目标是凭证不泄露、本地服务身份可验证、文件操作不损坏用户数据、日志不暴露私人内容。当前保护机制与操作范围：
 
 - 阿里云百炼、自定义模型及 Firecrawl 的 API Key 保存在 `~/Library/Application Support/<bundle-id>/credentials.json`，权限 `0600`，仅当前 macOS 用户可读；Python 只持有父进程通过一次性 stdin 管道传入的内存副本；本地 HTTP 接口不接收任何 Key，连接测试也只测已保存、经 stdin 注入的 Key。
-- 本地 API 仅监听随机 loopback 端口并要求高熵会话令牌；客户端用 HMAC 启动证明确认服务身份，拒绝复用端口上的其他进程。
+- 本地 API 仅监听随机 loopback 端口并要求高熵会话令牌；客户端用 HMAC 启动证明确认服务身份，拒绝复用端口上的其他进程。客户端的接口回复不写入磁盘缓存或持久 cookie。
 - Vault 选择和依赖检测不写入 Vault。启动 worker 时会补建此前已经用户确认、但创建尚未完成的分类目录。
 - 只有成功任务记录指向的笔记允许用户显式移动；来源与目标均校验 Vault 边界，不覆盖或合并已有文件，也不改写正文。实现及异常恢复边界见 [ARCHITECTURE.md](ARCHITECTURE.md#vault-与移动)。
 - 不扫描浏览器 Profile/Cookie，不写 `Clippings`，不跟随 Vault 内符号链接。符号链接在校验时拒绝；同一 macOS 用户下并发运行的本机进程在校验与读写、移动之间把目录换成符号链接，不在防护范围内。

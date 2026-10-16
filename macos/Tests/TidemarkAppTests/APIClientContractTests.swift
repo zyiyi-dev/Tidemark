@@ -4,6 +4,14 @@ import Darwin
 import Foundation
 import SwiftUI
 
+/// Worker replies hold job lists and drafts; none of them may land in
+/// ~/Library/Caches or a cookie store that outlives the App.
+func testDefaultSessionKeepsRepliesOffDisk() throws {
+    let configuration = APIClient.uncachedSession().configuration
+    try expect(configuration.urlCache == nil, "接口回复不得写入 URL 缓存")
+    try expect(configuration.httpCookieStorage !== HTTPCookieStorage.shared, "接口会话不得使用持久的共享 cookie 存储")
+}
+
 func testFragmentedSSE() throws {
     var parser = SSEParser()
     let chunks = [
