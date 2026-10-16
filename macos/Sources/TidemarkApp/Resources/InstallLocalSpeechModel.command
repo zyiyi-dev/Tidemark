@@ -43,7 +43,7 @@ if [[ -L "$models_dir" || -L "$target_dir" ]]; then
   exit 1
 fi
 if complete_model "$target_dir"; then
-  print "模型已经安装好了。请返回 Tidemark 点击“重新检查”。"
+  print "模型已经安装好了。请返回 Tidemark，点模型旁边的 ↻ 重新检查。"
   exit 0
 fi
 
@@ -70,4 +70,4 @@ fi
 # A partial earlier attempt is replaced as a whole; the new copy lands in one rename.
 if [[ -e "$target_dir" ]]; then /bin/mv "$target_dir" "$staging_dir/previous"; fi
 /bin/mv "$extracted" "$target_dir"
-print "模型安装完成。请返回 Tidemark 点击“重新检查”。"
+print "模型安装完成。请返回 Tidemark，点模型旁边的 ↻ 重新检查。"

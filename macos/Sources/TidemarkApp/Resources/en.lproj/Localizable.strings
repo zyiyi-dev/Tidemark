@@ -184,11 +184,12 @@
 "音频上传到阿里云百炼，用 qwen3-asr-flash-filetrans 转写，按音频时长计费。" = "Audio is uploaded to Alibaba Cloud Model Studio and transcribed by qwen3-asr-flash-filetrans, billed by audio length.";
 "在这台 Mac 上用 Qwen3-ASR 转写，音频不离开本机，不产生转写费用；速度取决于 CPU。" = "Transcribes with Qwen3-ASR on this Mac. The audio stays on your Mac and costs nothing to transcribe; speed depends on the CPU.";
 "用 macOS 自带的语音识别在本机转写，音频不离开本机，不用下载 Tidemark 的模型；首次转写某种语言时，macOS 可能自行下载该语言的语音资源。" = "Transcribes on this Mac with the speech recognition built into macOS. The audio stays on your Mac and no Tidemark model is needed; the first time a language is transcribed, macOS may download its speech assets.";
-"Qwen3-ASR 模型已安装" = "Qwen3-ASR Model Installed";
-"Qwen3-ASR 模型未安装" = "Qwen3-ASR Model Not Installed";
-"约 880 MB，在 Terminal 中下载并校验。不想下载就不用选这一项，云端和 Apple 转写照常可用。" = "About 880 MB, downloaded and verified in Terminal. If you'd rather not download it, don't choose this option; cloud and Apple transcription work without it.";
+"模型已就绪" = "Model Ready";
+"需要先下载模型" = "Download the Model First";
+"约 880 MB，只需下载一次。在 Terminal 中下载并校验，完成后点 ↻ 重新检查。" = "About 880 MB, downloaded once. Terminal downloads and verifies it; when it finishes, click ↻ to check again.";
 "下载模型…" = "Download Model…";
 "重新检查" = "Check Again";
+"正在检查模型" = "Checking the model";
 "App 缺少 Apple 语音识别组件，请重新安装 Tidemark。" = "The app is missing its Apple Speech component. Reinstall Tidemark.";
 "视频带有作者上传、与视频语言相同的字幕时（常见于 YouTube），直接用字幕，不再转写。" = "When a video has subtitles uploaded by its creator in the language it is spoken in (common on YouTube), they are used instead of transcribing.";
 "视频理解" = "Video Understanding";

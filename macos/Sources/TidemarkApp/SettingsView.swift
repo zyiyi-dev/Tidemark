@@ -157,7 +157,7 @@ private struct SettingsAPIPage: View {
             Text("语音转文字（qwen3-asr-flash-filetrans）始终使用这个 Key；下方选择内置模型或百炼搜索时，也用它调用。")
                 .font(.caption).foregroundStyle(.secondary)
         } header: {
-            Text("阿里云百炼")
+            SettingsSectionTitle(title: "阿里云百炼")
         }
         .disabled(isSaving)
 
@@ -202,7 +202,7 @@ private struct SettingsAPIPage: View {
                 pendingNote("保存后改回内置模型，并删除已保存的自定义连接。")
             }
         } header: {
-            Text("整理模型")
+            SettingsSectionTitle(title: "整理模型")
         }
     }
 
@@ -237,7 +237,7 @@ private struct SettingsAPIPage: View {
                     .feedbackStyle(isError: !result.ok)
             }
         } header: {
-            Text("联网搜索")
+            SettingsSectionTitle(title: "联网搜索")
         } footer: {
             saveFooter
         }
@@ -270,7 +270,7 @@ private struct SettingsAPIPage: View {
     }
 
     private func pendingNote(_ text: String) -> some View {
-        Text(text.localizedDisplay(for: appLanguage))
+        InkLabel(text.localizedDisplay(for: appLanguage), kind: .problem, size: 13)
             .font(.caption)
             .foregroundStyle(Theme.warning)
     }
@@ -393,6 +393,8 @@ private struct SettingsGeneralPage: View {
     @Binding var solidness: Double
     @Binding var blur: Double
     @Binding var darkToneRawValue: String
+    @State private var checkingSpeechModel = false
+    @State private var speechModelChecks = 0
 
     var body: some View {
         Section {
@@ -404,7 +406,7 @@ private struct SettingsGeneralPage: View {
             }
             .accessibilityLabel("语言".localizedDisplay(for: appLanguage))
         } header: {
-            Text("语言".localizedDisplay(for: appLanguage))
+            SettingsSectionTitle(title: "语言")
         }
 
         Section {
@@ -456,7 +458,7 @@ private struct SettingsGeneralPage: View {
             // Reduce Transparency removes the backdrop, so there is nothing to blur.
             .disabled(reduceTransparency)
         } header: {
-            Text("外观".localizedDisplay(for: appLanguage))
+            SettingsSectionTitle(title: "外观")
         }
 
         Section {
@@ -475,13 +477,13 @@ private struct SettingsGeneralPage: View {
             switch state.transcriptionEngine {
             case .qwen3: localSpeechModelRow
             case .apple where state.health?.localSpeech.apple == false:
-                Text("App 缺少 Apple 语音识别组件，请重新安装 Tidemark。".localizedDisplay(for: appLanguage))
+                InkLabel("App 缺少 Apple 语音识别组件，请重新安装 Tidemark。".localizedDisplay(for: appLanguage), kind: .problem, size: 13)
                     .font(.caption)
                     .foregroundStyle(Theme.warning)
             default: EmptyView()
             }
         } header: {
-            Text("语音转写".localizedDisplay(for: appLanguage))
+            SettingsSectionTitle(title: "语音转写")
         } footer: {
             Text("视频带有作者上传、与视频语言相同的字幕时（常见于 YouTube），直接用字幕，不再转写。".localizedDisplay(for: appLanguage))
         }
@@ -501,23 +503,55 @@ private struct SettingsGeneralPage: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text("视频理解".localizedDisplay(for: appLanguage))
+            SettingsSectionTitle(title: "视频理解")
         }
     }
 
     /// The model is optional: without it this engine is simply unavailable.
+    /// Laid out like a local dependency row; every check redraws the mark,
+    /// so a check that changes nothing still shows it ran.
     private var localSpeechModelRow: some View {
         let installed = state.health?.localSpeech.qwen3 == true
-        return LabeledContent {
-            HStack {
+        return HStack(spacing: 9) {
+            InkGlyph(kind: installed ? .success : .problem, replay: speechModelChecks)
+                .id(installed)
+            VStack(alignment: .leading, spacing: 1) {
+                Text((installed ? "模型已就绪" : "需要先下载模型").localizedDisplay(for: appLanguage))
                 if !installed {
-                    Button("下载模型…".localizedDisplay(for: appLanguage)) { state.installLocalSpeechModel() }
+                    Text("约 880 MB，只需下载一次。在 Terminal 中下载并校验，完成后点 ↻ 重新检查。".localizedDisplay(for: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Button("重新检查".localizedDisplay(for: appLanguage)) { Task { await state.refreshHealth() } }
             }
-        } label: {
-            Text((installed ? "Qwen3-ASR 模型已安装" : "Qwen3-ASR 模型未安装").localizedDisplay(for: appLanguage))
-            Text("约 880 MB，在 Terminal 中下载并校验。不想下载就不用选这一项，云端和 Apple 转写照常可用。".localizedDisplay(for: appLanguage))
+            Spacer()
+            if !installed {
+                Button("下载模型…".localizedDisplay(for: appLanguage)) { state.installLocalSpeechModel() }
+                    .buttonStyle(InkButtonStyle())
+            }
+            if checkingSpeechModel {
+                InkSpinner()
+                    .frame(width: 14, height: 14)
+                    .frame(width: 24, height: 24)
+                    .accessibilityElement()
+                    .accessibilityLabel("正在检查模型".localizedDisplay(for: appLanguage))
+            } else {
+                Button {
+                    Task {
+                        checkingSpeechModel = true
+                        await state.refreshHealth()
+                        checkingSpeechModel = false
+                        speechModelChecks += 1
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
+                .help("重新检查".localizedDisplay(for: appLanguage))
+                .accessibilityLabel("重新检查".localizedDisplay(for: appLanguage))
+            }
         }
     }
 
@@ -572,7 +606,7 @@ private struct SettingsWorkspacePage: View {
             }
             .disabled(state.activeWorkspace == nil || !(state.activeWorkspace?.metadataContextEnabled ?? false))
         } header: {
-            Text("关联已有笔记")
+            SettingsSectionTitle(title: "关联已有笔记")
         }
 
         Section {
@@ -581,7 +615,7 @@ private struct SettingsWorkspacePage: View {
                 Text("列出联网核实查到的来源与结论。关闭后新笔记不写这一项；source、正文和质量提示照常保留，已保存的笔记不会改动。".localizedDisplay(for: appLanguage))
             }
         } header: {
-            Text("笔记内容")
+            SettingsSectionTitle(title: "笔记内容")
         }
 
         if state.activeWorkspace != nil {
@@ -624,13 +658,14 @@ private struct SettingsWorkspacePage: View {
     private var workspaceSection: some View {
         Section {
             if let workspaceLoadError = state.workspaceLoadError {
-                Text(workspaceLoadError.localizedDisplay(for: appLanguage))
+                InkLabel(workspaceLoadError.localizedDisplay(for: appLanguage), kind: .problem, size: 14)
                     .font(.callout)
                     .foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(state.workspaceProfiles) { profile in
                 HStack {
+                    InkDoodle(kind: .folder, size: 20)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(profile.name)
                         Text(profile.vaultPath).font(.caption)
@@ -655,7 +690,7 @@ private struct SettingsWorkspacePage: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 if !sync.lastError.isEmpty {
-                                    Text(sync.lastError).font(.caption2).foregroundStyle(Theme.warning)
+                                    InkLabel(sync.lastError, kind: .problem, size: 11).font(.caption2).foregroundStyle(Theme.warning)
                                 }
                             } else if let date = profile.lastSyncAt {
                                 Text("最近同步 \(date)".localizedDisplay(for: appLanguage)).font(.caption2).foregroundStyle(.secondary)
@@ -677,7 +712,7 @@ private struct SettingsWorkspacePage: View {
                     .disabled(state.activeWorkspace == nil || !state.canBeginSetupFlow)
             }
         } header: {
-            Text("Obsidian 工作区")
+            SettingsSectionTitle(title: "Obsidian 工作区")
         }
     }
 }
@@ -702,7 +737,27 @@ private struct SettingsDependenciesPage: View {
                 recheckAllTitle: "全部重新检查"
             )
         } header: {
-            Text("本地依赖")
+            SettingsSectionTitle(title: "本地依赖")
+        }
+    }
+}
+
+/// A section title underlined with a short orange pen squiggle.  Each title
+/// gets its own squiggle.
+private struct SettingsSectionTitle: View {
+    let title: String
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title.localizedDisplay(for: appLanguage))
+            HandDrawnRule(
+                style: .squiggle,
+                color: Theme.claudeOrange,
+                lineWidth: 1.4,
+                seed: title.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+            )
+            .frame(width: 26, height: 6)
         }
     }
 }
