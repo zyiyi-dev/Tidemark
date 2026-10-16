@@ -471,12 +471,12 @@ func testCategoryMapPickerRendersInBothAppearances() throws {
     let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     defer { window.close() }
-    func hosted(_ paths: [String], scheme: ColorScheme) -> NSHostingView<some View> {
+    func hosted(_ paths: [String], current: String? = "生活技能/大学规划", scheme: ColorScheme) -> NSHostingView<some View> {
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         let host = NSHostingView(rootView: CategoryMapPicker(
             paths: paths,
             suggestion: "软件工程/交付",
-            current: "生活技能/大学规划",
+            current: current,
             onMove: { _, _ in },
             onCancel: {}
         )
@@ -511,6 +511,19 @@ func testCategoryMapPickerRendersInBothAppearances() throws {
         try pngSnapshot(of: host, name: "移动目录地图").write(to: path)
         print("移动目录地图检查图：\(path.path)")
     }
+    // Third-level folders stay folded unless the note sits among them.
+    let deep = ["技术", "技术/前端", "技术/人工智能", "技术/人工智能/模型", "技术/人工智能/推理"]
+    let folded = hosted(deep, current: "技术/前端", scheme: .light).fittingSize.height
+    let opened = hosted(deep, current: "技术/人工智能/模型", scheme: .light)
+    try expect(
+        opened.fittingSize.height == folded + 2 * CategoryMapPicker.rowHeight,
+        "当前目录在三级时应展开它所在的那一支：\(folded) → \(opened.fittingSize.height)"
+    )
+    if capture {
+        let path = root.appending(path: "deep.png")
+        try pngSnapshot(of: opened, name: "移动目录地图").write(to: path)
+        print("移动目录地图检查图：\(path.path)")
+    }
 }
 
 /// Setup lists the vault's folders as the same tree as "Move to…", one
@@ -526,7 +539,7 @@ func testCategoryChecklistDrawsTheFolderTree() throws {
     let paths = [
         "AI 工具实战", "AI 工具实战/AI 写作", "AI 工具实战/MCP 与部署", "AI 工具实战/PPT 制作",
         "AI 知识与原理", "AI 知识与原理/基础概念", "AI 知识与原理/学习路线",
-        "Java", "技术", "技术/人工智能", "技术/人工智能/模型", "待归类",
+        "Java", "技术", "技术/人工智能", "技术/人工智能/模型", "技术/人工智能/推理", "待归类",
     ]
     let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -537,7 +550,8 @@ func testCategoryChecklistDrawsTheFolderTree() throws {
             Section {
                 CategoryChecklist(
                     paths: paths,
-                    isOn: { path in .constant(path != "AI 工具实战/MCP 与部署" && path != "Java") },
+                    // 人工智能 folds 1 of its 2 ticked: "1/2".
+                    isOn: { path in .constant(!["AI 工具实战/MCP 与部署", "Java", "技术/人工智能/模型"].contains(path)) },
                     fallbackPath: "待归类"
                 )
             }
@@ -555,20 +569,28 @@ func testCategoryChecklistDrawsTheFolderTree() throws {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(capture ? 1.5 : 0.1))
-        let rows = CGFloat(paths.count) * CategoryMapPicker.rowHeight
-        try expect(host.fittingSize.height > rows && host.fittingSize.height < rows + 160, "每个目录应占一行树形行：\(host.fittingSize)")
+        // 模型 and 推理 stay folded under 技术/人工智能.
+        let rows = CGFloat(paths.count - 2) * CategoryMapPicker.rowHeight
+        try expect(host.fittingSize.height > rows && host.fittingSize.height < rows + 160, "每个显示的目录应占一行树形行：\(host.fittingSize)")
         // Without 待归类 on disk it leads the tree as a new folder.
-        let fallback = NSHostingView(rootView: FallbackFolderTree(
-            paths: paths.filter { $0 != "待归类" },
-            selection: "技术/人工智能",
-            onPick: { _ in }
-        )
-        .environment(\.appLanguage, .chinese)
-        .environment(\.colorScheme, scheme)
-        .transaction { $0.disablesAnimations = true }
-        .background(Color(nsColor: .windowBackgroundColor)))
+        func fallbackTree(_ selection: String) -> NSHostingView<some View> {
+            NSHostingView(rootView: FallbackFolderTree(
+                paths: paths.filter { $0 != "待归类" },
+                selection: selection,
+                onPick: { _ in }
+            )
+            .environment(\.appLanguage, .chinese)
+            .environment(\.colorScheme, scheme)
+            .transaction { $0.disablesAnimations = true }
+            .background(Color(nsColor: .windowBackgroundColor)))
+        }
+        let fallback = fallbackTree("技术/人工智能/模型")
         fallback.appearance = appearance
         try expect(fallback.fittingSize.width == 360, "低置信度目录树应与移动目录地图同宽：\(fallback.fittingSize)")
+        try expect(
+            fallback.fittingSize.height == fallbackTree("技术/人工智能").fittingSize.height + 2 * CategoryMapPicker.rowHeight,
+            "已选目录在三级时应展开它所在的那一支：\(fallback.fittingSize)"
+        )
         guard capture else { continue }
         let schemeName = scheme == .dark ? "dark" : "light"
         let path = root.appending(path: "\(schemeName).png")

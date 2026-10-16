@@ -1201,22 +1201,40 @@ func testCategoryMapGroupsSubfoldersUnderTheirParents() throws {
         paths: ["AI 工具实战", "AI 工具实战/AI 写作", "Java", "生活技能/大学规划", "AI 工具实战/PPT 制作", "生活技能"],
         adding: ["软件工程/交付"]
     )
-    try expect(map.groups.map(\.root.path) == ["AI 工具实战", "Java", "生活技能", "软件工程"], "一级目录应按首次出现的顺序成组")
-    try expect(map.groups[0].children.map(\.name) == ["AI 写作", "PPT 制作"], "二级目录应挂在父目录下并只显示末级名")
-    try expect(map.groups[0].children.map(\.path) == ["AI 工具实战/AI 写作", "AI 工具实战/PPT 制作"], "二级目录应保留完整路径")
-    try expect(map.groups[1].children.isEmpty && map.groups[1].root.isPickable, "没有子目录的一级目录也可选")
-    try expect(map.groups[2].root.exists && map.groups[2].children.count == 1, "父目录晚于子目录出现时仍应并入同一组")
-    let suggested = map.groups[3]
-    try expect(!suggested.root.isPickable && suggested.children.first?.isNew == true, "新目录的父目录不存在时只作标签，新目录本身可选")
+    try expect(map.roots.map(\.path) == ["AI 工具实战", "Java", "生活技能", "软件工程"], "一级目录应按首次出现的顺序成组")
+    try expect(map.roots[0].children.map(\.name) == ["AI 写作", "PPT 制作"], "二级目录应挂在父目录下并只显示末级名")
+    try expect(map.roots[0].children.map(\.path) == ["AI 工具实战/AI 写作", "AI 工具实战/PPT 制作"], "二级目录应保留完整路径")
+    try expect(map.roots[1].children.isEmpty && map.roots[1].isPickable, "没有子目录的一级目录也可选")
+    try expect(map.roots[2].exists && map.roots[2].children.count == 1, "父目录晚于子目录出现时仍应并入同一组")
+    let suggested = map.roots[3]
+    try expect(!suggested.isPickable && suggested.children.first?.isNew == true, "新目录的父目录不存在时只作标签，新目录本身可选")
 
     let known = CategoryMap(paths: ["软件工程", "软件工程/交付"], adding: ["软件工程/交付", "软件工程"])
-    try expect(known.groups[0].children.map(\.isNew) == [false] && !known.groups[0].root.isNew, "已存在的目录不应重复出现或标成新建")
-    try expect(CategoryMap(paths: []).groups.isEmpty, "没有目录时地图为空")
+    try expect(known.roots[0].children.map(\.isNew) == [false] && !known.roots[0].isNew, "已存在的目录不应重复出现或标成新建")
+    try expect(CategoryMap(paths: []).roots.isEmpty, "没有目录时地图为空")
+}
+
+func testCategoryMapFoldsFoldersBelowTheSecondLevel() throws {
+    let map = CategoryMap(paths: ["技术", "技术/人工智能/模型", "技术/前端", "技术/人工智能", "技术/人工智能/推理/量化"])
+    let tech = map.roots[0]
+    try expect(tech.children.map(\.name) == ["人工智能", "前端"], "三级目录应挂在它的二级目录下，而不是带斜杠并到一级目录下")
+    try expect(map.node("技术/人工智能")?.children.map(\.name) == ["模型", "推理"], "三级目录只显示末级名")
+    try expect(map.node("技术/人工智能/推理")?.exists == false && map.node("技术/人工智能/推理/量化")?.exists == true, "只因更深目录存在的中间目录只作标签")
+    try expect(tech.descendants.count == 5, "下级目录计数应包含所有层级")
+
+    try expect(tech.rows(opened: []).map(\.node.name) == ["技术", "人工智能", "前端"], "默认只显示一级和二级目录")
+    let open = tech.rows(opened: ["技术/人工智能"])
+    try expect(open.map(\.node.name) == ["技术", "人工智能", "模型", "推理", "前端"], "展开的二级目录下显示它的三级目录")
+    try expect(open.map(\.depth) == [0, 1, 2, 2, 1], "三级目录比二级目录多缩进一层")
+    try expect(tech.rows(opened: ["技术/人工智能", "技术/人工智能/推理"]).count == 6, "更深的目录逐层展开")
+
+    try expect(CategoryMap.ancestors(of: "技术/人工智能/模型") == ["技术", "技术/人工智能"], "展开当前目录所在的那一支")
+    try expect(CategoryMap.ancestors(of: "Java").isEmpty && CategoryMap.ancestors(of: nil).isEmpty, "一级目录或无目录时不需要展开")
 }
 
 func testCategoryMapTakesNewFoldersTypedIntoIt() throws {
     let map = CategoryMap(paths: ["Java"], adding: ["设计", "设计/界面", "Java/并发"])
-    try expect(map.groups.map(\.root.path) == ["Java", "设计"], "新建一级文件夹应作为新的一组排在最后")
+    try expect(map.roots.map(\.path) == ["Java", "设计"], "新建一级文件夹应作为新的一组排在最后")
     try expect(map.node("设计")?.isNew == true && map.node("设计")?.isPickable == true, "新建一级文件夹应可直接选中移动")
     try expect(map.node("设计/界面")?.isNew == true, "新一级文件夹下可以再建子文件夹")
     try expect(map.node("Java/并发")?.isNew == true && map.node("Java")?.isNew == false, "在已有目录下新建子文件夹不改变父目录")

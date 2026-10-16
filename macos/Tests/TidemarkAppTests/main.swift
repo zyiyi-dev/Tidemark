@@ -35,6 +35,7 @@ private struct ContractTests {
         try testFailedJobsWithEmptyCompletedAtSortByUpdateTime()
         try testCategoryMapGroupsSubfoldersUnderTheirParents()
         try testCategoryMapTakesNewFoldersTypedIntoIt()
+        try testCategoryMapFoldsFoldersBelowTheSecondLevel()
         try testCategoryMapPickerRendersInBothAppearances()
         try testCategoryChecklistDrawsTheFolderTree()
         try testKnowledgeFlowMapsEveryJobStatus()

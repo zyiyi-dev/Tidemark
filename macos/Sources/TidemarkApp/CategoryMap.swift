@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// The vault's folders as a small family tree: each top-level folder with its
-/// subfolders hanging under it.  A deeper folder hangs under its top-level
-/// folder, named by the rest of its path.
+/// The vault's folders as a family tree: each top-level folder with its
+/// subfolders hanging under it, and theirs under them.
 struct CategoryMap: Equatable {
     struct Node: Equatable, Identifiable {
         let name: String
@@ -12,17 +11,22 @@ struct CategoryMap: Equatable {
         /// Not in the vault yet (the organizer's suggestion, or one typed
         /// into the map): created when the note moves here.
         var isNew = false
+        var children: [Node] = []
         var id: String { path }
         var isPickable: Bool { exists || isNew }
+        /// Every folder below this one, at any depth.
+        var descendants: [Node] { children.flatMap { [$0] + $0.descendants } }
+
+        /// This folder's rows in the drawn tree, itself first: a top-level
+        /// folder always shows its subfolders, a deeper one only once in
+        /// `opened`.
+        func rows(opened: Set<String>, depth: Int = 0) -> [(node: Node, depth: Int)] {
+            let showsChildren = depth == 0 || opened.contains(path)
+            return [(self, depth)] + (showsChildren ? children.flatMap { $0.rows(opened: opened, depth: depth + 1) } : [])
+        }
     }
 
-    struct Group: Equatable, Identifiable {
-        var root: Node
-        var children: [Node] = []
-        var id: String { root.path }
-    }
-
-    private(set) var groups: [Group] = []
+    private(set) var roots: [Node] = []
 
     /// `paths` keep their order; `additions` already among them are ignored.
     init(paths: [String], adding additions: [String] = []) {
@@ -31,11 +35,13 @@ struct CategoryMap: Equatable {
     }
 
     func node(_ path: String?) -> Node? {
-        for group in groups {
-            if group.root.path == path { return group.root }
-            if let child = group.children.first(where: { $0.path == path }) { return child }
-        }
-        return nil
+        roots.flatMap { [$0] + $0.descendants }.first { $0.path == path }
+    }
+
+    /// The folders above `path`, which have to be open for it to show.
+    static func ancestors(of path: String?) -> Set<String> {
+        let names = (path ?? "").split(separator: "/").dropLast()
+        return Set(names.indices.map { names[...$0].joined(separator: "/") })
     }
 
     /// A folder name typed into the map, with its spaces tidied; nil when
@@ -48,29 +54,35 @@ struct CategoryMap: Equatable {
     }
 
     private mutating func add(_ path: String, isNew: Bool) {
-        let parts = path.split(separator: "/", maxSplits: 1).map(String.init)
-        guard let top = parts.first else { return }
-        let index = groups.firstIndex { $0.root.path == top } ?? {
-            groups.append(Group(root: Node(name: top, path: top, exists: false)))
-            return groups.count - 1
+        let names = path.split(separator: "/").map(String.init)
+        Self.add(names[...], under: nil, to: &roots, isNew: isNew)
+    }
+
+    /// Files the folder `names` spell out under `parent`, making the folders
+    /// on the way as bare parents.
+    private static func add(_ names: ArraySlice<String>, under parent: String?, to nodes: inout [Node], isNew: Bool) {
+        guard let name = names.first else { return }
+        let path = parent.map { "\($0)/\(name)" } ?? name
+        let index = nodes.firstIndex { $0.path == path } ?? {
+            nodes.append(Node(name: name, path: path, exists: false))
+            return nodes.count - 1
         }()
-        if parts.count == 1 {
-            if !isNew {
-                groups[index].root.exists = true
-            } else if !groups[index].root.exists {
-                groups[index].root.isNew = true
-            }
-        } else if !groups[index].children.contains(where: { $0.path == path }) {
-            groups[index].children.append(Node(name: parts[1], path: path, isNew: isNew))
+        if names.count > 1 {
+            add(names.dropFirst(), under: path, to: &nodes[index].children, isNew: isNew)
+        } else if !isNew {
+            nodes[index].exists = true
+        } else if !nodes[index].exists {
+            nodes[index].isNew = true
         }
     }
 }
 
 /// "Move to…" as a hand-drawn map of the vault: each top-level folder is a
-/// doodled folder with its subfolders on ink twigs beneath it.  "+" sketches
-/// a new top-level folder, and right-clicking a folder a subfolder under it;
-/// both stay on the map as dashed orange twigs until a note moves there.
-/// Picking one rings it in orange pencil; nothing moves until "Move".
+/// doodled folder with its subfolders on ink twigs beneath it, and deeper
+/// folders folded under theirs.  "+" sketches a new top-level folder, and
+/// right-clicking a folder a subfolder under it; both stay on the map as
+/// dashed orange twigs until a note moves there.  Picking one rings it in
+/// orange pencil; nothing moves until "Move".
 struct CategoryMapPicker: View {
     let paths: [String]
     let suggestion: String?
@@ -79,6 +91,7 @@ struct CategoryMapPicker: View {
     let onCancel: () -> Void
     @Environment(\.appLanguage) private var appLanguage
     @State private var drafts: [String] = []
+    @State private var opened: Set<String>
     @State private var pickedPath: String?
     @State private var editing: Editing?
     @State private var draftName = ""
@@ -96,6 +109,22 @@ struct CategoryMapPicker: View {
     static let trunkX: CGFloat = 16
     static let childIndent: CGFloat = 28
     private static let editorID = "category-map-editor"
+
+    init(
+        paths: [String],
+        suggestion: String?,
+        current: String?,
+        onMove: @escaping (_ path: String, _ createNew: Bool) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.paths = paths
+        self.suggestion = suggestion
+        self.current = current
+        self.onMove = onMove
+        self.onCancel = onCancel
+        // The current folder shows even when it sits deep in the tree.
+        _opened = State(initialValue: CategoryMap.ancestors(of: current))
+    }
 
     private var map: CategoryMap {
         CategoryMap(paths: paths, adding: (suggestion.map { [$0] } ?? []) + drafts)
@@ -121,8 +150,8 @@ struct CategoryMapPicker: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        ForEach(Array(map.groups.enumerated()), id: \.element.id) { index, group in
-                            branch(group, delay: Double(min(index, 8)) * Theme.inkDrawStagger)
+                        ForEach(Array(map.roots.enumerated()), id: \.element.id) { index, root in
+                            branch(root, delay: Double(min(index, 8)) * Theme.inkDrawStagger)
                         }
                         if editing == .topLevel {
                             HStack(spacing: 8) {
@@ -132,7 +161,7 @@ struct CategoryMapPicker: View {
                             .padding(.horizontal, 6)
                             .frame(height: Self.rowHeight)
                             .id(Self.editorID)
-                        } else if map.groups.isEmpty {
+                        } else if map.roots.isEmpty {
                             Text("没有其他目录可移动".localizedDisplay(for: appLanguage))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -256,16 +285,16 @@ struct CategoryMapPicker: View {
         stopEditing()
     }
 
-    /// One top-level folder and its subfolders, joined by a pen trunk.
-    private func branch(_ group: CategoryMap.Group, delay: Double) -> some View {
-        let editingHere = editing == .child(of: group.root.path)
+    /// One top-level folder and the folders showing under it, joined by pen
+    /// lines.
+    private func branch(_ root: CategoryMap.Node, delay: Double) -> some View {
+        let editingHere = editing == .child(of: root.path)
+        let rows = root.rows(opened: opened)
         // The name being typed hangs on a new twig too.
-        let fresh = group.children.enumerated().filter { $0.element.isNew }.map(\.offset)
-            + (editingHere ? [group.children.count] : [])
+        let fresh = Set(rows.indices.filter { rows[$0].node.isNew } + (editingHere ? [rows.count] : []))
         return VStack(alignment: .leading, spacing: 0) {
-            row(group.root, isRoot: true)
-            ForEach(group.children) { child in
-                row(child, isRoot: false).padding(.leading, Self.childIndent)
+            ForEach(rows, id: \.node.id) { item in
+                row(item.node, isRoot: item.depth == 0).padding(.leading, CGFloat(item.depth) * Self.childIndent)
             }
             if editingHere {
                 HStack(spacing: 8) {
@@ -280,8 +309,8 @@ struct CategoryMapPicker: View {
         }
         .background(alignment: .topLeading) {
             CategoryBranchLines(
-                root: group.root.path,
-                twigs: group.children.count + (editingHere ? 1 : 0),
+                root: root.path,
+                depths: rows.map(\.depth) + (editingHere ? [1] : []),
                 fresh: fresh,
                 delay: delay
             )
@@ -296,7 +325,8 @@ struct CategoryMapPicker: View {
             isRoot: isRoot,
             isCurrent: isCurrent,
             isPickable: pickable,
-            isPicked: pickedPath == node.path
+            isPicked: pickedPath == node.path,
+            opened: $opened
         ) {
             if pickable { pickedPath = node.path }
         }
@@ -314,33 +344,27 @@ struct CategoryMapPicker: View {
     }
 }
 
-/// The pen trunk down from a top-level folder's doodle, with a twig out to
-/// each of the `twigs` rows under it; the rows in `fresh` are not in the
-/// vault yet and hang on dashed orange twigs.
+/// The pen lines of one top-level folder's branch, whose rows sit `depths`
+/// deep: a trunk down from each folder showing its subfolders, with a twig
+/// out to each of them.  The rows in `fresh` are not in the vault yet and
+/// hang on dashed orange twigs.
 struct CategoryBranchLines: View {
     let root: String
-    let twigs: Int
-    var fresh: [Int] = []
+    let depths: [Int]
+    var fresh: Set<Int> = []
     var delay: Double = 0
 
     var body: some View {
-        let (twigs, fresh) = (twigs, fresh)
+        let (depths, fresh) = (depths, fresh)
         let height = CategoryMapPicker.rowHeight
         let trunkX = CategoryMapPicker.trunkX
         let indent = CategoryMapPicker.childIndent
         let seed = root.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
-        if twigs > 0 {
+        if depths.count > 1 {
             ZStack(alignment: .topLeading) {
                 InkSketch(
                     path: { _ in
-                        var path = HandDrawn.line(
-                            CGPoint(x: trunkX, y: height - 3), CGPoint(x: trunkX, y: height * (CGFloat(twigs) + 0.5)),
-                            wobble: 0.6, seed: seed
-                        )
-                        for index in 0..<twigs where !fresh.contains(index) {
-                            path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
-                        }
-                        return path
+                        branchLines(depths, fresh: fresh, rowHeight: height, trunkX: trunkX, indent: indent, seed: seed).ink
                     },
                     color: Theme.ink.opacity(0.45),
                     lineWidth: 1.2,
@@ -348,24 +372,43 @@ struct CategoryBranchLines: View {
                 )
                 // Not there yet: dashed orange twigs.
                 SketchShape { _ in
-                    var path = Path()
-                    for index in fresh {
-                        path.addPath(mapTwig(index, rowHeight: height, from: trunkX, to: indent + 4, seed: seed + index + 1))
-                    }
-                    return path
+                    branchLines(depths, fresh: fresh, rowHeight: height, trunkX: trunkX, indent: indent, seed: seed).fresh
                 }
                 .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3]))
             }
-            .frame(width: indent + 6, height: height * CGFloat(twigs + 1))
+            .frame(width: CGFloat(depths.max() ?? 1) * indent + 6, height: height * CGFloat(depths.count))
             .allowsHitTesting(false)
         }
     }
 }
 
-/// The twig from the trunk out to the subfolder in row `index + 1`.
-private func mapTwig(_ index: Int, rowHeight: CGFloat, from start: CGFloat, to end: CGFloat, seed: Int) -> Path {
-    let y = rowHeight * (CGFloat(index) + 1.5)
-    return HandDrawn.line(CGPoint(x: start, y: y), CGPoint(x: end, y: y), wobble: 0.5, seed: seed, spacing: 5)
+/// The trunks and twigs of a branch whose rows sit `depths` deep, with the
+/// twigs out to the `fresh` rows kept apart.  Each row hangs off the last
+/// row above it one level up: its twig leaves that row's trunk, which runs
+/// down from the folder doodle (top level) or dot (deeper).
+private func branchLines(
+    _ depths: [Int], fresh: Set<Int>, rowHeight: CGFloat, trunkX: CGFloat, indent: CGFloat, seed: Int
+) -> (ink: Path, fresh: Path) {
+    let parents = depths.indices.map { row in depths[..<row].lastIndex(of: depths[row] - 1) }
+    let x = { (depth: Int) in depth == 0 ? trunkX : CGFloat(depth) * indent + 8 }
+    let midY = { (row: Int) in rowHeight * (CGFloat(row) + 0.5) }
+    var ink = Path()
+    var dashed = Path()
+    for parent in Set(parents.compactMap { $0 }).sorted() {
+        let last = parents.lastIndex(of: parent)!
+        let top = depths[parent] == 0 ? rowHeight * CGFloat(parent + 1) - 3 : midY(parent) + 5
+        let trunk = x(depths[parent])
+        ink.addPath(HandDrawn.line(CGPoint(x: trunk, y: top), CGPoint(x: trunk, y: midY(last)), wobble: 0.6, seed: seed &+ parent))
+    }
+    for (row, parent) in zip(depths.indices, parents) {
+        guard let parent else { continue }
+        let twig = HandDrawn.line(
+            CGPoint(x: x(depths[parent]), y: midY(row)), CGPoint(x: CGFloat(depths[row]) * indent + 4, y: midY(row)),
+            wobble: 0.5, seed: seed &+ row, spacing: 5
+        )
+        if fresh.contains(row) { dashed.addPath(twig) } else { ink.addPath(twig) }
+    }
+    return (ink, dashed)
 }
 
 private struct CategoryMapRow: View {
@@ -374,11 +417,21 @@ private struct CategoryMapRow: View {
     let isCurrent: Bool
     let isPickable: Bool
     let isPicked: Bool
+    @Binding var opened: Set<String>
     let action: () -> Void
     @Environment(\.appLanguage) private var appLanguage
     @State private var hovering = false
 
     var body: some View {
+        HStack(spacing: 0) {
+            folder
+            if !isRoot && !node.children.isEmpty {
+                FolderDisclosure(node: node, opened: $opened)
+            }
+        }
+    }
+
+    private var folder: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 if isRoot {
@@ -431,25 +484,69 @@ private struct CategoryMapRow: View {
     }
 }
 
-/// A category map laid out as ink trees, one `row` per folder: each
-/// top-level folder with its subfolders on twigs beneath it.
+/// The pen chevron after a folder below the top level that has folders of
+/// its own, opening and closing them.  While they are closed it says how
+/// many there are, or, given `ticked` and not all of them are, "ticked/all".
+struct FolderDisclosure: View {
+    let node: CategoryMap.Node
+    @Binding var opened: Set<String>
+    var ticked: Int?
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        let isOpen = opened.contains(node.path)
+        let total = node.descendants.count
+        let hint = (isOpen ? "收起下级目录" : "展开下级目录").localizedDisplay(for: appLanguage)
+        Button {
+            if isOpen { opened.remove(node.path) } else { opened.insert(node.path) }
+        } label: {
+            HStack(spacing: 4) {
+                SketchShape { rect in
+                    HandDrawn.polyline(
+                        [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.midY), CGPoint(x: rect.minX, y: rect.maxY)],
+                        wobble: 0.3, seed: 61, spacing: 2
+                    )
+                }
+                .stroke(Theme.ink.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                .frame(width: 4, height: 8)
+                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                if !isOpen {
+                    Text(verbatim: ticked.flatMap { $0 < total ? "\($0)/\(total)" : nil } ?? "\(total)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(height: CategoryMapPicker.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(hint)
+        .accessibilityLabel(Text(verbatim: hint))
+    }
+}
+
+/// A category map laid out as ink trees, one `row` per folder showing: each
+/// top-level folder with its subfolders on twigs beneath it, and under a
+/// deeper folder its own once it is in `opened`.
 struct CategoryTree<Row: View>: View {
     let map: CategoryMap
+    let opened: Set<String>
     @ViewBuilder let row: (_ node: CategoryMap.Node, _ isRoot: Bool) -> Row
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(map.groups.enumerated()), id: \.element.id) { index, group in
+            ForEach(Array(map.roots.enumerated()), id: \.element.id) { index, root in
+                let rows = root.rows(opened: opened)
                 VStack(alignment: .leading, spacing: 0) {
-                    row(group.root, true)
-                    ForEach(group.children) { child in
-                        row(child, false).padding(.leading, CategoryMapPicker.childIndent)
+                    ForEach(rows, id: \.node.id) { item in
+                        row(item.node, item.depth == 0).padding(.leading, CGFloat(item.depth) * CategoryMapPicker.childIndent)
                     }
                 }
                 .background(alignment: .topLeading) {
                     CategoryBranchLines(
-                        root: group.root.path,
-                        twigs: group.children.count,
+                        root: root.path,
+                        depths: rows.map(\.depth),
                         delay: Double(min(index, 8)) * Theme.inkDrawStagger
                     )
                 }
@@ -460,17 +557,19 @@ struct CategoryTree<Row: View>: View {
 
 /// The folders a workspace may file notes into, drawn as the same ink tree
 /// as "Move to…": each top-level folder a doodled folder, its subfolders on
-/// twigs beneath it, and a pencil box at the end of every row.  Each folder
-/// is ticked on its own; ticking a parent leaves its subfolders as they are.
+/// twigs beneath it, deeper folders folded under theirs, and a pencil box
+/// at the end of every row.  Each folder is ticked on its own; ticking a
+/// parent leaves its subfolders as they are.
 struct CategoryChecklist: View {
     let paths: [String]
     let isOn: (String) -> Binding<Bool>
     /// Where low-confidence notes go, which stays ticked.
     let fallbackPath: String
     @Environment(\.appLanguage) private var appLanguage
+    @State private var opened: Set<String> = []
 
     var body: some View {
-        CategoryTree(map: CategoryMap(paths: paths)) { node, isRoot in
+        CategoryTree(map: CategoryMap(paths: paths), opened: opened) { node, isRoot in
             row(node, isRoot: isRoot)
         }
         .padding(.vertical, 4)
@@ -508,6 +607,11 @@ struct CategoryChecklist: View {
                 .font(isRoot ? .callout.weight(.semibold) : .callout)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if !isRoot && !node.children.isEmpty {
+                // Folded away, an unticked folder would go unseen.
+                let ticked = node.descendants.filter { $0.path == fallbackPath || ($0.exists && isOn($0.path).wrappedValue) }
+                FolderDisclosure(node: node, opened: $opened, ticked: ticked.count)
+            }
         }
         .padding(.horizontal, 6)
         .frame(height: CategoryMapPicker.rowHeight)
@@ -551,8 +655,17 @@ struct FallbackFolderTree: View {
     let selection: String
     let onPick: (String) -> Void
     @Environment(\.appLanguage) private var appLanguage
+    @State private var opened: Set<String>
 
     static let inbox = "待归类"
+
+    init(paths: [String], selection: String, onPick: @escaping (String) -> Void) {
+        self.paths = paths
+        self.selection = selection
+        self.onPick = onPick
+        // The pick shows ringed even when it sits deep in the tree.
+        _opened = State(initialValue: CategoryMap.ancestors(of: selection))
+    }
 
     var body: some View {
         let isInbox = { (path: String) in path == Self.inbox || path.hasPrefix(Self.inbox + "/") }
@@ -571,7 +684,7 @@ struct FallbackFolderTree: View {
                         if !paths.contains(Self.inbox) {
                             row(CategoryMap.Node(name: Self.inbox, path: Self.inbox, exists: false, isNew: true), isRoot: true)
                         }
-                        CategoryTree(map: CategoryMap(paths: paths.filter(isInbox) + paths.filter { !isInbox($0) })) { node, isRoot in
+                        CategoryTree(map: CategoryMap(paths: paths.filter(isInbox) + paths.filter { !isInbox($0) }), opened: opened) { node, isRoot in
                             row(node, isRoot: isRoot)
                         }
                     }
@@ -594,7 +707,8 @@ struct FallbackFolderTree: View {
             isRoot: isRoot,
             isCurrent: false,
             isPickable: node.isPickable,
-            isPicked: node.path == selection
+            isPicked: node.path == selection,
+            opened: $opened
         ) {
             if node.isPickable { onPick(node.path) }
         }
