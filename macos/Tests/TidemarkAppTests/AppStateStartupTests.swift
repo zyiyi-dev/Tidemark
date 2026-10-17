@@ -82,7 +82,7 @@ func testUnexpectedBackendStopBlocksSubmitAndClearsStaleHealth() throws {
     try expect(!state.serviceAppearsReady, "阻塞提示存在时状态指示不得继续显示就绪")
     try expect(!state.canSubmit, "后端意外退出后不得继续提交")
 
-    state.setupIssue = .credentialMissing
+    state.setupIssue = .bailianKeyMissing([.cloudTranscription])
     state.health = readyHealthStatus()
     try expect(!state.serviceAppearsReady, "过期健康检查不得压过当前的工作台阻塞提示")
     try expect(!state.canSubmit, "存在阻塞提示时不得提交")
@@ -103,7 +103,6 @@ func testCancelAddingWorkspaceKeepsDeadBackendFromLookingReady() throws {
     let state = isolatedAppState(root: root)
     state.activeWorkspace = sampleProfile(name: "现有工作区", vaultPath: root.appending(path: "vault").path)
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     state.setupIssue = .backendFailed("后台服务意外退出")
     state.startupPhase = .onboarding
     state.isAddingWorkspace = true
@@ -206,33 +205,29 @@ func testResearchRefreshKeepsUnsavedDraftBody() async throws {
 
 func testConfiguredInstallNeverFallsBackToOnboarding() throws {
     try expect(
-        StartupPlanner.destination(hasWorkspace: false, dependenciesReady: true, credentialConfigured: true)
-            == .onboarding,
+        StartupPlanner.destination(hasWorkspace: false, dependenciesReady: true) == .onboarding,
         "只有没有工作区才算真正的首次设置"
     )
     try expect(
-        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: false, credentialConfigured: true)
-            == .workbench(.dependenciesMissing),
+        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: false) == .workbench(.dependenciesMissing),
         "缺依赖应落在工作台并给出提示"
     )
     try expect(
-        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: true, credentialConfigured: false)
-            == .workbench(.credentialMissing),
-        "缺凭证必须落在工作台，不得把已配置的用户困在只能退出的设置页"
+        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: true, credentialBlockReason: "不可读")
+            == .workbench(.credentialBlocked("不可读")),
+        "凭证文件读不了必须落在工作台，不得把已配置的用户困在只能退出的设置页"
     )
     try expect(
-        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: true, credentialConfigured: true)
-            == .workbench(nil),
-        "一切就绪时不应残留任何阻塞提示"
+        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: true) == .workbench(nil),
+        "没有任何凭证也要启动 worker：需要哪些凭证由它按当前设置回答"
     )
     try expect(
-        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: false, credentialConfigured: false)
+        StartupPlanner.destination(hasWorkspace: true, dependenciesReady: false, credentialBlockReason: "不可读")
             == .workbench(.dependenciesMissing),
         "同时缺依赖和凭证时应先提示依赖，不得进入首次设置"
     )
     try expect(
-        StartupPlanner.destination(hasWorkspace: false, dependenciesReady: false, credentialConfigured: false)
-            == .onboarding,
+        StartupPlanner.destination(hasWorkspace: false, dependenciesReady: false) == .onboarding,
         "没有工作区时即使缺依赖也是首次设置"
     )
 }
@@ -244,7 +239,7 @@ func testSetupIssueKeepsStackTracesOutOfTheHeadline() throws {
     try expect(!failure.message.contains("Traceback"), "横幅正文不得直接铺开 Python 堆栈")
     try expect(!failure.message.contains("\n"), "横幅正文必须保持单行")
     try expect(failure.detail == trace, "完整日志应保留在详情里，而不是被丢弃")
-    try expect(SetupIssue.credentialMissing.detail == nil, "没有细节的问题不应出现详情按钮")
+    try expect(SetupIssue.bailianKeyMissing([.builtInModel]).detail == nil, "没有细节的问题不应出现详情按钮")
 
     let missingVault = SetupIssue.vaultUnavailable(workspace: "e2e-vault", reason: "所选目录不存在或不可访问")
     try expect(missingVault.message.contains("e2e-vault"), "Vault 丢失时必须指明是哪个工作区")
@@ -258,7 +253,6 @@ func testNeverConfiguredWorkspaceOpensOnboarding() async throws {
     defer { try? manager.removeItem(at: root) }
     let state = isolatedAppState(root: root)
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     state.startupPhase = .ready
 
     await state.retryStartup()
@@ -279,18 +273,36 @@ func testConfiguredInstallWithMissingPrereqsLandsOnWorkbench() async throws {
     state.dependencies = DependencyReport(items: DependencyKind.allCases.map {
         DependencyItem(kind: $0, available: false, detail: "missing")
     })
-    state.credentialConfigured = true
     await state.retryStartup()
     try expect(state.startupPhase == .ready, "已配置但缺依赖必须留在工作台")
     try expect(state.setupIssue == .dependenciesMissing, "缺依赖必须给出可操作横幅")
     try expect(!state.canSubmit, "缺依赖时不得提交")
+}
 
-    state.dependencies = readyDependencies()
-    state.credentialConfigured = false
-    await state.retryStartup()
-    try expect(state.startupPhase == .ready, "已配置但缺凭证必须留在工作台")
-    try expect(state.setupIssue == .credentialMissing, "缺凭证必须给出可操作横幅")
-    try expect(!state.canSubmit, "缺凭证时不得提交")
+@MainActor
+func testMissingBailianKeyBlocksOnlyNewSubmissions() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-missing-bailian-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let state = isolatedAppState(root: root)
+    state.activeWorkspace = sampleProfile(vaultPath: root.appending(path: "vault").path)
+    state.startupPhase = .ready
+    var health = readyHealthStatus()
+    health.bailianKeyMissingFor = [.cloudTranscription, .videoUnderstanding]
+    state.health = health
+
+    state.setupIssue = state.prerequisiteIssue()
+    try expect(
+        state.setupIssue == .bailianKeyMissing([.cloudTranscription, .videoUnderstanding]),
+        "worker 报告缺百炼 Key 时，横幅必须列出具体是哪几项设置要用它"
+    )
+    try expect(!state.canSubmit, "设置需要百炼 Key 却没有时不得提交")
+    try expect(state.canChangeJobs, "缺百炼 Key 不得挡住草稿写入、重试等已有任务的操作")
+    try expect(!state.serviceAppearsReady, "配置不完整时状态指示不得显示就绪")
+
+    state.health?.bailianKeyMissingFor = []
+    state.setupIssue = state.prerequisiteIssue()
+    try expect(state.setupIssue == nil && state.canSubmit, "改到不需要百炼的设置后，提交入口必须放开")
 }
 
 @MainActor
@@ -301,7 +313,6 @@ func testRetryStartupDuringOnboardingDoesNotLeaveSetup() async throws {
     let state = isolatedAppState(root: root)
     state.activeWorkspace = sampleProfile(vaultPath: root.appending(path: "vault").path)
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     state.startupPhase = .onboarding
 
     await state.retryStartup()
@@ -320,7 +331,6 @@ func testMissingVaultOnConfiguredInstallSurfacesActionableIssue() async throws {
     state.startupPhase = .ready
     state.health = readyHealthStatus()
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
 
     let reconciled = await state.reconcileActiveWorkspace(force: true)
     try expect(!reconciled, "失踪 Vault 的同步必须失败")
@@ -348,7 +358,6 @@ func testMissingFallbackOnConfiguredInstallSurfacesActionableIssue() async throw
     state.startupPhase = .ready
     state.health = readyHealthStatus()
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
 
     let reconciled = await state.reconcileActiveWorkspace(force: true)
     try expect(!reconciled, "低置信度目录缺失时同步必须失败")
@@ -379,7 +388,7 @@ func testCanSubmitRequiresSuccessfulHealthCheck() throws {
 
 func testSetupIssueActionLabelsStayActionable() throws {
     try expect(SetupIssue.dependenciesMissing.actionLabel == "重新检测依赖", "缺依赖横幅必须带检测动作")
-    try expect(SetupIssue.credentialMissing.actionLabel == "填写 API Key", "缺凭证横幅必须带填写动作")
+    try expect(SetupIssue.bailianKeyMissing([.bailianSearch]).actionLabel == "填写 API Key", "缺百炼 Key 横幅必须带填写动作")
     try expect(SetupIssue.vaultUnavailable(workspace: "w", reason: "gone").actionLabel == "重新选择 Vault", "Vault 丢失必须能重新选择")
     try expect(SetupIssue.fallbackMissing(workspace: "w", path: "待归类").actionLabel == "恢复目录", "默认待归类必须能恢复")
     try expect(SetupIssue.fallbackMissing(workspace: "w", path: "归档").actionLabel == "重新映射", "自定义低置信度目录必须能重新映射")
@@ -393,7 +402,15 @@ func testPrerequisiteIssuesMapToTheirFix() throws {
         change(&status)
         return StartupPlanner.issue(for: status, workspace: "w")
     }
-    try expect(issue { $0.credentialConfigured = false } == .credentialMissing, "缺凭证应引导填写 API Key")
+    try expect(
+        issue { $0.bailianKeyMissingFor = [.builtInModel] } == .bailianKeyMissing([.builtInModel]),
+        "缺百炼 Key 应引导填写或改用其他服务"
+    )
+    try expect(
+        issue { $0.bailianKeyMissingFor = [.builtInModel]; $0.vaultWritable = false }
+            == .vaultUnavailable(workspace: "w", reason: "Vault 目录不可写"),
+        "worker 跑不起来的前提优先于缺百炼 Key"
+    )
     try expect(issue { $0.vaultAvailable = false } == .vaultUnavailable(workspace: "w", reason: "所选目录不存在或不可访问"), "Vault 不可用应引导重新选择")
     try expect(issue { $0.vaultWritable = false } == .vaultUnavailable(workspace: "w", reason: "Vault 目录不可写"), "Vault 只读应引导重新选择")
     try expect(issue { $0.runtimeAvailable = false } == .dependenciesMissing, "运行工具缺失应引导检测和安装依赖")
@@ -405,7 +422,8 @@ func testPrerequisiteIssuesMapToTheirFix() throws {
         .appending(path: "../../Sources/TidemarkApp/Resources").standardizedFileURL
     for language in ["en", "zh-Hans"] {
         let strings = try String(contentsOf: resources.appending(path: "\(language).lproj/Localizable.strings"), encoding: .utf8)
-        for reason in ["Vault 目录不可写", "后台服务缺少笔记规则文件，请重新安装 Tidemark。"] {
+        let bailian = [SetupIssue.bailianKeyMissing([]).message] + BailianFeature.allCases.map(\.remedy)
+        for reason in ["Vault 目录不可写", "后台服务缺少笔记规则文件，请重新安装 Tidemark。"] + bailian {
             try expect(strings.contains("\"\(reason)\" = "), "\(language) 资源缺少新提示：\(reason)")
         }
     }
@@ -427,7 +445,6 @@ func testBeginRepairingVaultCanReturnToWorkbenchWithIssueIntact() throws {
     let state = isolatedAppState(root: root)
     state.activeWorkspace = sampleProfile(name: "已配置工作区", vaultPath: root.appending(path: "vault").path)
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     state.setupIssue = .vaultUnavailable(workspace: "已配置工作区", reason: "所选目录不存在或不可访问")
     state.startupPhase = .ready
 
@@ -614,7 +631,6 @@ func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
     state.startupPhase = .ready
     state.health = readyHealthStatus()
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)
@@ -708,14 +724,14 @@ func testLargeVaultScansDoNotBlockTheMainActor() async throws {
     try expect(indexed && state.activeWorkspace?.markdownSnapshot.count == 6_000, "首次开启索引仍须记录全部 Markdown 快照")
     try expect(enabling < scan / 2, "首次开启索引时不得在主线程遍历 Markdown：主线程停顿 \(enabling)，扫描约 \(scan)")
 
-    // With no API key saved or entered, onboarding ends right after the
-    // snapshot, before anything is saved or launched.
+    // A malformed API key ends onboarding right after the snapshot, when the
+    // key is saved, before the profile is saved or anything is launched.
     state.repairActiveWorkspace()
     await state.inspectVault(vault)
     let onboarding = await longestMainActorStall {
         _ = await state.completeOnboarding(
             name: "大工作区",
-            apiKey: "",
+            apiKey: "too-short",
             selectedCategoryPaths: nil,
             fallbackPath: "待归类",
             vaultIndexEnabled: true,
@@ -783,8 +799,10 @@ func testVaultContextRevocationSurvivesInFlightReconciliation() async throws {
     try state.workspaceStore.save(profile)
     state.activeWorkspace = profile
     state.startupPhase = .ready
-    state.dependencies = readyDependencies()
-    // No saved credential: readiness lands on .credentialMissing, so nothing is stopped or launched.
+    // Missing dependencies: readiness lands on .dependenciesMissing, so nothing is stopped or launched.
+    state.dependencies = DependencyReport(items: DependencyKind.allCases.map {
+        DependencyItem(kind: $0, available: false, detail: "missing")
+    })
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)
@@ -860,7 +878,6 @@ func testWorkspaceSwitchBlocksSubmitBeforeStoppingOldWorker() async throws {
     state.startupPhase = .ready
     state.setupIssue = nil
     state.health = readyHealthStatus()
-    state.credentialConfigured = true
     let restarted = try runningSleepProcess()
     defer { terminateTestProcess(restarted) }
     state.backend.adoptOwnedProcessForTests(restarted)
@@ -909,7 +926,6 @@ func testTrustedWorkerReportingMissingPrerequisiteGetsActionableIssue() async th
     state.startupPhase = .ready
     state.health = readyHealthStatus()
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     let child = try runningSleepProcess()
     defer { terminateTestProcess(child) }
     state.backend.adoptOwnedProcessForTests(child)
@@ -1311,7 +1327,6 @@ func testFinishingSetupWaitsForPendingVaultInspection() async throws {
     let state = isolatedAppState(root: root)
     await state.inspectVault(first)
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
     state.startupPhase = .onboarding
     let before = state.vaultInspectionRevision
     let scan = Task { await state.inspectVault(large) }

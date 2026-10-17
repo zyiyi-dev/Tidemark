@@ -244,7 +244,7 @@ struct ResearchActionBar: View {
                 Button("使用百炼搜索继续".localizedDisplay(for: appLanguage)) {
                     Task { await state.controlResearch(job, action: .resume, provider: .bailian) }
                 }
-                if state.hasFirecrawlAPIKey {
+                if state.savedCredentials.firecrawlKey {
                     Button("使用 Firecrawl 继续".localizedDisplay(for: appLanguage)) {
                         Task { await state.controlResearch(job, action: .resume, provider: .firecrawl) }
                     }

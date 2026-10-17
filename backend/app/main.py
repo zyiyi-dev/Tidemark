@@ -95,7 +95,7 @@ app = FastAPI(
     openapi_url=None,
 )
 APP_ID = APP_IDENTIFIER
-API_VERSION = 2
+API_VERSION = 3
 
 
 def _http_detail(exc: BaseException) -> str:
@@ -385,14 +385,18 @@ async def settings_status(
         )
     ] = None,
 ) -> dict[str, Any]:
-    credential = runtime_credentials.get()
     ffmpeg_available, ffprobe_available, browser_available = await _probe_runtime_tools()
     # Read every time, so a model installed from Terminal shows up at once.
     local_asr_available = await asyncio.to_thread(local_engines_available)
     return {
         "app_id": APP_ID,
         "api_version": API_VERSION,
-        "credential_configured": bool(credential),
+        # Empty when the settings can run: either a Bailian key is present or
+        # nothing selected needs one.
+        "bailian_key_missing_for": runtime_credentials.bailian_key_missing_for(
+            asr_engine=processing.asr_engine,
+            video_understanding=processing.video_understanding_enabled,
+        ),
         "vault_available": settings.vault_path.is_dir(),
         "vault_writable": settings.vault_path.is_dir() and os.access(settings.vault_path, os.W_OK),
         "note_policy_available": settings.note_policy_path.is_file(),

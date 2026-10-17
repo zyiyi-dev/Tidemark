@@ -14,7 +14,6 @@ from urllib.parse import urlparse, urlunparse
 import httpx
 
 from app.models import Evidence, SearchSource
-from app.redaction import register_runtime_secrets
 
 if TYPE_CHECKING:
     from app.organizer_research import ResearchControl
@@ -640,10 +639,6 @@ async def _probe_bailian() -> dict[str, str | bool]:
     from app.dashscope_client import client_from_credentials
     from app.runtime_credentials import runtime_credentials
 
-    dash_key = str(runtime_credentials.get() or "").strip()
-    if not dash_key:
-        return _connection_result(False, "bailian", "未配置百炼 API Key")
-    register_runtime_secrets(dash_key)
     client = client_from_credentials(runtime_credentials)
     try:
         await client.generate(
@@ -666,7 +661,7 @@ _PROBE_ERROR_MESSAGES = {"auth": "认证或额度失败", "temp": "服务暂时�
 
 
 def _probe_error_message(exc: Exception) -> str:
-    if getattr(exc, "kind", "") == "model_unavailable":
+    if getattr(exc, "kind", "") in {"model_unavailable", "credential_missing"}:
         return str(exc)
     return _PROBE_ERROR_MESSAGES.get(classify_exception(exc), "搜索服务调用失败")
 

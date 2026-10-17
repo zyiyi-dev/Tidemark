@@ -60,11 +60,10 @@ final class AppState: ObservableObject {
     @Published private(set) var workspaceProfiles: [WorkspaceProfile] = []
     /// Set when profiles.json exists but cannot be read or decoded. Empty means the file is missing or valid.
     @Published var workspaceLoadError: String?
-    @Published var credentialConfigured = false
+    /// Cached so views never read the credential file from disk while rendering.
+    @Published var savedCredentials = CredentialPresence(nil)
     /// Set when credentials.json exists but cannot be read or its permissions cannot be tightened.
     @Published var credentialBlockReason: String?
-    /// Cached so views never read the credential file from disk while rendering.
-    @Published private(set) var hasFirecrawlAPIKey = false
     @Published var isAddingWorkspace = false
     /// Settings is a page drawn over the workbench inside its own window, not
     /// a window of its own, so it never lands on another Space or desktop.
@@ -279,9 +278,7 @@ final class AppState: ObservableObject {
 
     func reloadCredentialState() {
         do {
-            let stored = try credentialStore.load()
-            credentialConfigured = stored != nil
-            hasFirecrawlAPIKey = !(stored?.firecrawlAPIKey ?? "").isEmpty
+            savedCredentials = CredentialPresence(try credentialStore.load())
             credentialBlockReason = nil
         } catch {
             blockSavedCredentials(error.localizedDescription)
@@ -289,15 +286,30 @@ final class AppState: ObservableObject {
     }
 
     func blockSavedCredentials(_ message: String) {
-        credentialConfigured = false
-        hasFirecrawlAPIKey = false
+        savedCredentials = CredentialPresence(nil)
         credentialBlockReason = message
         show(message)
     }
 
     func recordSavedCredentials(_ credentials: StoredCredentials) {
-        credentialConfigured = true
-        hasFirecrawlAPIKey = !credentials.firecrawlAPIKey.isEmpty
+        savedCredentials = CredentialPresence(credentials)
+    }
+
+    /// The App's answer to which of these settings would need the Bailian key
+    /// it does not have. Forms pass their unsaved choices; anything left out
+    /// is read from what is saved.
+    func bailianKeyMissingFor(
+        hasBailianKey: Bool? = nil,
+        customModelConfigured: Bool? = nil,
+        firecrawlConfigured: Bool? = nil
+    ) -> [BailianFeature] {
+        CredentialRequirements.bailianKeyMissingFor(
+            hasBailianKey: hasBailianKey ?? savedCredentials.bailianKey,
+            transcriptionEngine: transcriptionEngine,
+            videoUnderstandingEnabled: videoUnderstandingEnabled,
+            customModelConfigured: customModelConfigured ?? savedCredentials.customModel,
+            firecrawlConfigured: firecrawlConfigured ?? savedCredentials.firecrawlKey
+        )
     }
 
     func storedCredentials() throws -> StoredCredentials? {
@@ -353,6 +365,7 @@ final class AppState: ObservableObject {
                try await inCurrentSession({ try await api.updateTranscriptionEngine(engine) }) == nil { return }
             defaults.set(engine.rawValue, forKey: TranscriptionEngine.storageKey)
             transcriptionEngine = engine
+            await refreshBailianKeyIssue()
         }
     }
 
@@ -363,6 +376,7 @@ final class AppState: ObservableObject {
                try await inCurrentSession({ try await api.updateVideoUnderstandingEnabled(enabled) }) == nil { return }
             defaults.set(enabled, forKey: VideoUnderstandingPreference.storageKey)
             videoUnderstandingEnabled = enabled
+            await refreshBailianKeyIssue()
         }
     }
 

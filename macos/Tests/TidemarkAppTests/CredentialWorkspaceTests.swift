@@ -4,19 +4,82 @@ import Darwin
 import Foundation
 import SwiftUI
 
-func testStoredCredentialCanCompleteOnboardingWithoutReentry() throws {
+func testOnboardingAcceptsAnEmptyOrWellFormedBailianKey() throws {
+    try expect(CredentialInput.isAcceptableBailianKey(""), "百炼 Key 可以留空：不用百炼的设置不需要它")
+    try expect(CredentialInput.isAcceptableBailianKey("  sk-test-0123456789abcdef0123 "), "格式正确的 Key 应允许提交")
     try expect(
-        CredentialInput.canSubmit(apiKey: "", storedCredentialAvailable: true),
-        "已有本地凭证时，首次设置应允许留空保持"
-    )
-    try expect(
-        !CredentialInput.canSubmit(apiKey: "", storedCredentialAvailable: false),
-        "没有已存凭证时，不得接受空 API Key"
-    )
-    try expect(
-        !CredentialInput.canSubmit(apiKey: "1234567890123456789 invalid", storedCredentialAvailable: false),
+        !CredentialInput.isAcceptableBailianKey("1234567890123456789 invalid"),
         "新 API Key 含空白时不得启用提交"
     )
+    try expect(!CredentialInput.isAcceptableBailianKey("too-short"), "过短的 API Key 不得启用提交")
+}
+
+func testBailianRequirementsMatchTheSharedFixture() throws {
+    struct Case: Decodable {
+        let asrEngine: String
+        let videoUnderstanding: Bool
+        let customModel: Bool
+        let firecrawl: Bool
+        let features: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case asrEngine = "asr_engine", videoUnderstanding = "video_understanding"
+            case customModel = "custom_model", firecrawl, features
+        }
+    }
+    // The worker's tests read the same file; together they hold both sides to one answer.
+    let fixture = URL(filePath: #filePath).deletingLastPathComponent()
+        .appending(path: "../../../backend/tests/fixtures/bailian_key_requirements.json").standardizedFileURL
+    let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: fixture))
+    try expect(cases.count == TranscriptionEngine.allCases.count * 8, "契约样例必须覆盖每一种设置组合")
+    for item in cases {
+        guard let engine = TranscriptionEngine(rawValue: item.asrEngine) else {
+            throw ContractFailure.failed("契约样例里的转写方式 App 不认识：\(item.asrEngine)")
+        }
+        let features = CredentialRequirements.bailianFeatures(
+            transcriptionEngine: engine,
+            videoUnderstandingEnabled: item.videoUnderstanding,
+            customModelConfigured: item.customModel,
+            firecrawlConfigured: item.firecrawl
+        )
+        try expect(features.map(\.rawValue) == item.features, "需要百炼 Key 的功能与 worker 不一致：\(item)")
+        let withKey = CredentialRequirements.bailianKeyMissingFor(
+            hasBailianKey: true,
+            transcriptionEngine: engine,
+            videoUnderstandingEnabled: item.videoUnderstanding,
+            customModelConfigured: item.customModel,
+            firecrawlConfigured: item.firecrawl
+        )
+        try expect(withKey.isEmpty, "已有百炼 Key 时不应缺任何项：\(item)")
+    }
+}
+
+@MainActor
+func testFormsReadUnsavedChoicesAndFallBackToSavedOnes() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: "tidemark-bailian-forms-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let defaults = InMemoryPreferences()
+    defaults.set(TranscriptionEngine.apple.rawValue, forKey: TranscriptionEngine.storageKey)
+    defaults.set(true, forKey: VideoUnderstandingPreference.storageKey)
+    let state = isolatedAppState(root: root, defaults: defaults)
+
+    try expect(
+        state.bailianKeyMissingFor() == [.builtInModel, .bailianSearch, .videoUnderstanding],
+        "什么都没保存时，内置模型、百炼搜索和开启的视频理解都要用百炼 Key"
+    )
+    state.recordSavedCredentials(StoredCredentials(
+        ingestionModel: CustomModelConfiguration(
+            baseURL: "https://models.example.com/v1", apiKey: "test-model-key", requestFormat: .openAIChat, model: "m"
+        ),
+        firecrawlAPIKey: "fc-test-00000000"
+    ))
+    try expect(state.bailianKeyMissingFor() == [.videoUnderstanding], "已保存自定义模型和 Firecrawl 后只剩视频理解")
+    try expect(
+        state.bailianKeyMissingFor(firecrawlConfigured: false) == [.bailianSearch, .videoUnderstanding],
+        "表单里切回百炼搜索时应按未保存的选择提示"
+    )
+    try expect(state.bailianKeyMissingFor(hasBailianKey: true).isEmpty, "表单里填了百炼 Key 就不缺")
 }
 
 func testFileCredentialStoreSurvivesRebuildsAndStaysPrivate() throws {
@@ -49,6 +112,23 @@ func testFileCredentialStoreSurvivesRebuildsAndStaysPrivate() throws {
         try store.save(StoredCredentials(apiKey: "too-short"))
         throw ContractFailure.failed("格式无效的 API Key 必须被拒绝")
     } catch CredentialError.invalidAPIKey {}
+
+    // Without a Bailian key the file leaves `api_key` out and reads back as none.
+    try store.save(StoredCredentials(firecrawlAPIKey: "fc-test-0123456789"))
+    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+    try expect(saved?["api_key"] == nil, "没有百炼 Key 时不得写入空的 api_key")
+    let withoutKey = try store.load()
+    try expect(withoutKey == StoredCredentials(firecrawlAPIKey: "fc-test-0123456789"), "没有百炼 Key 的凭证文件应照常读回")
+
+    // A file written before the key became optional reads unchanged.
+    try Data(#"{"api_key":"sk-test-0123456789abcdef0123","model_configs":{},"firecrawl_api_key":""}"#.utf8).write(to: file)
+    let earlier = try store.load()
+    try expect(earlier == StoredCredentials(apiKey: "sk-test-0123456789abcdef0123"), "旧版凭证文件必须照常读取")
+    try Data(#"{"api_key":"","model_configs":{},"firecrawl_api_key":""}"#.utf8).write(to: file)
+    do {
+        _ = try store.load()
+        throw ContractFailure.failed("写出来的 api_key 不会是空串；遇到时必须当作损坏，而不是静默当成没有 Key")
+    } catch CredentialError.corruptRecord {}
 
     try Data("not json".utf8).write(to: file)
     do {
@@ -262,7 +342,7 @@ func testUnreadableCredentialIsNotPresentedAsMissingKey() async throws {
     await state.retryStartup()
     try expect(state.banner?.message == message, "应显示读取失败原因：\(state.banner?.message ?? "无")")
     try expect(
-        state.setupIssue != .credentialMissing,
+        state.setupIssue == .credentialBlocked(message),
         "不得引导重新填写 API Key，实际：\(String(describing: state.setupIssue))"
     )
 }
@@ -276,10 +356,8 @@ func testCredentialUpdateKeepsStoredValuesWhenFieldsAreBlank() throws {
     )
     try expect(cleared.apiKey == current.apiKey && cleared.firecrawlAPIKey.isEmpty,
                "勾选清除时只应清空 Firecrawl API Key")
-    do {
-        _ = try CredentialUpdate.resolve(apiKey: "  ", current: nil)
-        throw ContractFailure.failed("没有既有凭证时留空必须失败")
-    } catch CredentialError.invalidAPIKey {}
+    let none = try CredentialUpdate.resolve(apiKey: "  ", current: nil)
+    try expect(none.apiKey.isEmpty, "没有既有凭证时留空就是不配百炼 Key")
 }
 
 func testVaultSelectionHasNoImplicitWrites() throws {
@@ -843,8 +921,8 @@ func testStoredFilesRejectAnyMissingRequiredField() throws {
         "credentials.json",
         try Data(contentsOf: root.appending(path: "credentials.json")),
         as: StoredCredentials.self,
-        // Absent means no custom ingestion model.
-        optional: ["model_configs.ingestion"]
+        // Absent means no Bailian key, or no custom ingestion model.
+        optional: ["api_key", "model_configs.ingestion"]
     )
 
     let store = WorkspaceStore(root: root.appending(path: "support"))

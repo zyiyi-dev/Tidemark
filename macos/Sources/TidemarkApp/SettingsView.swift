@@ -153,9 +153,21 @@ private struct SettingsAPIPage: View {
     @ViewBuilder
     private var apiSections: some View {
         Section {
-            RevealableAPIKeyField(title: "API Key", prompt: "必填", text: $apiKey, revealed: $revealAPIKey)
-            Text("语音转文字（qwen3-asr-flash-filetrans）始终使用这个 Key；下方选择内置模型或百炼搜索时，也用它调用。")
+            let missing = bailianKeyMissingFor
+            RevealableAPIKeyField(title: "API Key", prompt: missing.isEmpty ? "选填" : "必填", text: $apiKey, revealed: $revealAPIKey)
+            Text("云端转写、内置整理模型、百炼搜索和视频理解用这个 Key；这几项都不用时可以留空。")
                 .font(.caption).foregroundStyle(.secondary)
+            if !missing.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    pendingNote("还没有填写，当前设置里这几项要用它：")
+                    ForEach(missing, id: \.self) { feature in
+                        Text(feature.remedy.localizedDisplay(for: appLanguage))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 22)
+                }
+            }
         } header: {
             SettingsSectionTitle(title: "阿里云百炼")
         }
@@ -273,6 +285,15 @@ private struct SettingsAPIPage: View {
         InkLabel(text.localizedDisplay(for: appLanguage), kind: .problem, size: 13)
             .font(.caption)
             .foregroundStyle(Theme.warning)
+    }
+
+    /// What the choices on this page, saved or not, would run on Bailian without a key.
+    private var bailianKeyMissingFor: [BailianFeature] {
+        state.bailianKeyMissingFor(
+            hasBailianKey: !trimmed(apiKey).isEmpty || !(stored?.apiKey ?? "").isEmpty,
+            customModelConfigured: usesCustomModel,
+            firecrawlConfigured: searchProvider == .firecrawl
+        )
     }
 
     private var savedSearchProvider: SearchProvider {
@@ -395,6 +416,7 @@ private struct SettingsGeneralPage: View {
     @Binding var darkToneRawValue: String
     @State private var checkingSpeechModel = false
     @State private var speechModelChecks = 0
+    @State private var showingUsageNotice = false
 
     var body: some View {
         Section {
@@ -474,6 +496,9 @@ private struct SettingsGeneralPage: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if state.transcriptionEngine == .cloud, !state.savedCredentials.bailianKey {
+                missingKeyNote("云端转写要用阿里云百炼 API Key，请在「API 配置」填写。")
+            }
             switch state.transcriptionEngine {
             case .qwen3: localSpeechModelRow
             case .apple where state.health?.localSpeech.apple == false:
@@ -497,6 +522,9 @@ private struct SettingsGeneralPage: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if state.videoUnderstandingEnabled, !state.savedCredentials.bailianKey {
+                missingKeyNote("视频理解要用阿里云百炼 API Key，请在「API 配置」填写。")
+            }
             if let model = state.health?.visionModel {
                 Text("视觉模型：\(model)".localizedDisplay(for: appLanguage))
                     .font(.caption)
@@ -505,6 +533,27 @@ private struct SettingsGeneralPage: View {
         } header: {
             SettingsSectionTitle(title: "视频理解")
         }
+
+        Section {
+            HStack {
+                Text("仅供个人学习与研究。只处理有权观看的公开视频，内容会发给你选择的服务。".localizedDisplay(for: appLanguage))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button("查看须知".localizedDisplay(for: appLanguage)) { showingUsageNotice = true }
+                    .buttonStyle(.glass)
+                    .popover(isPresented: $showingUsageNotice, arrowEdge: .trailing) { UsageNoticePopover() }
+            }
+        } header: {
+            SettingsSectionTitle(title: "使用须知")
+        }
+    }
+
+    private func missingKeyNote(_ text: String) -> some View {
+        InkLabel(text.localizedDisplay(for: appLanguage), kind: .problem, size: 13)
+            .font(.caption)
+            .foregroundStyle(Theme.warning)
     }
 
     /// The model is optional: without it this engine is simply unavailable.

@@ -147,3 +147,67 @@ struct LocalDependenciesSection: View {
         }
     }
 }
+
+/// What Tidemark is for and where its data goes, shown on the setup page and
+/// again from Settings → General. Reading it is not a gate.
+enum UsageNotice {
+    static let points = [
+        "仅供个人学习与研究使用。",
+        "只处理你有权观看的公开视频。",
+        "遵守各平台的服务条款和版权：不要传播下载的媒体，也不要用生成的内容侵犯他人权利。",
+        "AI 整理与联网核实都可能出错，重要信息请自行核对。",
+        "音频、画面和文本会发送到你选择的服务（转写、整理模型、联网搜索）；具体发送什么，见隐私说明 PRIVACY.md。",
+    ]
+}
+
+/// The notice's title: a page doodle and an orange pen squiggle under the word.
+struct UsageNoticeTitle: View {
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            InkDoodle(kind: .page, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("使用须知".localizedDisplay(for: appLanguage))
+                HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 1.4, seed: 47)
+                    .frame(width: 26, height: 6)
+            }
+        }
+    }
+}
+
+/// The points, each behind a short orange pen dash as on a note card. It is
+/// content, so it carries no glass of its own.
+struct UsageNoticePoints: View {
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Array(UsageNotice.points.enumerated()), id: \.offset) { index, point in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HandDrawnRule(color: Theme.claudeOrange.opacity(0.75), lineWidth: 1.6, seed: 900 + index)
+                        .frame(width: 10, height: 6)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    Text(point.localizedDisplay(for: appLanguage))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The notice on its own, for the popover Settings opens; the system draws
+/// that popover in Liquid Glass.
+struct UsageNoticePopover: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            UsageNoticeTitle()
+                .font(.headline)
+            UsageNoticePoints()
+        }
+        .padding(20)
+        .frame(width: Theme.usageNoticeWidth, alignment: .leading)
+    }
+}

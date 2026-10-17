@@ -284,7 +284,7 @@ class JobProcessor:
         job_id: str,
         checkpoints: JobCheckpointStore,
         metadata: VideoMetadata,
-    ) -> tuple[TranscriptionResult, Any] | None:
+    ) -> tuple[TranscriptionResult, Any]:
         """Recognize the audio with the engine chosen in Settings when this stage starts."""
         engine = processing.asr_engine
         language = str(self._details.get("spoken_language") or "")
@@ -324,10 +324,8 @@ class JobProcessor:
         job_id: str,
         checkpoints: JobCheckpointStore,
         language: str,
-    ) -> tuple[TranscriptionResult, Any] | None:
-        client = await self._new_client(job_id)
-        if client is None:
-            return None
+    ) -> tuple[TranscriptionResult, Any]:
+        client = self._client()
         await self.update(
             job_id,
             status="transcribing",
@@ -378,7 +376,7 @@ class JobProcessor:
         transcription: TranscriptionResult,
         video_path: Path | None,
         client: Any | None,
-    ) -> tuple[VisualReading, Any] | None:
+    ) -> tuple[VisualReading, Any]:
         """Read the picture where it carries content. A failure here costs the
         note its picture, not the job."""
         started = time.monotonic()
@@ -386,9 +384,7 @@ class JobProcessor:
             reading = VisualReading(error="下载到的视频没有可读取的画面")
         else:
             if client is None:
-                client = await self._new_client(job_id)
-                if client is None:
-                    return None
+                client = self._client()
             await self._enter_stage("vision", job_id, waiting_stage="等待理解画面")
             await self.update(job_id, status="analyzing", stage=INDEX_STAGE, progress=46)
             started = time.monotonic()
@@ -425,7 +421,7 @@ class JobProcessor:
         metadata: VideoMetadata,
         transcription: TranscriptionResult,
         client: Any | None,
-    ) -> tuple[OrganizedNote, Usage, Analysis, str] | None:
+    ) -> tuple[OrganizedNote, Usage, Analysis, str]:
         timings = self._timings
         await self.update(
             job_id,
@@ -498,9 +494,7 @@ class JobProcessor:
             await self.update(job_id, **fields)
 
         if client is None:
-            client = await self._new_client(job_id)
-            if client is None:
-                return None
+            client = self._client()
         organizer_options: dict[str, Any] = {"category_registry": self.category_registry}
         if self.research_control is not None:
             organizer_options["research_control"] = self.research_control
@@ -684,28 +678,19 @@ class JobProcessor:
             if subtitles is not None:
                 transcription = subtitles
         if transcription is None:
-            transcribed = await self._transcribe(job_id, checkpoints, metadata)
+            transcription, client = await self._transcribe(job_id, checkpoints, metadata)
             self._leave_stage()
-            if transcribed is None:
-                return None
-            transcription, client = transcribed
         if request.video:
-            understood = await self._understand_video(
+            visual, client = await self._understand_video(
                 job_id, checkpoints, metadata, transcription, video_path, client
             )
             self._leave_stage()
-            if understood is None:
-                return None
-            visual, client = understood
         material = visual.merged_into(transcription) if visual is not None else transcription
         await self._enter_stage("organize", job_id, waiting_stage="等待整理")
-        organized = await self._organize_note(
+        note, usage, analysis, preferred_category = await self._organize_note(
             job_id, checkpoints, metadata, material, client
         )
         self._leave_stage()
-        if organized is None:
-            return None
-        note, usage, analysis, preferred_category = organized
         return metadata, note, usage, analysis, preferred_category
 
     async def _park_organized_draft(
@@ -846,10 +831,8 @@ class JobProcessor:
             for item in evidence
         ]
 
-    async def _new_client(self, job_id: str) -> Any | None:
-        if not await asyncio.to_thread(self.credential_store.get):
-            await self.fail(job_id, "未找到阿里云百炼 API Key")
-            return None
+    def _client(self) -> Any:
+        # A stage that needs Bailian without a key fails in the client's auth_headers.
         return client_from_credentials(self.credential_store, self.client_factory)
 
     @staticmethod

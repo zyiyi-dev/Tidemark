@@ -190,6 +190,8 @@ enum Theme {
     static let readingWidth: CGFloat = 780
     /// The welcome page's four-panel strip.
     static let storyboardWidth: CGFloat = 940
+    /// The usage notice popover in Settings.
+    static let usageNoticeWidth: CGFloat = 420
     /// Settings floats over the workbench as a card that takes a share of the
     /// window between these bounds, so the workbench stays visible around it,
     /// and always leaves a margin in a small window.

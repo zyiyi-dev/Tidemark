@@ -118,7 +118,7 @@ func readyHealthStatus() -> SettingsStatus {
     SettingsStatus(
         appID: AppIdentity.bundleID,
         apiVersion: SettingsStatus.expectedAPIVersion,
-        credentialConfigured: true,
+        bailianKeyMissingFor: [],
         vaultAvailable: true,
         vaultWritable: true,
         notePolicyAvailable: true,
@@ -145,7 +145,7 @@ func settingsStatusJSON(
     var object: [String: Any] = [
         "app_id": appID,
         "api_version": apiVersion,
-        "credential_configured": true,
+        "bailian_key_missing_for": [String](),
         "vault_available": true,
         "vault_writable": true,
         "note_policy_available": true,

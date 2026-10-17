@@ -195,20 +195,23 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
     try state.workspaceStore.save(profile)
     state.activeWorkspace = profile
     state.dependencies = readyDependencies()
-    state.credentialConfigured = true
+    // No key saved yet, so the API and General pages show what needs one.
+    state.recordSavedCredentials(StoredCredentials())
     state.health = readyHealthStatus()
 
     func settle(_ view: NSView) {
         view.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     }
-    func capture<V: View>(_ content: V, name: String, scheme: ColorScheme, size: NSSize) throws {
+    func capture<V: View>(
+        _ content: V, name: String, scheme: ColorScheme, size: NSSize, language: AppLanguage = .chinese
+    ) throws {
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         NSApp.appearance = appearance
         window.appearance = appearance
         window.setContentSize(size)
         let host = NSHostingView(rootView: content
-            .environment(\.appLanguage, .chinese)
+            .environment(\.appLanguage, language)
             .environment(\.colorScheme, scheme)
             .preferredColorScheme(scheme)
             .transaction { $0.disablesAnimations = true }
@@ -241,8 +244,15 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
                 size: NSSize(width: Theme.settingsCardMaxSize.width, height: 1360)
             )
         }
+        try capture(
+            SettingsView(initialPage: .general).environmentObject(state),
+            name: "settings-general-en-\(schemeName)",
+            scheme: scheme,
+            size: NSSize(width: Theme.settingsCardMaxSize.width, height: 1360),
+            language: .english
+        )
         state.activeWorkspace = nil
-        state.credentialConfigured = false
+        state.recordSavedCredentials(StoredCredentials())
         state.vaultInspection = VaultInspection(
             status: .confirmed,
             selectedURL: URL(filePath: "/Vaults/Knowledge"),
@@ -255,12 +265,25 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
             ],
             message: "已识别可复用的现有目录"
         )
-        try capture(
-            OnboardingView().environmentObject(state),
-            name: "onboarding-\(schemeName)",
-            scheme: scheme,
-            size: NSSize(width: 720, height: 1080)
-        )
+        // A first run with no key: the key hint lists what the defaults would
+        // need it for, and the usage notice closes the form.
+        for language in [AppLanguage.chinese, .english] {
+            let suffix = language == .english ? "-en" : ""
+            try capture(
+                OnboardingView().environmentObject(state),
+                name: "onboarding\(suffix)-\(schemeName)",
+                scheme: scheme,
+                size: NSSize(width: 720, height: 1400),
+                language: language
+            )
+            try capture(
+                UsageNoticePopover(),
+                name: "usage-notice\(suffix)-\(schemeName)",
+                scheme: scheme,
+                size: NSSize(width: Theme.usageNoticeWidth, height: 300),
+                language: language
+            )
+        }
         // A key left on this Mac by an earlier install, plus a custom model
         // and Firecrawl, for the filled-in variants of both pages.
         let credentials = root.appending(path: "state/credentials/credentials.json")
@@ -274,7 +297,7 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
             ),
             firecrawlAPIKey: "fc-test-00000000"
         ))
-        state.credentialConfigured = true
+        state.reloadCredentialState()
         try capture(
             OnboardingView().environmentObject(state),
             name: "onboarding-saved-key-\(schemeName)",
@@ -291,7 +314,7 @@ func testSettingsAndOnboardingRenderInBothAppearances() throws {
         )
         try manager.removeItem(at: credentials)
         state.activeWorkspace = profile
-        state.credentialConfigured = true
+        state.recordSavedCredentials(StoredCredentials())
         state.vaultInspection = nil
     }
 }

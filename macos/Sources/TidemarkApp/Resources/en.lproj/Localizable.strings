@@ -158,7 +158,6 @@
 "待归类" = "待归类";
 "必填" = "Required";
 "阿里云百炼" = "Alibaba Cloud Model Studio";
-"语音转文字（qwen3-asr-flash-filetrans）始终使用这个 Key；下方选择内置模型或百炼搜索时，也用它调用。" = "Speech-to-text (qwen3-asr-flash-filetrans) always uses this key. The built-in model and Bailian Search below use it too.";
 "内置" = "Built-in";
 "自定义" = "Custom";
 "接口地址" = "Base URL";
@@ -208,7 +207,6 @@
 "重新检查本地依赖、知识库和 API Key。可随时返回工作台，不会自动改动已有工作区。" = "Checks local dependencies, the Vault, and the API Key again. You can return to the workbench at any time; existing workspaces are not changed automatically.";
 "打开完整设置引导" = "Open Full Setup";
 "已填入这台 Mac 上保存过的 Key（删除 App 不会删除它）。可以直接使用，也可以换成新的。" = "Filled in with the key already saved on this Mac (deleting the app does not delete it). Use it as is or replace it.";
-"用于语音转文字，以及默认的笔记整理和联网核实。完成设置后，可在“设置 → API 配置”中改用自定义模型或 Firecrawl。" = "Used for speech-to-text and, by default, for organizing notes and web verification. After setup, you can switch to a custom model or Firecrawl in Settings → API Settings.";
 "选择要添加的 Obsidian 知识库。检查只读，点击“完成设置”后才会创建缺失的“待归类”目录。" = "Choose the Obsidian Vault to add. Checks are read-only; a missing “待归类” folder is created only when you click Finish Setup.";
 "依次确认本地依赖、Obsidian 知识库和阿里云百炼 API Key。检查只读，点击“完成设置”后才会创建缺失的“待归类”目录。" = "Confirm local dependencies, an Obsidian Vault, and an Alibaba Cloud Model Studio API Key, in that order. Checks are read-only; a missing “待归类” folder is created only when you click Finish Setup.";
 
@@ -281,7 +279,6 @@
 "自有服务已就绪" = "Local service is ready";
 "服务已停止" = "Service stopped";
 "运行依赖尚未就绪，工作台暂时无法处理任务。" = "Runtime dependencies are not ready, so the workbench cannot process jobs yet.";
-"还没有可用的阿里云百炼 API Key。请在设置中填写。" = "No Alibaba Cloud Model Studio API Key is available. Add one in Settings.";
 "本地服务启动失败，任务暂时无法处理。" = "The local service failed to start, so jobs cannot be processed yet.";
 "重新检测依赖" = "Check Dependencies Again";
 "填写 API Key" = "Enter API Key";
@@ -707,7 +704,6 @@
 "百炼联网搜索可用" = "Bailian web search is available";
 "不支持的搜索服务" = "Unsupported search service";
 "未配置 Firecrawl API Key" = "No Firecrawl API Key is configured";
-"未配置百炼 API Key" = "No Bailian API Key is configured";
 "认证或额度失败" = "Authentication failed or the quota ran out";
 "服务暂时不可用" = "The service is temporarily unavailable";
 "搜索请求无效" = "The search request is invalid";
@@ -776,3 +772,30 @@
 "点开看看喂了哪些" = "Click to see what you fed me";
 "Clawd 嘴里的链接" = "Links Clawd Is Holding";
 "关闭设置（⌘, 或 Esc）" = "Close Settings (⌘, or Esc)";
+
+/* Optional Bailian key and usage notice */
+"当前设置要用阿里云百炼 API Key，但还没有填写，暂时不能开工。请在设置里填写，或把下面这些改成不需要百炼的选项。" = "Your current settings use an Alibaba Cloud Model Studio API Key, but none is set, so new jobs can’t start. Add one in Settings, or switch the items below to options that don’t use Model Studio.";
+"云端转写：可在「设置 → 通用」改用本机转写" = "Cloud transcription: switch to on-device transcription in Settings → General";
+"内置整理模型：可在「设置 → API 配置」改用自定义整理模型" = "Built-in organization model: switch to a custom model in Settings → API Settings";
+"百炼搜索：可在「设置 → API 配置」改用 Firecrawl" = "Bailian Search: switch to Firecrawl in Settings → API Settings";
+"视频理解：可在「设置 → 通用」关闭" = "Video understanding: turn it off in Settings → General";
+"配置不完整" = "Setup incomplete";
+"推荐填写" = "Recommended";
+"推荐填写：默认设置直接可用，语音转文字、笔记整理和联网核实都用它。完成设置后，可在“设置 → API 配置”中改用自定义模型或 Firecrawl。" = "Recommended: the default settings work with it as is, for speech-to-text, organizing notes, and web verification. After setup, you can switch to a custom model or Firecrawl in Settings → API Settings.";
+"推荐填写，默认设置直接可用。也可以留空完成设置，但开工前要在设置里改好下面几项：" = "Recommended: the default settings work with it as is. You can also leave it empty and finish setup, but change these in Settings before starting a job:";
+"选填" = "Optional";
+"云端转写、内置整理模型、百炼搜索和视频理解用这个 Key；这几项都不用时可以留空。" = "Cloud transcription, the built-in organization model, Bailian Search, and video understanding use this key. If you use none of them, leave it empty.";
+"还没有填写，当前设置里这几项要用它：" = "Not set yet, and these current settings need it:";
+"云端转写要用阿里云百炼 API Key，请在「API 配置」填写。" = "Cloud transcription needs an Alibaba Cloud Model Studio API Key. Add it under API Settings.";
+"视频理解要用阿里云百炼 API Key，请在「API 配置」填写。" = "Video understanding needs an Alibaba Cloud Model Studio API Key. Add it under API Settings.";
+"使用须知" = "Usage Notice";
+"仅供个人学习与研究使用。" = "For personal study and research only.";
+"只处理你有权观看的公开视频。" = "Only process public videos you have the right to watch.";
+"遵守各平台的服务条款和版权：不要传播下载的媒体，也不要用生成的内容侵犯他人权利。" = "Follow each platform’s terms of service and copyright: don’t share downloaded media, and don’t use generated content to infringe anyone’s rights.";
+"AI 整理与联网核实都可能出错，重要信息请自行核对。" = "AI organization and web verification can be wrong; check anything important yourself.";
+"音频、画面和文本会发送到你选择的服务（转写、整理模型、联网搜索）；具体发送什么，见隐私说明 PRIVACY.md。" = "Audio, frames, and text are sent to the services you choose (transcription, the organization model, web search); PRIVACY.md describes exactly what is sent.";
+"仅供个人学习与研究。只处理有权观看的公开视频，内容会发给你选择的服务。" = "For personal study and research only. Process only public videos you have the right to watch; content goes to the services you choose.";
+"查看须知" = "View Notice";
+
+/* Worker: a Bailian request without a key */
+"没有阿里云百炼 API Key，这一步无法调用百炼。请在「设置 → API 配置」填写，或在设置中改用本机转写、自定义整理模型、Firecrawl，或关闭视频理解。" = "There is no Alibaba Cloud Model Studio API Key, so this step can’t call Model Studio. Add one in Settings → API Settings, or switch to on-device transcription, a custom organization model, or Firecrawl, or turn off video understanding.";

@@ -37,7 +37,8 @@ class DashScopeError(RuntimeError):
         # Tokens a rejected but billed response consumed; callers add them to the job.
         self.usage = usage
         # "length" is an output-limit stop; "model_unavailable" means Bailian no longer
-        # serves the built-in model. Callers branch on this, not on the message.
+        # serves the built-in model; "credential_missing" means no Bailian key was
+        # supplied. Callers branch on this, not on the message.
         self.kind = kind
         self.status_code = status_code
         self.retryable = retryable
@@ -60,6 +61,10 @@ _ASR_LANGUAGES = frozenset(
 )
 
 
+BAILIAN_KEY_MISSING = (
+    "没有阿里云百炼 API Key，这一步无法调用百炼。请在「设置 → API 配置」填写，"
+    "或在设置中改用本机转写、自定义整理模型、Firecrawl，或关闭视频理解。"
+)
 _LENGTH_LIMIT = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
 _CONTEXT_LIMIT = "输入与输出超出模型上下文窗口，内容不完整；请使用较短视频后重试"
 _INVALID_RESPONSE = "模型响应格式无效"
@@ -238,6 +243,10 @@ class DashScopeClient:
 
     @property
     def auth_headers(self) -> dict[str, str]:
+        """Every Bailian request takes its key here, so this is the one place a
+        missing key stops it before anything is sent."""
+        if not self.api_key:
+            raise DashScopeError(BAILIAN_KEY_MISSING, kind="credential_missing")
         return {"Authorization": f"Bearer {self.api_key}"}
 
     @staticmethod
@@ -937,5 +946,6 @@ def client_from_credentials(
     credentials: RuntimeCredentialStore,
     factory: Callable[..., Any] = DashScopeClient,
 ) -> Any:
-    """Model client for the parent-supplied API key; callers own the missing-key policy."""
-    return factory(credentials.get(), model_configs=credentials.get_model_configs())
+    """Model client for the parent-supplied keys. Without a Bailian key it still
+    serves a custom model; a Bailian request then fails in ``auth_headers``."""
+    return factory(credentials.get() or "", model_configs=credentials.get_model_configs())

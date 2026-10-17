@@ -9,6 +9,7 @@ import pytest
 
 from app import job_processor
 from app.checkpoints import JobCheckpointStore
+from app.dashscope_client import BAILIAN_KEY_MISSING, DashScopeClient
 from app.config import processing
 from app.database import Database
 from app.downloader import DownloadResult
@@ -26,6 +27,7 @@ from app.models import (
     VisualReading,
 )
 from app.pipeline import JobManager, StageLimiter
+from app.runtime_credentials import RuntimeCredentialStore
 from tests.fakes import FakeRuntimeCredentials, make_database, seed_job
 
 SOURCE_URL = "https://www.youtube.com/watch?v=abc"
@@ -253,6 +255,17 @@ async def test_a_local_engine_failure_fails_the_job_with_its_message(
     job = await Harness(tmp_path).run()
 
     assert job["status"] == "failed" and "尚未安装" in job["error"]
+
+
+@pytest.mark.asyncio
+async def test_cloud_recognition_without_a_bailian_key_fails_with_the_way_out(tmp_path: Path, reading_spy) -> None:
+    harness = Harness(tmp_path)
+    harness.processor.credential_store = RuntimeCredentialStore()
+    harness.processor.client_factory = DashScopeClient
+    job = await harness.run()
+
+    assert job["status"] == "failed" and job["error"].startswith(BAILIAN_KEY_MISSING)
+    assert not any(stage.startswith("云端转写中") for stage in harness.stages)
 
 
 @pytest.mark.asyncio

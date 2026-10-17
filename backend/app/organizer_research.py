@@ -332,8 +332,8 @@ class _ResearchSession:
     async def handle_tool_error(self, exc: Exception) -> None:
         kind = classify_exception(exc)
         message = ""
-        if getattr(exc, "kind", "") == "model_unavailable":
-            # A fixed message that names the model and the way out; no request content.
+        if getattr(exc, "kind", "") in {"model_unavailable", "credential_missing"}:
+            # A fixed message that names what is missing and the way out; no request content.
             message = str(exc)
         elif kind == "temp":
             if self.ledger.note_temp_fail():

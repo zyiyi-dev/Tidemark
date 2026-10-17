@@ -22,6 +22,26 @@ SUPPORTED_REQUEST_FORMATS = frozenset(
 )
 
 
+# Settings that call Alibaba Cloud Model Studio with the Bailian key, in the
+# order the App lists them. `CredentialRequirements` in StartupPlanner.swift is
+# the App's twin; tests/fixtures/bailian_key_requirements.json holds both to
+# the same answers.
+BAILIAN_FEATURES = ("cloud_asr", "builtin_model", "bailian_search", "video_understanding")
+
+
+def bailian_features(
+    *, asr_engine: str, video_understanding: bool, custom_model: bool, firecrawl: bool
+) -> list[str]:
+    """The features these settings would run on Bailian."""
+    used = {
+        "cloud_asr": asr_engine == "cloud",
+        "builtin_model": not custom_model,
+        "bailian_search": not firecrawl,
+        "video_understanding": video_understanding,
+    }
+    return [feature for feature in BAILIAN_FEATURES if used[feature]]
+
+
 class CredentialFormatError(ValueError):
     """Bootstrap credential rejection; its text is fixed and never includes the input."""
 
@@ -105,6 +125,17 @@ class RuntimeCredentialStore:
     def get_firecrawl_api_key(self) -> str:
         return self._snapshot.firecrawl_api_key
 
+    def bailian_key_missing_for(self, *, asr_engine: str, video_understanding: bool) -> list[str]:
+        """Features the current settings run on Bailian although no Bailian key was supplied."""
+        if self._snapshot.api_key:
+            return []
+        return bailian_features(
+            asr_engine=asr_engine,
+            video_understanding=video_understanding,
+            custom_model="ingestion" in self._snapshot.model_configs,
+            firecrawl=bool(self._snapshot.firecrawl_api_key),
+        )
+
     def accepts(self, candidate: str) -> bool:
         expected = self._snapshot.session_token
         if not expected or not isinstance(candidate, str):
@@ -124,7 +155,7 @@ class RuntimeCredentialStore:
 
     @property
     def configured(self) -> bool:
-        return bool(self._snapshot.api_key and self._snapshot.session_token)
+        return bool(self._snapshot.session_token)
 
 
 def _require_firecrawl_api_key(value: object) -> None:
@@ -139,7 +170,8 @@ def _require_firecrawl_api_key(value: object) -> None:
 
 
 def _require_session_material(api_key: str, session_token: str, startup_proof_secret: str) -> None:
-    if len(api_key.strip()) < 20:
+    # Empty means no Bailian key: the settings may not need one.
+    if api_key.strip() and len(api_key.strip()) < 20:
         raise CredentialFormatError("API Key 格式无效")
     if len(session_token) < 32:
         raise CredentialFormatError("本地会话令牌格式无效")

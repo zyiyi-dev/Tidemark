@@ -39,6 +39,11 @@ struct OnboardingView: View {
                 )
                 if !state.isAddingWorkspace {
                     credentialSection
+                    Section {
+                        UsageNoticePoints()
+                    } header: {
+                        UsageNoticeTitle()
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -98,12 +103,24 @@ struct OnboardingView: View {
 
     private var credentialSection: some View {
         Section {
-            RevealableAPIKeyField(title: "API Key", prompt: "必填", text: $apiKey, revealed: $revealAPIKey)
+            RevealableAPIKeyField(title: "API Key", prompt: "推荐填写", text: $apiKey, revealed: $revealAPIKey)
             VStack(alignment: .leading, spacing: 4) {
                 if !savedAPIKey.isEmpty, apiKey == savedAPIKey {
                     Text("已填入这台 Mac 上保存过的 Key（删除 App 不会删除它）。可以直接使用，也可以换成新的。")
                 }
-                Text("用于语音转文字，以及默认的笔记整理和联网核实。完成设置后，可在“设置 → API 配置”中改用自定义模型或 Firecrawl。")
+                let missing = state.bailianKeyMissingFor(
+                    hasBailianKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || state.savedCredentials.bailianKey
+                )
+                if missing.isEmpty {
+                    Text("推荐填写：默认设置直接可用，语音转文字、笔记整理和联网核实都用它。完成设置后，可在“设置 → API 配置”中改用自定义模型或 Firecrawl。")
+                } else {
+                    Text("推荐填写，默认设置直接可用。也可以留空完成设置，但开工前要在设置里改好下面几项：")
+                    ForEach(missing, id: \.self) { feature in
+                        Text(feature.remedy.localizedDisplay(for: appLanguage))
+                            .foregroundStyle(Theme.warning)
+                    }
+                }
             }
             .font(.caption).foregroundStyle(.secondary)
         } header: {
@@ -146,14 +163,14 @@ struct OnboardingView: View {
     }
 
     private var needsFullSetupBeforeAdding: Bool {
-        !state.dependencies.ready || !state.credentialConfigured
+        !state.dependencies.ready
     }
 
     private var canFinish: Bool {
         if state.workspaceLoadError != nil { return false }
         guard !state.vaultInspectionPending, state.vaultInspection?.canUse == true, state.dependencies.ready else { return false }
-        if state.isAddingWorkspace { return state.credentialConfigured }
-        return CredentialInput.canSubmit(apiKey: apiKey, storedCredentialAvailable: state.credentialConfigured)
+        if state.isAddingWorkspace { return true }
+        return CredentialInput.isAcceptableBailianKey(apiKey)
     }
 
     private var subtitle: String {

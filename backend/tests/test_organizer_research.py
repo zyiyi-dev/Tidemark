@@ -983,6 +983,17 @@ async def test_retired_search_model_pauses_with_the_way_out() -> None:
 
 
 @pytest.mark.asyncio
+async def test_bailian_search_without_a_key_pauses_with_the_way_out() -> None:
+    from app.dashscope_client import BAILIAN_KEY_MISSING
+
+    client = StageClient(planner=search(), search=DashScopeError(BAILIAN_KEY_MISSING, kind="credential_missing"))
+
+    with pytest.raises(ResearchPaused) as paused:
+        await research(calibration_analysis(), client)
+    assert str(paused.value) == BAILIAN_KEY_MISSING
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "kind", "message"),
     [

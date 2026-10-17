@@ -175,4 +175,9 @@ swiftc \
   "$project_dir/macos/Tests/TidemarkAppTests/OfflineScreenshotTests.swift" \
   "$project_dir/macos/Tests/TidemarkAppTests/main.swift" \
   -o "$output"
-"$output"
+# BackendService looks for backend/ next to the working directory. Run from an
+# empty one so a flow that reaches a launch fails there instead of starting a
+# real worker from this checkout.
+contract_cwd="$(mktemp -d)"
+trap 'rm -f "$defined" "$called"; rm -rf "$contract_cwd"' EXIT
+(cd "$contract_cwd" && "$output")

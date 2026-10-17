@@ -69,12 +69,6 @@ extension AppState {
             enterWorkbench(with: .credentialBlocked(error.localizedDescription))
             return false
         }
-        guard let credentials else {
-            credentialConfigured = false
-            credentialBlockReason = nil
-            enterWorkbench(with: .credentialMissing)
-            return false
-        }
         // Checked before launching: a Vault that moved or was deleted otherwise
         // surfaces as a Python traceback in the interface.
         let vault = await Task.detached { [vaultURL = profile.vaultURL] in
@@ -101,7 +95,7 @@ extension AppState {
                 manifestURL: workspaceStore.manifestURL(for: profile),
                 runtimeDirectory: workspaceStore.runtimeDirectory(),
                 modelsDirectory: workspaceStore.modelsDirectory(),
-                credentials: credentials,
+                credentials: credentials ?? StoredCredentials(),
                 transcriptionEngine: launchTranscriptionEngine,
                 videoUnderstandingEnabled: launchVideoUnderstandingEnabled,
                 noteEvidenceEnabled: launchNoteEvidenceEnabled
@@ -161,6 +155,19 @@ extension AppState {
         return StartupPlanner.issue(for: health, workspace: profile.name)
     }
 
+    /// The engine or video setting changed on the running worker, which may
+    /// change what it needs the Bailian key for. Other issues stay as they are.
+    func refreshBailianKeyIssue() async {
+        guard backend.ownership == .owned else { return }
+        switch setupIssue {
+        case nil, .bailianKeyMissing?:
+            await refreshHealth()
+            setupIssue = prerequisiteIssue()
+        default:
+            return
+        }
+    }
+
     /// Lands on the workbench in a degraded but fully navigable state.
     func enterWorkbench(with issue: SetupIssue) {
         health = nil
@@ -176,7 +183,6 @@ extension AppState {
         switch StartupPlanner.destination(
             hasWorkspace: activeWorkspace != nil,
             dependenciesReady: dependencies.ready,
-            credentialConfigured: credentialConfigured,
             credentialBlockReason: credentialBlockReason
         ) {
         case .onboarding:

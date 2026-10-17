@@ -85,8 +85,7 @@ extension AppState {
         isAddingWorkspace = false
         if case .workbench(let issue) = StartupPlanner.destination(
             hasWorkspace: true,
-            dependenciesReady: dependencies.ready,
-            credentialConfigured: credentialConfigured
+            dependenciesReady: dependencies.ready
         ) {
             if let issue {
                 enterWorkbench(with: issue)

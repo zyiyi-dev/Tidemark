@@ -5,10 +5,10 @@ enum CredentialInput {
         apiKey.count >= 20 && !apiKey.contains(where: \.isWhitespace)
     }
 
-    static func canSubmit(apiKey: String, storedCredentialAvailable: Bool) -> Bool {
+    /// The Bailian key is optional: empty is accepted, anything typed must be well formed.
+    static func isAcceptableBailianKey(_ apiKey: String) -> Bool {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty { return storedCredentialAvailable }
-        return isWellFormed(key)
+        return key.isEmpty || isWellFormed(key)
     }
 
     /// Empty means “not configured”. A non-empty key uses the worker rule: at least 8 Unicode
@@ -66,13 +66,15 @@ struct CustomModelConfiguration: Codable, Equatable, Sendable {
 }
 
 /// What the App persists and hands to the worker: the DashScope API Key, an
-/// optional custom ingestion model, and an optional Firecrawl API Key.
+/// optional custom ingestion model, and an optional Firecrawl API Key. Each
+/// one is optional; empty means not configured. Which of them the settings
+/// actually need is decided by `CredentialRequirements`.
 struct StoredCredentials: Equatable, Sendable {
     let apiKey: String
     let ingestionModel: CustomModelConfiguration?
     let firecrawlAPIKey: String
 
-    init(apiKey: String, ingestionModel: CustomModelConfiguration? = nil, firecrawlAPIKey: String = "") {
+    init(apiKey: String = "", ingestionModel: CustomModelConfiguration? = nil, firecrawlAPIKey: String = "") {
         self.apiKey = apiKey
         self.ingestionModel = ingestionModel
         self.firecrawlAPIKey = firecrawlAPIKey
@@ -87,16 +89,22 @@ extension StoredCredentials: Codable {
         case firecrawlAPIKey = "firecrawl_api_key"
     }
 
+    /// `api_key` is optional by design: absent means no Bailian key, and the
+    /// encoder leaves it out. A key that is present must not be empty.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        apiKey = try container.decode(String.self, forKey: .apiKey)
+        let apiKey = try container.decodeIfPresent(String.self, forKey: .apiKey)
+        if apiKey?.isEmpty == true {
+            throw DecodingError.dataCorruptedError(forKey: .apiKey, in: container, debugDescription: "empty api_key")
+        }
+        self.apiKey = apiKey ?? ""
         ingestionModel = try container.decode(ModelConfigurations.self, forKey: .modelConfigurations).ingestion
         firecrawlAPIKey = try container.decode(String.self, forKey: .firecrawlAPIKey)
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(apiKey, forKey: .apiKey)
+        if !apiKey.isEmpty { try container.encode(apiKey, forKey: .apiKey) }
         try container.encode(ModelConfigurations(ingestion: ingestionModel), forKey: .modelConfigurations)
         try container.encode(firecrawlAPIKey, forKey: .firecrawlAPIKey)
     }
@@ -108,6 +116,20 @@ struct ModelConfigurations: Codable, Equatable, Sendable {
     /// Optional by design: absent means no custom ingestion model, and the
     /// encoder leaves the key out.
     var ingestion: CustomModelConfiguration? = nil
+}
+
+/// Which saved credentials exist, without the secrets, so views can decide
+/// without reading the credential file.
+struct CredentialPresence: Equatable, Sendable {
+    var bailianKey = false
+    var customModel = false
+    var firecrawlKey = false
+
+    init(_ credentials: StoredCredentials?) {
+        bailianKey = !(credentials?.apiKey ?? "").isEmpty
+        customModel = credentials?.ingestionModel != nil
+        firecrawlKey = !(credentials?.firecrawlAPIKey ?? "").isEmpty
+    }
 }
 
 protocol CredentialStoring {
@@ -140,8 +162,7 @@ struct FileCredentialStore: CredentialStoring {
         } catch {
             throw CredentialError.unreadableCredential
         }
-        guard let credentials = try? JSONDecoder().decode(StoredCredentials.self, from: data),
-              !credentials.apiKey.isEmpty else {
+        guard let credentials = try? JSONDecoder().decode(StoredCredentials.self, from: data) else {
             throw CredentialError.corruptRecord
         }
         try restrictPermissions()
@@ -150,7 +171,7 @@ struct FileCredentialStore: CredentialStoring {
 
     func save(_ credentials: StoredCredentials) throws {
         let key = credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard CredentialInput.isWellFormed(key) else { throw CredentialError.invalidAPIKey }
+        guard CredentialInput.isAcceptableBailianKey(key) else { throw CredentialError.invalidAPIKey }
         let firecrawl = credentials.firecrawlAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard CredentialInput.isAcceptableFirecrawlKey(firecrawl) else {
             throw CredentialError.invalidFirecrawlAPIKey
@@ -207,8 +228,9 @@ struct FileCredentialStore: CredentialStoring {
 
 /// Resolves what to persist when a form leaves fields blank.
 ///
-/// An empty API Key field means "keep the stored one"; an empty Firecrawl API
-/// Key means the same unless the user explicitly asked to clear it.
+/// An empty API Key field means "keep the stored one", or none if nothing is
+/// stored; an empty Firecrawl API Key means the same unless the user
+/// explicitly asked to clear it.
 enum CredentialUpdate {
     static func resolve(
         apiKey: String,
@@ -220,7 +242,6 @@ enum CredentialUpdate {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let firecrawl = firecrawlAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedKey = key.isEmpty ? (current?.apiKey ?? "") : key
-        guard !resolvedKey.isEmpty else { throw CredentialError.invalidAPIKey }
         let resolvedFirecrawl: String
         if clearFirecrawlAPIKey { resolvedFirecrawl = "" }
         else if firecrawl.isEmpty { resolvedFirecrawl = current?.firecrawlAPIKey ?? "" }

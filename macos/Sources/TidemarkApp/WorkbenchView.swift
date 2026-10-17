@@ -138,6 +138,7 @@ private struct ServiceStatusIndicator: View {
 
     private var label: String {
         if state.serviceAppearsReady { return "服务与凭证就绪" }
+        if case .bailianKeyMissing? = state.setupIssue { return "配置不完整" }
         if state.setupIssue != nil { return "服务未启动" }
         return state.backend.statusText
     }
@@ -193,6 +194,16 @@ private struct SetupIssueBanner: View {
                 Button(issue.actionLabel.localizedDisplay(for: appLanguage)) { resolve() }
                     .primaryActionStyle()
             }
+            if case .bailianKeyMissing(let features) = issue {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(features, id: \.self) { feature in
+                        Text(feature.remedy.localizedDisplay(for: appLanguage))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 28)
+            }
             if showingDetail, let detail = issue.detail {
                 ScrollView {
                     Text(detail.localizedDisplay(for: appLanguage))
@@ -212,7 +223,7 @@ private struct SetupIssueBanner: View {
     private func resolve() {
         switch issue {
         case .dependenciesMissing: Task { await state.recheckDependencies() }
-        case .credentialMissing: state.settingsPresented = true
+        case .bailianKeyMissing: state.settingsPresented = true
         case .credentialBlocked: Task { await state.rereadCredentialsAndRetry() }
         case .vaultUnavailable: state.repairActiveWorkspace()
         case .fallbackMissing: Task { await state.restoreFallbackDirectory() }

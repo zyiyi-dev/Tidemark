@@ -444,7 +444,7 @@ func testSettingsStatusDecodesVaultSync() throws {
     try expect(status.startupProof == nil, "没有 challenge 的请求里 startup_proof 为 null")
 
     for field in [
-        "app_id", "api_version", "credential_configured", "vault_available", "vault_writable",
+        "app_id", "api_version", "bailian_key_missing_for", "vault_available", "vault_writable",
         "note_policy_available", "runtime_available", "vault_sync",
     ] {
         try expect(
@@ -456,10 +456,21 @@ func testSettingsStatusDecodesVaultSync() throws {
         (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: ["vault_writable": "yes"]))) == nil,
         "类型错误的健康检查字段必须解码失败"
     )
-    for field in ["credential_configured", "vault_available", "vault_writable", "note_policy_available", "runtime_available"] {
+    for field in ["vault_available", "vault_writable", "note_policy_available", "runtime_available"] {
         let partial = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: [field: false]))
         try expect(!partial.ready, "\(field)=false 时不得就绪")
     }
+    // A missing Bailian key leaves the worker usable; it only blocks new submissions.
+    let missingKey = try JSONDecoder().decode(
+        SettingsStatus.self,
+        from: settingsStatusJSON(fields: ["bailian_key_missing_for": ["cloud_asr", "video_understanding"]])
+    )
+    try expect(missingKey.ready, "缺百炼 Key 不应让 worker 视为未就绪")
+    try expect(missingKey.bailianKeyMissingFor == [.cloudTranscription, .videoUnderstanding], "缺 Key 的功能须按 worker 给的顺序解码")
+    try expect(
+        (try? JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: ["bailian_key_missing_for": ["unknown"]]))) == nil,
+        "未知的功能名必须解码失败，不得静默忽略"
+    )
 }
 
 func testJobRepliesRequireRevision() throws {

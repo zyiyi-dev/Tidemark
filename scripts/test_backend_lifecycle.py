@@ -46,7 +46,8 @@ async def _assert_public_api(client: httpx.AsyncClient) -> None:
     health = (await client.get("/api/settings/status")).json()
     assert health["app_id"] == "io.github.zyiyidev.tidemark"
     assert health["api_version"] == API_VERSION
-    assert health["credential_configured"] is False
+    # No key reached this worker, and its default settings run on Bailian.
+    assert health["bailian_key_missing_for"] == ["cloud_asr", "builtin_model", "bailian_search"]
     assert (await client.get("/api/jobs?view=current")).json() == {"jobs": [], "revision": 0}
     rejected = await client.post(
         "/api/jobs",

@@ -11,7 +11,8 @@ enum NoteEvidenceOutput {
 struct SettingsStatus: Decodable, Equatable, Sendable {
     var appID: String
     var apiVersion: Int
-    var credentialConfigured: Bool
+    /// Settings the worker would run on Bailian without a key; empty when they can run.
+    var bailianKeyMissingFor: [BailianFeature]
     var vaultAvailable: Bool
     var vaultWritable: Bool
     var notePolicyAvailable: Bool
@@ -24,7 +25,7 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case appID = "app_id", apiVersion = "api_version"
-        case credentialConfigured = "credential_configured"
+        case bailianKeyMissingFor = "bailian_key_missing_for"
         case vaultAvailable = "vault_available", vaultWritable = "vault_writable"
         case notePolicyAvailable = "note_policy_available"
         case runtimeAvailable = "runtime_available"
@@ -35,14 +36,16 @@ struct SettingsStatus: Decodable, Equatable, Sendable {
     }
 
     /// Worker's `API_VERSION` in `backend/app/main.py`.
-    static let expectedAPIVersion = 2
+    static let expectedAPIVersion = 3
 
     var identityMatches: Bool {
         appID == AppIdentity.bundleID && apiVersion == Self.expectedAPIVersion
     }
 
+    /// Whether the worker can run at all. A missing Bailian key only blocks
+    /// new submissions, through `StartupPlanner.issue(for:workspace:)`.
     var ready: Bool {
-        credentialConfigured && vaultAvailable && vaultWritable && notePolicyAvailable && runtimeAvailable
+        vaultAvailable && vaultWritable && notePolicyAvailable && runtimeAvailable
     }
 
     func applyingVaultSync(_ sync: VaultSyncStatus) -> SettingsStatus {
