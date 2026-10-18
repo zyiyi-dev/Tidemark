@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.test_guard import require_isolated_path
 from app.vault_index import VaultIndex, SCHEMA
 from app.database import Database, utc_now
+from app.messages import encode, msg
 
 
 def median_ms(action):
@@ -48,7 +49,8 @@ def main():
                 search_ms = median_ms(lambda: index._substring_rows(conn, terms))
             with closing(sqlite3.connect(database.path)) as conn, conn:
                 conn.execute("DELETE FROM jobs")
-                conn.executemany("INSERT INTO jobs(id, source_url, status, stage, created_at, updated_at) VALUES (?,?,'failed','测试',?,?)", ((str(i), f"https://v.douyin.com/fixture{i}", now, now) for i in range(size)))
+                stage = encode(msg("stage.analyzing"))
+                conn.executemany("INSERT INTO jobs(id, source_url, status, stage, created_at, updated_at) VALUES (?,?,'failed',?,?,?)", ((str(i), f"https://v.douyin.com/fixture{i}", stage, now, now) for i in range(size)))
             listing = median_ms(database.list_jobs)
             print(f"合成性能 {size} 条：检索 {search_ms} ms；任务列表 {listing} ms")
 

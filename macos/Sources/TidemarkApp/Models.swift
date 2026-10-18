@@ -108,8 +108,8 @@ struct Job: Decodable, Identifiable, Equatable, Sendable {
     var title: String? = nil
     var status: JobStatus
     var progress: Double? = nil
-    var stage: String? = nil
-    var error: String? = nil
+    var stage: AppText? = nil
+    var error: AppText? = nil
     var createdAt: String? = nil
     var updatedAt: String? = nil
     var completedAt: String? = nil
@@ -245,7 +245,7 @@ struct JobDetails: Decodable, Equatable, Sendable {
     var transcriptSource: String? = nil
     /// Set only when the job read the picture; an error means it stopped short.
     var visualFindings: Int? = nil
-    var visualError: String? = nil
+    var visualError: AppText? = nil
 
     enum CodingKeys: String, CodingKey {
         case duplicateOf = "duplicate_of", tempCleaned = "temp_cleaned"
@@ -304,7 +304,7 @@ struct DraftEdits: Equatable, Sendable {
 struct SubmissionFailure: Identifiable, Equatable, Sendable {
     var id: String { url }
     let url: String
-    let reason: String
+    let reason: AppText
 }
 
 struct JobListResponse: Decodable, Sendable {
@@ -329,7 +329,7 @@ struct JobActionResponse: Decodable, Sendable {
 
 struct JobSubmissionItem: Equatable, Sendable {
     var url: String = ""
-    var reason: String = ""
+    var reason: AppText? = nil
 }
 
 extension JobSubmissionItem: Decodable {}
@@ -338,7 +338,7 @@ struct CreateJobsResponse: Equatable, Sendable {
     let jobs: [Job]
     let skipped: [JobSubmissionItem]
     let failed: [JobSubmissionItem]
-    var detail: String = ""
+    var detail: AppText? = nil
     /// Event revision sampled before the jobs were created.
     var revision: Int? = nil
 }
@@ -351,7 +351,7 @@ extension CreateJobsResponse: Decodable {
         jobs = try container.decode([Job].self, forKey: .jobs)
         skipped = try container.decode([JobSubmissionItem].self, forKey: .skipped)
         failed = try container.decode([JobSubmissionItem].self, forKey: .failed)
-        detail = try container.decode(.detail, default: "")
+        detail = try container.decodeIfPresent(AppText.self, forKey: .detail)
         revision = try container.decodeIfPresent(Int.self, forKey: .revision)
     }
 }

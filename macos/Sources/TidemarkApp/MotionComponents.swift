@@ -237,7 +237,7 @@ struct KnowledgeFlowStatus: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("知识流转".localizedDisplay(for: appLanguage))
         .accessibilityValue(
-            [flowStatusText.localizedDisplay(for: appLanguage), speech].compactMap { $0 }.joined(separator: " · ")
+            [flowStatusText.resolved(appLanguage), speech].compactMap { $0 }.joined(separator: " · ")
         )
     }
 
@@ -303,15 +303,13 @@ struct KnowledgeFlowStatus: View {
         }
     }
 
-    /// Chinese source text; `AppLocalization` templates carry it into English
-    /// once the stage name itself is already localized.
-    private var flowStatusText: String {
-        let node = snapshot.stage.label.localizedDisplay(for: appLanguage)
+    private var flowStatusText: AppText {
+        let node: [String: AppText] = ["stage": .localized(snapshot.stage.label)]
         switch snapshot.outcome {
         case .succeeded: return "已入库"
-        case .warning: return "\(node)需要处理"
-        case .cancelled: return "已取消，停在\(node)"
-        case .running: return "当前\(node)"
+        case .warning: return .localized("{stage}需要处理", node)
+        case .cancelled: return .localized("已取消，停在{stage}", node)
+        case .running: return .localized("当前{stage}", node)
         }
     }
 }

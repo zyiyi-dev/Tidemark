@@ -21,6 +21,7 @@ from app.browser_downloader import (
     usable_video_title,
 )
 from app.config import settings
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import TranscriptionResult, VideoMetadata
 from app.security import VideoPlatform, host_is, video_platform_of, video_platform_of_host
 from app.subtitles import (
@@ -36,19 +37,14 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
-class DownloadError(RuntimeError):
+class DownloadError(MessageRuntimeError):
     pass
 
 
-PLATFORM_LABELS = {
-    VideoPlatform.douyin: "抖音",
-    VideoPlatform.youtube: "YouTube",
-    VideoPlatform.bilibili: "B站",
-}
 MAX_MEDIA_BYTES = settings.max_media_bytes
 MAX_DURATION_SECONDS = settings.max_video_seconds
-MAX_MEDIA_LABEL = f"{MAX_MEDIA_BYTES // (1024 * 1024)} MB"
-MAX_DURATION_LABEL = f"{MAX_DURATION_SECONDS // 60} 分钟"
+TOO_LARGE = msg("download.too_large", megabytes=MAX_MEDIA_BYTES // (1024 * 1024))
+TOO_LONG = msg("download.too_long", minutes=MAX_DURATION_SECONDS // 60)
 FFPROBE_TIMEOUT_SECONDS = 60
 FFMPEG_EXTRACT_TIMEOUT_SECONDS = 1800
 # The picture kept for video understanding; the checkpoint store accepts only these.
@@ -113,16 +109,16 @@ _YTDLP_UNRECOVERABLE_MARKERS = (
 # passed on, trimmed.
 # The first match wins: YouTube's age gate also starts "Sign in to confirm".
 _YTDLP_MESSAGES = (
-    (("confirm your age", "age-restricted", "age restricted"), "视频有年龄限制，需要登录才能观看"),
-    (("not a bot", "sign in to confirm"), "平台要求登录验证，Tidemark 不使用登录状态；请稍后重试或更换网络"),
-    (("members-only", "join this channel", "premium"), "视频仅对会员开放"),
-    (("private video",), "视频是私密的"),
-    (("unsupported url",), "只支持单个公开视频链接，不支持频道、合集或播放列表"),
+    (("confirm your age", "age-restricted", "age restricted"), "download.age_restricted"),
+    (("not a bot", "sign in to confirm"), "download.sign_in_required"),
+    (("members-only", "join this channel", "premium"), "download.members_only"),
+    (("private video",), "download.private"),
+    (("unsupported url",), "download.not_single_video"),
     (
         ("video unavailable", "has been removed", "is not available", "video not found", "http error 404"),
-        "视频不存在、已下架或在当前地区不可用",
+        "download.unavailable",
     ),
-    (("premieres in", "live event will begin"), "直播尚未开始，请在回放生成后再提交"),
+    (("premieres in", "live event will begin"), "download.live_not_started"),
 )
 _YTDLP_PREFIX = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*[^:\s]+:\s*)?")
 
@@ -189,7 +185,7 @@ class VideoDownloader:
     def _download_sync(self, url: str, work_dir: Path, request: DownloadRequest) -> DownloadResult:
         platform = video_platform_of(url)
         if platform is None:
-            raise DownloadError("只支持抖音、YouTube 和 B站的公开视频链接")
+            raise DownloadError(msg("download.unsupported_link"))
         work_dir.mkdir(parents=True, exist_ok=True)
         # A missing local tool should fail before the network download.
         tools = self._require_media_tools()
@@ -208,7 +204,7 @@ class VideoDownloader:
         try:
             return media_tools.require_media_tool("ffmpeg"), media_tools.require_media_tool("ffprobe")
         except media_tools.MediaToolMissing as exc:
-            raise DownloadError(str(exc)) from exc
+            raise DownloadError(exc.message) from exc
 
     @staticmethod
     def _download_with_browser(url: str, work_dir: Path) -> _Fetched:
@@ -217,7 +213,9 @@ class VideoDownloader:
                 max_media_bytes=MAX_MEDIA_BYTES
             ).download(url, work_dir)
         except BrowserDownloadError as exc:
-            raise DownloadError(f"抖音下载失败：{exc}") from exc
+            raise DownloadError(
+                msg("download.platform_failed", platform=msg("platform.douyin"), reason=exc.message)
+            ) from exc
         info = {
             "webpage_url": metadata.canonical_url,
             "title": metadata.title,
@@ -236,11 +234,10 @@ class VideoDownloader:
         request: DownloadRequest,
         ffmpeg: str,
     ) -> _Fetched:
-        label = PLATFORM_LABELS[platform]
         try:
             import yt_dlp
         except ImportError as exc:
-            raise DownloadError("缺少 yt-dlp，请重新安装运行依赖") from exc
+            raise DownloadError(msg("download.ytdlp_missing")) from exc
         base = {
             "quiet": True,
             "no_warnings": True,
@@ -258,8 +255,8 @@ class VideoDownloader:
             target = self._ytdlp_target(url, platform)
             info = self._with_network_retries(lambda: self._probe_ytdlp(yt_dlp, base, target))
             self._require_finished_single_video(info)
-            rejection = self._media_match_filter(info, incomplete=True)
-            if rejection:
+            rejection = self._media_limit(info)
+            if rejection is not None:
                 raise DownloadError(rejection)
             duration = self._duration_of(info)
             subtitles = (
@@ -276,7 +273,13 @@ class VideoDownloader:
         except DownloadError:
             raise
         except Exception as exc:
-            raise DownloadError(f"{label}下载失败：{self._ytdlp_message(exc)}") from exc
+            raise DownloadError(
+                msg(
+                    "download.platform_failed",
+                    platform=msg(f"platform.{platform.value}"),
+                    reason=self._ytdlp_message(exc),
+                )
+            ) from exc
         return _Fetched(info, media, subtitles)
 
     @staticmethod
@@ -286,15 +289,15 @@ class VideoDownloader:
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False, process=False)
         if not isinstance(info, dict):
-            raise DownloadError("无法读取视频信息")
+            raise DownloadError(msg("download.info_unreadable"))
         return info
 
     @staticmethod
     def _require_finished_single_video(info: dict[str, Any]) -> None:
         if info.get("_type", "video") != "video":
-            raise DownloadError("只支持单个公开视频链接，不支持频道、合集或播放列表")
+            raise DownloadError(msg("download.not_single_video"))
         if info.get("is_live") or info.get("live_status") in _UNFINISHED_LIVE:
-            raise DownloadError("直播或未结束的直播无法处理，请在回放生成后再提交")
+            raise DownloadError(msg("download.live"))
 
     def _creator_subtitles(
         self, yt_dlp: Any, options: dict[str, Any], info: dict[str, Any], duration: float | None
@@ -352,8 +355,8 @@ class VideoDownloader:
         with yt_dlp.YoutubeDL(options) as ydl:
             processed = ydl.process_ie_result(copy.deepcopy(info), download=True)
             # A match_filter rejection only skips the download; report the limit instead.
-            rejection = self._media_match_filter(processed or {}, incomplete=False)
-            if rejection:
+            rejection = self._media_limit(processed or {})
+            if rejection is not None:
                 raise DownloadError(rejection)
             return Path(ydl.prepare_filename(processed))
 
@@ -378,15 +381,15 @@ class VideoDownloader:
                 host = (urlparse(current).hostname or "").lower()
                 if not host_is(host, "b23.tv"):
                     if video_platform_of_host(host) is not VideoPlatform.bilibili:
-                        raise DownloadError("B站短链没有跳转到 B站视频页面")
+                        raise DownloadError(msg("download.bilibili_short_link_elsewhere"))
                     return VideoDownloader._ytdlp_target(current, VideoPlatform.bilibili)
                 response = client.get(current)
                 location = response.headers.get("location")
                 response.close()
                 if not response.is_redirect or not location:
-                    raise DownloadError("B站短链无法解析，链接可能已失效")
+                    raise DownloadError(msg("download.bilibili_short_link_invalid"))
                 current = urljoin(current, location)
-        raise DownloadError("B站短链跳转次数过多")
+        raise DownloadError(msg("download.bilibili_short_link_hops"))
 
     def _finish(
         self,
@@ -408,14 +411,14 @@ class VideoDownloader:
         if not (need_audio or request.video):
             return result
         if fetched.media is None:
-            raise DownloadError("下载完成但未找到媒体文件")
+            raise DownloadError(msg("download.media_missing"))
         media = self._resolve_source_media(work_dir, fetched.media)
         self._validate_media_limits(media)
         probe = self._probe_media(ffprobe, media)
         self._validate_media_limits(media, duration_seconds=probe.duration)
         if need_audio:
             if not probe.has_audio:
-                raise DownloadError("下载到的媒体没有音轨，可能是浏览器分段视频")
+                raise DownloadError(msg("download.no_audio_track"))
             result.audio_path = self._transcode_to_mp3(ffmpeg, media, work_dir)
         if request.video and probe.has_video:
             # Without a picture video understanding records why and the job goes on.
@@ -442,15 +445,12 @@ class VideoDownloader:
                 timeout=FFPROBE_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as exc:
-            raise DownloadError(
-                f"读取媒体信息超时（超过 {FFPROBE_TIMEOUT_SECONDS} 秒），"
-                "视频可能已损坏，请稍后重试或更换视频链接"
-            ) from exc
+            raise DownloadError(msg("download.probe_timeout", seconds=FFPROBE_TIMEOUT_SECONDS)) from exc
         return VideoDownloader._parse_probe(probe)
 
     @staticmethod
     def _parse_probe(probe: subprocess.CompletedProcess[str]) -> _MediaProbe:
-        unreadable = "无法读取媒体信息，文件可能已损坏或格式不受支持"
+        unreadable = msg("download.media_unreadable")
         if probe.returncode != 0 or not probe.stdout.strip():
             raise DownloadError(unreadable)
         try:
@@ -470,7 +470,7 @@ class VideoDownloader:
                 ),
             )
         except (ValueError, TypeError, AttributeError) as exc:
-            raise DownloadError("无法读取媒体时长") from exc
+            raise DownloadError(msg("download.duration_unreadable")) from exc
 
     @staticmethod
     def _transcode_to_mp3(ffmpeg: str, downloaded: Path, work_dir: Path) -> Path:
@@ -503,13 +503,10 @@ class VideoDownloader:
             )
         except subprocess.TimeoutExpired as exc:
             partial_audio_path.unlink(missing_ok=True)
-            raise DownloadError(
-                f"音频提取超时（超过 {FFMPEG_EXTRACT_TIMEOUT_SECONDS} 秒），"
-                "视频可能已损坏，请稍后重试或更换视频链接"
-            ) from exc
+            raise DownloadError(msg("download.extract_timeout", seconds=FFMPEG_EXTRACT_TIMEOUT_SECONDS)) from exc
         if result.returncode != 0 or not partial_audio_path.exists():
             partial_audio_path.unlink(missing_ok=True)
-            raise DownloadError("ffmpeg 音频提取失败")
+            raise DownloadError(msg("download.extract_failed"))
         partial_audio_path.replace(audio_path)
         return audio_path
 
@@ -560,7 +557,7 @@ class VideoDownloader:
             path for path in work_dir.glob("source.*") if not path.is_symlink() and path.is_file()
         ]
         if not candidates:
-            raise DownloadError("下载完成但未找到媒体文件")
+            raise DownloadError(msg("download.media_missing"))
         return max(candidates, key=lambda item: item.stat().st_mtime)
 
     @staticmethod
@@ -588,22 +585,27 @@ class VideoDownloader:
     @staticmethod
     def _validate_media_limits(media_path: Path, *, duration_seconds: float | None = None) -> None:
         if media_path.stat().st_size > MAX_MEDIA_BYTES:
-            raise DownloadError(f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）")
+            raise DownloadError(TOO_LARGE)
         if duration_seconds is not None and duration_seconds > MAX_DURATION_SECONDS:
-            raise DownloadError(f"视频时长超过限制（最大 {MAX_DURATION_LABEL}）")
+            raise DownloadError(TOO_LONG)
+
+    @staticmethod
+    def _media_limit(info: dict) -> Message | None:
+        duration = info.get("duration")
+        if duration is not None and float(duration) > MAX_DURATION_SECONDS:
+            return TOO_LONG
+        estimated_size = info.get("filesize") or info.get("filesize_approx")
+        if estimated_size is not None and int(estimated_size) > MAX_MEDIA_BYTES:
+            return TOO_LARGE
+        return None
 
     @staticmethod
     def _media_match_filter(info: dict, *, incomplete: bool) -> str | None:
         # yt-dlp calls match_filter(info_dict, *, incomplete=...). The flag is
         # part of that callback signature; these limits do not depend on it.
         del incomplete
-        duration = info.get("duration")
-        if duration is not None and float(duration) > MAX_DURATION_SECONDS:
-            return f"视频时长超过限制（最大 {MAX_DURATION_LABEL}）"
-        estimated_size = info.get("filesize") or info.get("filesize_approx")
-        if estimated_size is not None and int(estimated_size) > MAX_MEDIA_BYTES:
-            return f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）"
-        return None
+        limit = VideoDownloader._media_limit(info)
+        return limit.code if limit is not None else None
 
     def _with_network_retries(self, action: Callable[[], _T]) -> _T:
         started = time.monotonic()
@@ -620,12 +622,13 @@ class VideoDownloader:
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _ytdlp_message(exc: Exception) -> str:
+    def _ytdlp_message(exc: Exception) -> Message | str:
+        """A known yt-dlp error in the user's terms, or yt-dlp's own trimmed text."""
         text = str(exc).replace("\n", " ").strip()
         lowered = text.lower()
-        for markers, message in _YTDLP_MESSAGES:
+        for markers, code in _YTDLP_MESSAGES:
             if any(marker in lowered for marker in markers):
-                return message
+                return msg(code)
         trimmed = _YTDLP_PREFIX.sub("", text, count=1).strip()
         return trimmed[:240] or exc.__class__.__name__
 

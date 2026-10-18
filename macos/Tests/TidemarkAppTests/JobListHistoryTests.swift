@@ -75,10 +75,10 @@ func testJobCompatibilityAndPermissions() throws {
         succeededWithVideoTitle.displayTitle == "抖音作品文案",
         "已拿到原视频标题时应优先显示原标题"
     )
-    // "搜索 2" matches an App message template; as a video title it is content.
-    try expect(AppLocalization.text("搜索 2", language: .english) != "搜索 2", "样例须能被界面文案翻译，检测才有意义")
-    let messageLikeTitle = Job(id: "s4", title: "搜索 2", status: .succeeded)
-    try expect(messageLikeTitle.displayTitle(for: .english) == "搜索 2", "真实标题恰好匹配界面文案时也不得翻译")
+    // "设置" is App text with an English entry; as a video title it is content.
+    try expect(AppLocalization.text("设置", language: .english) != "设置", "样例须能被界面文案翻译，检测才有意义")
+    let messageLikeTitle = Job(id: "s4", title: "设置", status: .succeeded)
+    try expect(messageLikeTitle.displayTitle(for: .english) == "设置", "真实标题恰好匹配界面文案时也不得翻译")
     try expect(processing.displayTitle(for: .chinese) == "等待获取视频标题", "无标题时仍显示占位文案")
 }
 
@@ -102,6 +102,7 @@ private struct WorkbenchCaptureRoot: View {
     var body: some View {
         WorkbenchView()
             .environmentObject(state)
+            .environment(\.appLanguage, .chinese)
             .environment(\.colorScheme, scheme)
             .preferredColorScheme(scheme)
             .background(Theme.surface)
@@ -777,21 +778,21 @@ func testKnowledgeFlowMapsEveryJobStatus() throws {
         try expect(succeeded.kind(for: stage) == .complete, "成功后 \(stage.label) 应为完成态")
     }
 
-    let failed = KnowledgeFlow.snapshot(status: .failed, label: "分析字幕")
+    let failed = KnowledgeFlow.snapshot(status: .failed, stageCode: "stage.analyzing")
     try expect(failed.stage == .understand && failed.outcome == .warning, "失败应停在对应节点并转为警示")
     try expect(failed.kind(for: .acquire) == .complete, "失败节点之前应保持点亮")
     try expect(failed.kind(for: .understand) == .warning, "失败节点应为警示态")
     try expect(failed.kind(for: .verify) == .pending, "失败节点之后不得点亮")
 
-    let qualityGate = KnowledgeFlow.snapshot(status: .needsAction, label: "质量门阻止写入")
+    let qualityGate = KnowledgeFlow.snapshot(status: .needsAction, stageCode: "stage.quality_blocked")
     try expect(qualityGate.stage == .store && qualityGate.kind(for: .store) == .warning, "质量门应停在入库警示")
 
-    let awaiting = KnowledgeFlow.snapshot(status: .awaitingConfirmation, label: "确认写入草稿")
+    let awaiting = KnowledgeFlow.snapshot(status: .awaitingConfirmation, stageCode: "stage.awaiting_confirmation")
     try expect(awaiting.stage == .store && awaiting.outcome == .running, "待确认应停在入库且不显示为失败")
     try expect(awaiting.kind(for: .store) == .current, "待确认入库节点应为当前态")
     try expect(awaiting.kind(for: .verify) == .complete, "待确认核实节点应保持完成")
 
-    let cancelled = KnowledgeFlow.snapshot(status: .cancelled, label: "已取消")
+    let cancelled = KnowledgeFlow.snapshot(status: .cancelled, stageCode: "stage.cancelled")
     try expect(cancelled.stage == .acquire && cancelled.outcome == .cancelled, "排队取消应停在获取")
 
     let inferred = KnowledgeFlow.snapshot(
@@ -811,60 +812,24 @@ func testKnowledgeFlowMapsEveryJobStatus() throws {
     )
 }
 
-/// Every stage label the worker sends, with the node a job that stops there
-/// must show. `test_cross_language_contracts.py` checks this table against
-/// the worker source, so a new label cannot skip it. Formatted labels use a
-/// sample value; cleanup appends "（临时文件已清理）" to the last label.
-let backendStageLabels: [(String, KnowledgeFlowStage)] = [
-    ("准备处理", .acquire),
-    ("等待恢复", .acquire),
-    ("等待重试", .acquire),
-    ("已跳过同一视频的重复链接", .acquire),
-    ("已取消", .acquire),
-    ("等待下载", .acquire),
-    ("获取抖音视频", .acquire),
-    ("获取YouTube视频", .acquire),
-    ("获取B站视频", .acquire),
-    ("等待转写", .transcribe),
-    ("上传并转写音频", .transcribe),
-    ("云端转写中（已等待 3:05）", .transcribe),
-    ("等待本机转写", .transcribe),
-    ("本机转写中（Qwen3-ASR）", .transcribe),
-    ("本机转写中（Apple 语音识别，40%）", .transcribe),
-    ("等待理解画面", .understand),
-    ("理解画面：建立镜头索引", .understand),
-    ("理解画面：浏览全片", .understand),
-    ("理解画面：细看 4/8 处", .understand),
-    ("理解画面：放大细节", .understand),
-    ("等待整理", .understand),
-    ("分析字幕", .understand),
-    ("分析字幕与核实需求", .understand),
-    ("分析字幕与核实需求（临时文件已清理）", .understand),
-    ("联网核实", .verify),
-    ("联网核实 继续", .verify),
-    ("联网核实 如何生成草稿并写入笔记", .verify),
-    ("联网核实 已停止", .verify),
-    ("联网核实 已完成", .verify),
-    ("联网检索已暂停", .verify),
-    ("重新核实草稿", .verify),
-    ("恢复草稿核实", .verify),
-    ("检索已暂停，草稿已保留", .verify),
-    ("重新核实未完成，草稿已保留", .verify),
-    ("生成知识文章", .store),
-    ("复核争议表述", .store),
-    ("确认写入草稿", .store),
-    ("质量门阻止写入", .store),
-    ("核实完成，正文编辑已保留", .store),
-    ("已完成", .store),
-    ("已完成（含质量提示）", .store),
-    ("已完成（临时文件待清理）", .store),
-    ("已放弃草稿", .store),
-]
-
-func testKnowledgeFlowMapsEveryBackendStageLabel() throws {
-    for (label, expected) in backendStageLabels {
-        let actual = KnowledgeFlow.snapshot(status: .failed, label: label, progress: 0).stage
-        try expect(actual == expected, "“\(label)”应停在\(expected.label)，实际是\(actual.label)")
+/// `test_cross_language_contracts.py` checks that `KnowledgeFlow.workerStages`
+/// names every stage code the worker sends.
+func testKnowledgeFlowMapsEveryWorkerStageCode() throws {
+    let samples: [(AppText, KnowledgeFlowStage)] = [
+        (.localized("stage.fetching_video", ["platform": .localized("platform.douyin")]), .acquire),
+        (.localized("stage.transcribing_local_progress", ["engine": .localized("engine.apple"), "percent": .number(40)]), .transcribe),
+        (.localized("stage.vision_look", ["done": .number(4), "total": .number(8)]), .understand),
+        (.localized("stage.verifying_query", ["query": .verbatim("如何生成草稿并写入笔记")]), .verify),
+        (.localized("stage.draft_reverified"), .store),
+    ]
+    for (stage, expected) in samples {
+        let actual = Job(id: "j", status: .failed, progress: 0, stage: stage).knowledgeFlow.stage
+        try expect(actual == expected, "“\(stage.resolved(.chinese))”应停在\(expected.label)，实际是\(actual.label)")
+    }
+    for (code, expected) in KnowledgeFlow.workerStages {
+        let cleaned = AppText.localized("stage.temp_cleaned", ["stage": .localized(code)])
+        let actual = Job(id: "j", status: .failed, progress: 0, stage: cleaned).knowledgeFlow.stage
+        try expect(actual == expected, "清理临时文件后“\(code)”仍应停在\(expected.label)，实际是\(actual.label)")
     }
 }
 
@@ -1187,10 +1152,10 @@ func testSubmissionSummaryAndObsidianLink() throws {
     )
     try expect(failed.submissionFailures == [SubmissionFailure(url: "https://v.douyin.com/b/", reason: "提交失败")],
                "只有带链接的失败能回填输入框，空原因必须补默认文案")
-    try expect(failed.summaryBanner.message == "已提交 0 条，跳过 1 条重复链接，2 条提交失败；成功任务正在整理。", "失败汇总文案不得改变")
+    try expect(failed.summaryBanner.message.resolved(.chinese) == "已提交 0 条，跳过 1 条重复链接，2 条提交失败；成功任务正在整理。", "失败汇总文案不得改变")
     try expect(failed.summaryBanner.kind == .error, "有失败时横幅必须是错误")
     let clean = CreateJobsResponse(jobs: [], skipped: [], failed: [])
-    try expect(clean.summaryBanner.message == "已提交 0 条，正在整理。" && clean.summaryBanner.kind == .success, "全部成功时是成功横幅")
+    try expect(clean.summaryBanner.message.resolved(.chinese) == "已提交 0 条，正在整理。" && clean.summaryBanner.kind == .success, "全部成功时是成功横幅")
 
     let absolute = NoteLocator(vaultName: "库", relativePath: "学习/a.md", absolutePath: "/tmp/库/学习/a.md")
     try expect(absolute.obsidianURL?.absoluteString == "obsidian://open?path=/tmp/%E5%BA%93/%E5%AD%A6%E4%B9%A0/a.md", "按绝对路径打开")

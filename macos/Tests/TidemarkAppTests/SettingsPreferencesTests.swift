@@ -195,13 +195,16 @@ func testLanguageAndAppearancePreferences() throws {
         try expect(WindowDarkTone.resolved(tone.rawValue) == tone, "深色底色持久化值应可恢复：\(tone.rawValue)")
     }
     try expect(
-        AppLocalization.text("40% 模糊", language: .english) == "40% blurred",
+        "{percent}% 模糊".localizedDisplay(for: .english, ["percent": .number(40)]) == "40% blurred",
         "模糊滑杆读数应可本地化"
     )
 
-    try expect(AppLocalization.text("搜索 2", language: .english) == "Search 2", "带参数的搜索状态应正确翻译")
-    try expect(AppLocalization.text("视频体积超过限制（最大 2 GB）", language: .english) == "The video exceeds the size limit (maximum 2 GB)", "动态错误参数应保留")
-    try expect(AppLocalization.text("12 tokens", language: .english) == "12 tokens", "token 计数应可本地化")
+    try expect("搜索 {count}".localizedDisplay(for: .english, ["count": .number(2)]) == "Search 2", "带参数的搜索状态应正确翻译")
+    try expect(
+        AppText.localized("download.too_large", ["megabytes": .number(2048)]).resolved(.english)
+            == "The video exceeds the size limit (maximum 2,048 MB)",
+        "worker 消息的数字参数应按语言格式化"
+    )
     try expect(AppLocalization.text("用户目录", language: .english) == "用户目录", "未知用户数据不得被擅自翻译")
 }
 
@@ -209,35 +212,49 @@ func testLocalizedDurationsAndNestedMessages() throws {
     try expect(AppLocalization.duration(62, language: .english) == "1 min 2 sec", "英文时长应按数值格式化")
     try expect(AppLocalization.duration(9.6, language: .english) == "10 sec", "英文时长应四舍五入到秒")
     try expect(AppLocalization.duration(62, language: .chinese) == "1 分 2 秒", "中文时长保持原格式")
-    let elapsed = "检索耗时 \(AppLocalization.duration(62, language: .english))"
-    try expect(AppLocalization.text(elapsed, language: .english) == "Research time 1 min 2 sec", "检索耗时不得混入中文时长")
+    let elapsed: [String: AppText] = ["duration": .verbatim(AppLocalization.duration(62, language: .english))]
+    try expect("检索耗时 {duration}".localizedDisplay(for: .english, elapsed) == "Research time 1 min 2 sec", "检索耗时不得混入中文时长")
+    let failed = AppText.localized("model.request_status", [
+        "action": .localized("model.action.call", ["model": .localized("model.label.deepseek")]),
+        "status": .number(500),
+    ])
+    try expect(failed.resolved(.english) == "Request to DeepSeek failed (HTTP 500)", "嵌套的固定前缀应翻译，状态码保留")
+    try expect(failed.resolved(.chinese) == "调用DeepSeek失败（HTTP 500）", "中文同样由代码组装")
     try expect(
-        AppLocalization.text("调用DeepSeek失败（HTTP 500）", language: .english) == "Request to DeepSeek failed (HTTP 500)",
-        "嵌套的固定前缀应翻译，状态码保留"
-    )
-    try expect(
-        AppLocalization.text("百炼搜索使用的内置模型 deepseek-v4-flash-0731 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。", language: .english)
+        AppText.localized("model.search_model_unavailable", ["model": .verbatim("deepseek-v4-flash-0731")]).resolved(.english)
             == "The built-in model deepseek-v4-flash-0731 used by Bailian search is no longer available. Configure Firecrawl in Settings, or update Tidemark.",
         "内置搜索模型下线的提示应翻译，模型名保留"
     )
+    let tooLong = { (minutes: Int) in AppText.localized("download.too_long", ["minutes": .number(minutes)]).resolved(.english) }
+    try expect(tooLong(30) == "The video exceeds the duration limit (maximum 30 minutes)", "嵌在错误里的时长上限应翻译")
+    try expect(tooLong(1) == "The video exceeds the duration limit (maximum 1 minute)", "计数为 1 时用单数")
     try expect(
-        AppLocalization.text("内置整理模型 deepseek-v4-flash-0731 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。", language: .english)
-            == "The built-in organization model deepseek-v4-flash-0731 is no longer available. Configure a custom organization model in Settings, or update Tidemark.",
-        "内置整理模型下线的提示应翻译，模型名保留"
+        AppText.localized("stage.verifying_query", ["query": .verbatim("设置")]).resolved(.english) == "Web verification: 设置",
+        "查询词是内容，即使恰好等于界面文案也保留原文"
     )
+    let notes = AppText.localized("draft.check_failed", ["issues": .list([.localized("note.wiki_link"), .localized("note.highlights")])])
     try expect(
-        AppLocalization.text("视频时长超过限制（最大 30 分钟）", language: .english)
-            == "The video exceeds the duration limit (maximum 30 min)",
-        "嵌在错误里的时长上限应翻译"
+        notes.resolved(.english) == "The draft failed checks: Wiki links are not allowed; At most two highlights",
+        "问题列表逐项翻译，用分号连接"
     )
+    try expect(notes.resolved(.chinese).hasPrefix("草稿未通过检查：不得包含 Wiki 链接；"), "中文问题列表用中文分号")
     try expect(
-        AppLocalization.text("联网核实 用户查询", language: .english) == "Web verification: 用户查询",
-        "动态阶段只翻译前缀，查询词保留原文"
-    )
-    try expect(
-        AppLocalization.text("无法删除「用户目录」：用户目录", language: .english) == "Unable to delete “用户目录”: 用户目录",
+        "无法删除「{title}」：{reason}".localizedDisplay(for: .english, ["title": .verbatim("用户目录"), "reason": .verbatim("用户目录")])
+            == "Unable to delete “用户目录”: 用户目录",
         "未知原因照原样显示"
     )
+    try expect(
+        AppText.localized("stage.unknown_code").resolved(.english) == "stage.unknown_code",
+        "未知代码显示代码本身，而不是空白"
+    )
+}
+
+func testEnglishCountsUseSingularForOne() throws {
+    try expect("{count} 个视频排队中".localizedDisplay(for: .english, ["count": .number(1)]) == "1 video queued", "1 个视频排队应为单数")
+    try expect("{count} 个视频排队中".localizedDisplay(for: .english, ["count": .number(3)]) == "3 videos queued", "多个视频排队应为复数")
+    try expect("{count} 个视频排队中".localizedDisplay(for: .chinese, ["count": .number(1)]) == "1 个视频排队中", "中文不分单复数")
+    let summary = CreateJobsResponse(jobs: [Job(id: "a", status: .queued)], skipped: [], failed: [])
+    try expect(summary.summaryBanner.message.resolved(.english) == "Submitted 1 link; organizing now.", "提交 1 条应为单数")
 }
 
 func testWindowGlassOverlayOpacityMapping() throws {

@@ -11,6 +11,9 @@ UI_CALL = re.compile(
     r"\b(?:Text|Button|Label|Toggle|Picker|TextField|SecureField|Menu|"
     r"ProgressView|DisclosureGroup|Window)\s*\(\s*$"
 )
+# Fixed text resolved for the App language: a plain key, a key with
+# parameters, or an `AppText`.
+LOCALIZED = re.compile(r"\.localizedDisplay\(for: appLanguage[,)]|\.resolved\(appLanguage\)")
 UI_MODIFIER = re.compile(
     r"\.(?:help|accessibilityLabel|accessibilityHint|accessibilityValue|"
     r"navigationTitle|navigationSubtitle|confirmationDialog)\s*\(\s*$"
@@ -44,7 +47,7 @@ def test_chinese_swift_ui_literals_have_an_english_path() -> None:
                     if HAN.search(match.group())
                     and (path.name, match.group()[1:-1]) not in EXEMPTIONS
                 ]
-                if conditional and ".localizedDisplay(for: appLanguage)" not in expression:
+                if conditional and not LOCALIZED.search(expression):
                     missing.append(f"{path.name}:{number}: conditional UI text: {', '.join(conditional)}")
             for literal in LITERAL.finditer(line):
                 value = literal.group()[1:-1]
@@ -57,7 +60,7 @@ def test_chinese_swift_ui_literals_have_an_english_path() -> None:
                     continue
                 if (path.name, value) in EXEMPTIONS:
                     continue
-                if ".localizedDisplay(for: appLanguage)" in suffix:
+                if LOCALIZED.search(suffix):
                     continue
                 if "\\(" in value:
                     missing.append(f"{path.name}:{number}: interpolated UI text: {value}")

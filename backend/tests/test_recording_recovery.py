@@ -5,6 +5,7 @@ import pytest
 
 from app.checkpoints import JobCheckpointStore
 from app.database import Database
+from app.messages import msg
 from app.job_processor import JobProcessor
 from app.downloader import DownloadResult
 from app.models import Analysis, OrganizedNote, TranscriptionResult, Usage, VideoMetadata
@@ -129,7 +130,7 @@ async def test_download_checkpoint_with_conflicting_database_video_id_fails_clos
 
     job = database.get_job("job-1")
     assert job["status"] == "failed"
-    assert "视频 ID 冲突" in job["error"]
+    assert job["error"] == msg("checkpoint.download_video_id_conflict").to_dict()
     assert calls["download"] == calls["client"] == 0
 
 

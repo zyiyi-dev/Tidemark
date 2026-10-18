@@ -175,6 +175,11 @@ swiftc \
   "$project_dir/macos/Tests/TidemarkAppTests/OfflineScreenshotTests.swift" \
   "$project_dir/macos/Tests/TidemarkAppTests/main.swift" \
   -o "$output"
+# AppResources looks for the strings beside the executable, as in a development build.
+test_bundle="$project_dir/.build/Tidemark_TidemarkApp.bundle"
+rm -rf "$test_bundle"
+mkdir -p "$test_bundle"
+cp -R "$sources/Resources/en.lproj" "$sources/Resources/zh-Hans.lproj" "$test_bundle/"
 # BackendService looks for backend/ next to the working directory. Run from an
 # empty one so a flow that reaches a launch fails there instead of starting a
 # real worker from this checkout.

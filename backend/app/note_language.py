@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app.messages import MessageValueError, msg
+
 NOTE_LANGUAGES = ("zh", "en")
 
 
@@ -162,7 +164,7 @@ def wording(language: str) -> NoteWording:
     try:
         return _WORDINGS[language]
     except KeyError:
-        raise ValueError("笔记语言必须是 zh 或 en") from None
+        raise MessageValueError(msg("settings.note_language_invalid")) from None
 
 
 def content_type_label(content_type: str, language: str) -> str:

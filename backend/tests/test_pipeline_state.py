@@ -5,6 +5,7 @@ from threading import Barrier
 import pytest
 
 from app.database import Database
+from app.messages import msg
 from app.models import VideoMetadata
 from tests.fakes import make_database, seed_job
 
@@ -86,7 +87,7 @@ def test_awaiting_confirmation_is_not_recovered_or_failed(tmp_path: Path) -> Non
     database.initialize(recover_interrupted_jobs=True)
 
     assert database.queued_job_ids() == []
-    assert database.fail_active_job("draft", "不应失败") is None
+    assert database.fail_active_job("draft", msg("error.unexpected", detail="should not fail")) is None
     assert database.get_job("draft")["status"] == "awaiting_confirmation"
 
 
@@ -133,9 +134,9 @@ def test_conditional_transitions_do_not_overwrite_terminal_state(tmp_path: Path)
     seed_job(database, "job", "https://v.douyin.com/job", str(tmp_path / "job"))
     assert database.claim_queued_job("job") is not None
     assert database.update_job_if_status("job", ("queued",), status="cancelled") is None
-    database.update_job("job", status="succeeded", stage="已完成")
+    database.update_job("job", status="succeeded", stage=msg("stage.succeeded"))
 
-    assert database.fail_active_job("job", "迟到异常") is None
+    assert database.fail_active_job("job", msg("error.unexpected", detail="late failure")) is None
     assert database.get_job("job")["status"] == "succeeded"
 
 
@@ -160,7 +161,7 @@ def test_mark_job_deleted_rejects_non_succeeded_and_missing_jobs(tmp_path: Path)
     seed_job(database, "cancelled-job", "https://v.douyin.com/cancelled", "")
     database.update_job("cancelled-job", status="cancelled")
 
-    with pytest.raises(ValueError, match="只能删除已成功录入的历史记录"):
+    with pytest.raises(ValueError, match=r"job\.delete_only_succeeded"):
         database.mark_job_deleted("cancelled-job")
     with pytest.raises(KeyError):
         database.mark_job_deleted("missing")

@@ -28,6 +28,7 @@ import httpx
 
 from app.config import expanded_output_tokens, request_format_of, settings
 from app.dashscope_client import DashScopeError
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import (
     RESEARCH_UI_KEYS,
     SKIP_SEARCH_CLAIM_TYPES,
@@ -70,7 +71,7 @@ from app.search_tools import (
 logger = logging.getLogger(__name__)
 
 
-ProgressCallback = Callable[[str, int, dict[str, Any]], Awaitable[None]]
+ProgressCallback = Callable[[Message, int, dict[str, Any]], Awaitable[None]]
 ResearchCheckpoint = Callable[[Analysis, list[Evidence], Usage], Awaitable[None]]
 
 _PLANNER_ACTIONS = frozenset({"search", "read_page", "update_evidence", "stop"})
@@ -85,10 +86,11 @@ _MAX_PAGE_REREADS = 2
 _MAX_TRANSIENT_PAGE_REREADS = 3
 _EXPANDED_PAGE_CHARS = 24_000
 _EMPTY_SEARCH_SUMMARY = "没有可追溯来源。"
-_REPEATED_ACTION = "连续两次重复同一检索动作"
-_SKIPPED_BY_USER = "用户要求跳过检索并生成草稿"
-_STOPPED_BY_USER = "用户停止检索并生成草稿"
-_STOPPED_IN_FLIGHT = "用户停止检索；有未确认的进行中请求，已用现有材料生成草稿"
+_REPEATED_ACTION = msg("research.repeated_action")
+_SKIPPED_BY_USER = msg("research.skipped_by_user")
+_STOPPED_BY_USER = msg("research.stopped_by_user")
+_STOPPED_IN_FLIGHT = msg("research.stopped_in_flight")
+_USER_STOP_CODES = frozenset({_SKIPPED_BY_USER.code, _STOPPED_BY_USER.code, _STOPPED_IN_FLIGHT.code})
 
 
 def planner_system_prompt(policy: str, *, language: str) -> str:
@@ -142,8 +144,8 @@ class ResearchControl:
     force_finish: bool = False
 
 
-class ResearchPaused(RuntimeError):
-    def __init__(self, message: str, state: dict[str, Any] | None = None) -> None:
+class ResearchPaused(MessageRuntimeError):
+    def __init__(self, message: Message, state: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.state = dict(state or {})
 
@@ -235,9 +237,12 @@ class _ResearchSession:
         self.ledger = ResearchLedger(self.state)
         _seed_ledger(analysis, self.evidence, self.ledger)
         # A retry keeps the user's earlier stop instead of searching again.
-        stopped_by_user = self.incoming_status == "stopped" and self.state.get("stop_reason") in {
-            _SKIPPED_BY_USER, _STOPPED_BY_USER, _STOPPED_IN_FLIGHT,
-        }
+        stop_reason = self.state.get("stop_reason")
+        stopped_by_user = (
+            self.incoming_status == "stopped"
+            and isinstance(stop_reason, dict)
+            and stop_reason.get("code") in _USER_STOP_CODES
+        )
         self.skip_network = bool(control is not None and control.force_finish) or stopped_by_user
         if self.skip_network:
             self.provider = _requested_provider(control) or str(self.state.get("provider") or "") or "bailian"
@@ -269,9 +274,10 @@ class _ResearchSession:
         while this run's own re-evaluation is still pending; a crash then resumes the search."""
         return "idle" if self.allow_reevaluate else "searching"
 
-    def snapshot(self, status: str, query: str = "", *, stop_reason: str | None = None) -> None:
+    def snapshot(self, status: str, query: str = "", *, stop_reason: Message | None = None) -> None:
+        """``stop_reason`` replaces the saved one (an encoded message, or None for none)."""
         elapsed = round(self.elapsed_base + (time.monotonic() - self.started), 3)
-        previous_stop = str(self.state.get("stop_reason") or "")
+        previous_stop = self.state.get("stop_reason")
         self.state.clear()
         self.state.update(self.ledger.to_state())
         self.state.update(
@@ -282,7 +288,7 @@ class _ResearchSession:
                 "read_count": self.read_count,
                 "elapsed_seconds": elapsed,
                 "current_query": query,
-                "stop_reason": stop_reason if stop_reason is not None else previous_stop,
+                "stop_reason": stop_reason.to_dict() if stop_reason is not None else previous_stop,
                 "actions": self.actions[-_MAX_ACTION_LOG:],
             }
         )
@@ -292,21 +298,22 @@ class _ResearchSession:
         if self.checkpoint:
             await self.checkpoint(self.analysis, self.evidence, self.total_usage)
 
-    async def report(self, stage: str, value: int) -> None:
+    async def report(self, stage: Message, value: int) -> None:
         ui_state = {key: self.state[key] for key in RESEARCH_UI_KEYS if key in self.state}
         await self.progress(stage, value, {"search_count": self.search_count, "research_state": ui_state})
 
     async def emit(self, status: str, query: str) -> None:
         self.snapshot(status, query)
-        await self.report(f"联网核实 {query or status}", 62 if status == "searching" else 66)
+        stage = msg("stage.verifying_query", query=query) if query else msg("stage.verifying")
+        await self.report(stage, 62 if status == "searching" else 66)
 
-    async def finish(self, status: str, stop_reason: str, stage: str) -> ResearchOutcome:
+    async def finish(self, status: str, stop_reason: Message, stage: Message) -> ResearchOutcome:
         self.snapshot(status, stop_reason=stop_reason)
         await self.persist()
         await self.report(stage, 70)
         return self.outcome()
 
-    async def pause(self, message: str) -> None:
+    async def pause(self, message: Message) -> None:
         self.snapshot("paused", stop_reason=message)
         await self.persist()
         raise ResearchPaused(message, dict(self.state))
@@ -337,17 +344,17 @@ class _ResearchSession:
 
     async def handle_tool_error(self, exc: Exception) -> None:
         kind = classify_exception(exc)
-        message = ""
-        if getattr(exc, "kind", "") in {"model_unavailable", "credential_missing"}:
+        message: Message | None = None
+        if isinstance(exc, DashScopeError) and exc.kind in {"model_unavailable", "credential_missing"}:
             # A fixed message that names what is missing and the way out; no request content.
-            message = str(exc)
+            message = exc.message
         elif kind == "temp":
             if self.ledger.note_temp_fail():
-                message = "检索服务连续三次临时失败，未切换其他服务"
+                message = msg("research.temporary_failures")
         elif kind == "auth":
-            message = "检索服务认证或额度失败，未切换其他服务"
+            message = msg("research.auth_failed")
         elif kind != "invalid":
-            message = "检索服务失败，未切换其他服务"
+            message = msg("research.failed")
         # Class, kind and status only: the message may carry queries, URLs or page text.
         fields = [f"kind={kind}", f"error={type(exc).__name__}"]
         if isinstance(exc, DashScopeError):
@@ -355,9 +362,9 @@ class _ResearchSession:
                 fields.append(f"dashscope_kind={exc.kind}")
             if exc.status_code is not None:
                 fields.append(f"status_code={int(exc.status_code)}")
-        fields.append(f"paused={bool(message)}")
+        fields.append(f"paused={message is not None}")
         logger.warning("research tool error: %s", " ".join(fields))
-        if message:
+        if message is not None:
             await self.pause(message)
 
     # The planner loop
@@ -365,12 +372,12 @@ class _ResearchSession:
     async def run(self) -> ResearchOutcome:
         self.snapshot(self.resting_status)
         if self.skip_network:
-            return await self.finish("stopped", _SKIPPED_BY_USER, "联网核实 已停止")
+            return await self.finish("stopped", _SKIPPED_BY_USER, msg("stage.verifying_stopped"))
         if not _open_research_items(self.analysis, self.evidence) and not self.evidence:
-            return await self.finish("completed", "没有需要联网核实的外部事实", "联网核实 已完成")
+            return await self.finish("completed", msg("research.nothing_to_verify"), msg("stage.verifying_done"))
         try:
             await self.persist()
-            await self.report("联网核实 继续" if self.incoming_status == "paused" else "联网核实", 60)
+            await self.report(msg("stage.verifying_resumed" if self.incoming_status == "paused" else "stage.verifying"), 60)
             while True:
                 outcome = await self.run_round()
                 if outcome is not None:
@@ -418,7 +425,7 @@ class _ResearchSession:
         if finish_requested(self.control):
             raise FinishRequested()
         if not self.allow_reevaluate and not _open_research_items(self.analysis, self.evidence):
-            return await self.finish("completed", "待核实项已全部形成结论", "联网核实 已完成")
+            return await self.finish("completed", msg("research.all_concluded"), msg("stage.verifying_done"))
         self.snapshot("searching" if self.last_tool_result else self.resting_status)
         await self.persist()
         messages = _planner_messages(
@@ -493,14 +500,14 @@ class _ResearchSession:
         """Close a round: update streaks, hand ``message`` to the next plan, stop on a stall."""
         if illegal:
             if self.ledger.note_parse_fail():
-                await self.pause("检索动作非法且纠正后仍无效")
+                await self.pause(msg("research.illegal_actions"))
         elif reset_errors:
             self.ledger.clear_parse_fail()
             self.ledger.clear_temp_fail()
         stall = self.ledger.note_progress(increment)
         self.last_tool_result = message
         if stall == "stop":
-            self.snapshot(status="stopped", query=query, stop_reason="纠偏后仍无相关证据增量，已用现有材料结束检索")
+            self.snapshot(status="stopped", query=query, stop_reason=msg("research.no_progress"))
             await self.persist()
             return self.outcome()
         self.snapshot(status or self.resting_status, query)
@@ -514,7 +521,8 @@ class _ResearchSession:
             await self.apply_updates(item["evidence"])
         self.ledger.clear_parse_fail()
         self.ledger.clear_temp_fail()
-        self.snapshot("completed", item["query"], stop_reason=item["stop_reason"])
+        # The planner's own words, in whatever language it wrote them.
+        self.snapshot("completed", item["query"], stop_reason=msg("research.planner_stopped", reason=item["stop_reason"]))
         await self.persist()
         return self.outcome()
 
@@ -767,7 +775,7 @@ def _resolve_provider(control: ResearchControl | None) -> str:
     key = get_firecrawl_api_key()
     if requested == "firecrawl":
         if not key:
-            raise ResearchPaused("已指定 Firecrawl，但当前没有可用 Key", {"provider": "firecrawl", "status": "paused"})
+            raise ResearchPaused(msg("research.firecrawl_key_missing"), {"provider": "firecrawl", "status": "paused"})
         return "firecrawl"
     if requested == "bailian":
         return "bailian"
@@ -1257,7 +1265,7 @@ async def _execute_reads(
 def _firecrawl_key() -> str:
     key = get_firecrawl_api_key()
     if not key:
-        raise ResearchPaused("Firecrawl Key 不可用", {"provider": "firecrawl", "status": "paused"})
+        raise ResearchPaused(msg("research.firecrawl_key_unavailable"), {"provider": "firecrawl", "status": "paused"})
     return key
 
 

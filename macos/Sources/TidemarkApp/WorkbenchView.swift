@@ -126,7 +126,7 @@ private struct ServiceStatusIndicator: View {
         .onHover { if $0 { visits += 1 } }
         .animation(Theme.motion(reduceMotion), value: label)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("服务状态：\(label.localizedDisplay(for: appLanguage))".localizedDisplay(for: appLanguage))
+        .accessibilityLabel("服务状态：{status}".localizedDisplay(for: appLanguage, ["status": .localized(label)]))
     }
 
     private var isBusy: Bool { state.startupPhase == .starting || state.startupPhase == .checking }
@@ -177,7 +177,7 @@ private struct SetupIssueBanner: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 InkGlyph(kind: .problem)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                Text(issue.message.localizedDisplay(for: appLanguage)).font(.callout).textSelection(.enabled)
+                Text(issue.message.resolved(appLanguage)).font(.callout).textSelection(.enabled)
                 Spacer(minLength: 12)
                 if issue.detail != nil {
                     Button((showingDetail ? "隐藏详情" : "查看详情").localizedDisplay(for: appLanguage)) {
@@ -241,7 +241,7 @@ struct BannerView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             InkGlyph(kind: glyph)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            Text(banner.message.localizedDisplay(for: appLanguage)).font(.callout).textSelection(.enabled)
+            Text(banner.message.resolved(appLanguage)).font(.callout).textSelection(.enabled)
             Spacer(minLength: 12)
             Button {
                 state.dismissBanner()

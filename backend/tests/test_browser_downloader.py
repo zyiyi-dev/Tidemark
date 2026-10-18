@@ -208,7 +208,7 @@ def test_cdp_failure_cleans_up_chrome_and_never_falls_back_to_ytdlp(
     # yt-dlp cannot download Douyin, so a browser failure is the answer.
     monkeypatch.setattr(downloader, "_download_with_ytdlp", lambda *_args: pytest.fail("抖音不得改用 yt-dlp"))
 
-    with pytest.raises(DownloadError, match="^抖音下载失败："):
+    with pytest.raises(DownloadError, match=r"^download\.platform_failed .*platform\.douyin"):
         downloader._download_sync("https://v.douyin.com/a/", tmp_path / "work", DownloadRequest())
 
     assert terminated == [True]

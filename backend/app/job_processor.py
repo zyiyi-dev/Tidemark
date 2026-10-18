@@ -13,8 +13,9 @@ from app.checkpoints import DownloadCheckpoint, JobCheckpointStore
 from app.config import processing, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
-from app.downloader import PLATFORM_LABELS, DownloadRequest
-from app.local_asr import LOCAL_ENGINE_LABELS, transcribe_locally
+from app.downloader import DownloadRequest
+from app.local_asr import transcribe_locally
+from app.messages import Message, MessageRuntimeError, message_of, msg
 from app.models import (
     ACTIVE_STATUSES,
     RESEARCH_UI_KEYS,
@@ -27,33 +28,27 @@ from app.models import (
     VisualReading,
     extract_asr_hotwords,
 )
-from app.redaction import redact
 from app.note_format import NoteFormatter
 from app.organizer import AnalysisParseError, QualityGateError
 from app.organizer_category_policy import registered_category_path
 from app.security import video_platform_of
 from app.vault import VaultWriteError, VaultWriter, content_sha256
-from app.video_understanding import GLANCE_STAGE, INDEX_STAGE, VideoUnderstanding
+from app.video_understanding import VideoUnderstanding
 from app.workspace import load_author_categories
 
 
 UpdateCallback = Callable[..., Awaitable[dict[str, Any]]]
-FailCallback = Callable[[str, str], Awaitable[None]]
+FailCallback = Callable[[str, Message], Awaitable[None]]
 CleanupCallback = Callable[[Path], None]
-
-
-def safe_error(exc: Exception) -> str:
-    message = redact(exc).strip()
-    return (message or exc.__class__.__name__)[:500]
 
 
 async def cleanup_to_completion(
     cleanup: CleanupCallback,
     work_dir: Path,
     *,
-    on_cancelled: Callable[[str], Awaitable[Any]],
-) -> str:
-    """Run `cleanup` in a thread and return "" or its redacted error.
+    on_cancelled: Callable[[Message | None], Awaitable[Any]],
+) -> Message | None:
+    """Run `cleanup` in a thread and return None or the message for its error.
 
     Cancellation still waits for the thread, records its outcome through
     `on_cancelled`, and only then propagates, so a claimed cleanup is never
@@ -66,13 +61,13 @@ async def cleanup_to_completion(
         try:
             task.result()
         except Exception as exc:
-            await on_cancelled(safe_error(exc))
+            await on_cancelled(message_of(exc))
         else:
-            await on_cancelled("")
+            await on_cancelled(None)
         raise
     except Exception as exc:
-        return safe_error(exc)
-    return ""
+        return message_of(exc)
+    return None
 
 
 def token_totals(usage: Usage, details: dict[str, Any]) -> dict[str, int]:
@@ -145,7 +140,7 @@ class JobProcessor:
         self._timings: dict[str, Any] = {}
         self._search_high_water = 0
 
-    async def _enter_stage(self, stage: str, job_id: str, *, waiting_stage: str) -> None:
+    async def _enter_stage(self, stage: str, job_id: str, *, waiting_stage: Message) -> None:
         async def notify() -> None:
             await self.update(job_id, stage=waiting_stage)
 
@@ -176,18 +171,18 @@ class JobProcessor:
             return
 
     async def _cancel_duplicate(self, job_id: str, work_dir: Path) -> None:
-        def finish_claim(error: str) -> dict[str, Any] | None:
-            self._details["temp_cleaned"] = not error
+        def finish_claim(error: Message | None) -> dict[str, Any] | None:
+            self._details["temp_cleaned"] = error is None
             return self.db.finish_job_cleanup_claim(
                 job_id,
                 "cancelled",
-                cleanup_pending=int(bool(error)),
+                cleanup_pending=int(error is not None),
                 cleanup_error=error,
-                stage="已跳过同一视频的重复链接",
+                stage=msg("stage.duplicate_skipped"),
                 details=self._details_json(),
             )
 
-        async def finish_claim_after_cancel(error: str) -> None:
+        async def finish_claim_after_cancel(error: Message | None) -> None:
             finish_claim(error)
 
         error = await cleanup_to_completion(
@@ -246,16 +241,17 @@ class JobProcessor:
         subtitles = None
         if downloaded is not None and downloaded.covers(transcript=request.transcript, video=request.video):
             if metadata.video_id and metadata.video_id != downloaded.metadata.video_id:
-                raise RuntimeError("下载检查点与数据库的视频 ID 冲突，已停止恢复")
+                raise MessageRuntimeError(msg("checkpoint.download_video_id_conflict"))
             metadata, video_path = downloaded.metadata, downloaded.video_path
         else:
             self._details.pop("asr_task_id", None)
             platform = video_platform_of(source_url)
-            platform_label = PLATFORM_LABELS[platform] if platform is not None else ""
+            if platform is None:
+                raise RuntimeError("a queued job's link names no supported platform")
             await self.update(
                 job_id,
                 status="downloading",
-                stage=f"获取{platform_label}视频",
+                stage=msg("stage.fetching_video", platform=msg(f"platform.{platform.value}")),
                 progress=8,
                 details_json=self._details_json(),
             )
@@ -263,7 +259,7 @@ class JobProcessor:
             try:
                 result = await self.downloader.download(source_url, work_dir, request)
                 if result.audio_path is not None and result.audio_path.resolve() != checkpoints.audio_path.resolve():
-                    raise RuntimeError("下载器返回了未知音频路径")
+                    raise MessageRuntimeError(msg("download.unexpected_audio_path"))
                 metadata, subtitles, video_path = result.metadata, result.subtitles, result.video_path
                 changes: dict[str, Any] = {"spoken_language": result.language}
                 if subtitles is not None:
@@ -295,22 +291,22 @@ class JobProcessor:
         engine = processing.asr_engine
         language = str(self._details.get("spoken_language") or "")
         if engine == "cloud":
-            await self._enter_stage("asr", job_id, waiting_stage="等待转写")
+            await self._enter_stage("asr", job_id, waiting_stage=msg("stage.waiting_transcription"))
             return await self._transcribe_in_cloud(job_id, checkpoints, language)
-        await self._enter_stage("local_asr", job_id, waiting_stage="等待本机转写")
-        label = LOCAL_ENGINE_LABELS[engine]
+        await self._enter_stage("local_asr", job_id, waiting_stage=msg("stage.waiting_local_transcription"))
+        label = msg(f"engine.{engine}")
         self._details.pop("asr_task_id", None)
         await self.update(
             job_id,
             status="transcribing",
-            stage=f"本机转写中（{label}）",
+            stage=msg("stage.transcribing_local", engine=label),
             progress=32,
             details_json=self._details_json(transcript_source=engine),
         )
         started = time.monotonic()
 
         async def local_progress(percent: int) -> None:
-            await self.update(job_id, stage=f"本机转写中（{label}，{percent}%）")
+            await self.update(job_id, stage=msg("stage.transcribing_local_progress", engine=label, percent=percent))
 
         try:
             transcription = await transcribe_locally(
@@ -335,7 +331,7 @@ class JobProcessor:
         await self.update(
             job_id,
             status="transcribing",
-            stage="上传并转写音频",
+            stage=msg("stage.uploading_audio"),
             progress=32,
             details_json=self._details_json(transcript_source="cloud"),
         )
@@ -349,7 +345,7 @@ class JobProcessor:
                 self._details.pop("asr_task_id", None)
             await self.update(
                 job_id,
-                stage=f"云端转写中（已等待 {minutes}:{seconds:02d}）",
+                stage=msg("stage.transcribing_cloud", waited=f"{minutes}:{seconds:02d}"),
                 details_json=self._details_json(asr_wait_seconds=elapsed),
             )
 
@@ -386,36 +382,37 @@ class JobProcessor:
         """Read the picture where it carries content. A failure here costs the
         note its picture, not the job."""
         started = time.monotonic()
+        error: Message | None = None
         if video_path is None:
-            reading = VisualReading(error="下载到的视频没有可读取的画面")
+            reading, error = VisualReading(), msg("vision.no_picture")
         else:
             if client is None:
                 client = self._client()
-            await self._enter_stage("vision", job_id, waiting_stage="等待理解画面")
-            await self.update(job_id, status="analyzing", stage=INDEX_STAGE, progress=46)
+            await self._enter_stage("vision", job_id, waiting_stage=msg("stage.waiting_vision"))
+            await self.update(job_id, status="analyzing", stage=msg("stage.vision_index"), progress=46)
             started = time.monotonic()
 
-            async def progress(stage: str) -> None:
-                value = 46 if stage == INDEX_STAGE else 48 if stage == GLANCE_STAGE else 51
+            async def progress(stage: Message) -> None:
+                value = {"stage.vision_index": 46, "stage.vision_glance": 48}.get(stage.code, 51)
                 await self.update(job_id, stage=stage, progress=value)
 
             try:
                 reading = await VideoUnderstanding(client).read(video_path, metadata, transcription, progress)
             except Exception as exc:
-                reading = VisualReading(error=safe_error(exc))
+                reading, error = VisualReading(), message_of(exc)
         try:
             await to_thread_cancellation_safe(checkpoints.save_visual, transcription.text, reading)
             await to_thread_cancellation_safe(checkpoints.discard_kept_video)
-            self._record_visual(reading)
+            self._record_visual(reading, error)
         finally:
             await self._write_stage_elapsed(job_id, "vision", started)
         return reading, client
 
-    def _record_visual(self, reading: VisualReading) -> None:
+    def _record_visual(self, reading: VisualReading, error: Message | None) -> None:
         self._details_json(
             visual_findings=len(reading.findings),
             visual_looks=reading.looks,
-            visual_error=reading.error,
+            visual_error=error.to_dict() if error is not None else None,
             visual_input_tokens=reading.input_tokens,
             visual_output_tokens=reading.output_tokens,
         )
@@ -432,7 +429,7 @@ class JobProcessor:
         await self.update(
             job_id,
             status="analyzing",
-            stage="分析字幕",
+            stage=msg("stage.analyzing"),
             progress=54,
             details_json=self._details_json(
                 transcript_chars=len(transcription.text),
@@ -445,7 +442,7 @@ class JobProcessor:
             "started": time.monotonic(),
         }
 
-        async def progress(stage: str, value: int, extra: dict[str, Any]) -> None:
+        async def progress(stage: Message, value: int, extra: dict[str, Any]) -> None:
             now = time.monotonic()
             previous = phase_state["name"]
             if previous:
@@ -455,18 +452,14 @@ class JobProcessor:
                     - phase_state["started"],
                     3,
                 )
-            phase_state["name"] = (
-                "search"
-                if "联网" in stage
-                else "analysis"
-                if "分析" in stage
-                else "render"
-            )
+            searching = stage.code.startswith("stage.verifying")
+            analyzing = stage.code.startswith("stage.analyzing")
+            phase_state["name"] = "search" if searching else "analysis" if analyzing else "render"
             phase_state["started"] = now
             research_state = extra.get("research_state")
-            if "联网" in stage or isinstance(research_state, dict):
+            if searching or isinstance(research_state, dict):
                 status = "verifying"
-            elif "分析" in stage:
+            elif analyzing:
                 status = "analyzing"
             else:
                 status = "organizing"
@@ -615,7 +608,7 @@ class JobProcessor:
                     transcript=request.transcript, video=request.video
                 ):
                     # Claim the job only once it can actually start downloading.
-                    await self._enter_stage("download", job_id, waiting_stage="等待下载")
+                    await self._enter_stage("download", job_id, waiting_stage=msg("stage.waiting_download"))
             job = self.db.claim_queued_job(job_id)
             if job is None:
                 return
@@ -695,7 +688,7 @@ class JobProcessor:
             )
             self._leave_stage()
         material = visual.merged_into(transcription) if visual is not None else transcription
-        await self._enter_stage("organize", job_id, waiting_stage="等待整理")
+        await self._enter_stage("organize", job_id, waiting_stage=msg("stage.waiting_organize"))
         note, usage, analysis, preferred_category = await self._organize_note(
             job_id, checkpoints, metadata, material, client
         )
@@ -761,15 +754,15 @@ class JobProcessor:
         digest = content_sha256(note.markdown)
         try:
             target_value = str(self.writer.target_for(note))
-            park_error = ""
+            park_error: Message | None = None
         except (VaultWriteError, CategoryError) as exc:
             target_value = ""
-            park_error = str(exc)
+            park_error = exc.message
         self._timings["total"] = round(time.monotonic() - process_started, 3)
         await self.update(
             job_id,
             status="awaiting_confirmation",
-            stage="确认写入草稿",
+            stage=msg("stage.awaiting_confirmation"),
             progress=96,
             search_count=max(self._search_high_water, usage.search_rounds),
             **token_totals(usage, self._details),
@@ -793,27 +786,27 @@ class JobProcessor:
                 job_id,
                 tuple(sorted(ACTIVE_STATUSES)),
                 status="needs_action",
-                stage="质量门阻止写入",
-                error=str(exc),
+                stage=msg("stage.quality_blocked"),
+                error=exc.message,
             )
             if updated is not None:
                 await self.update(job_id)
         elif isinstance(exc, AnalysisParseError):
             if checkpoints is not None:
                 checkpoints.save_analysis_response(exc.raw_response)
-            await self.fail(job_id, safe_error(exc))
+            await self.fail(job_id, message_of(exc))
         elif isinstance(exc, ResearchPaused):
             await self.update(
                 job_id,
                 status="needs_action",
-                stage="联网检索已暂停",
-                error=safe_error(exc),
+                stage=msg("stage.research_paused"),
+                error=exc.message,
                 details_json=self._details_json(
                     research_state=self._research_summary(exc.state)
                 ),
             )
         else:
-            await self.fail(job_id, safe_error(exc))
+            await self.fail(job_id, message_of(exc))
 
     def _confirmable_candidate(self, candidate: str) -> str:
         """Offer only a suggestion confirming could accept: an existing category,

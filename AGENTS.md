@@ -38,16 +38,17 @@
 ## 容易踩的坑
 
 - HTTP/SSE 同时改 `main.py`、`models.py` 与 `Models.swift`、`APIClient.swift`、`SettingsStatus.swift`、`Research.swift`。`API_VERSION`（`main.py`）与 `SettingsStatus.expectedAPIVersion` 同号，由 `test_cross_language_contracts.py` 守护；测试和脚本引用常量，不写死数字。
+- worker 不写界面句子：给 App 看的阶段、错误和原因用 `messages.py` 的 `msg(code, **params)` 或 `MessageError` 子类，新代码先登记进 `CODES`，再在两个 lproj 的 Worker messages 段写中英文（参数名一致，英文计数用 `{n|one|other}`）；只给模型看或只进日志的文字不算。代码集合、参数名和阶段节点由 `test_cross_language_contracts.py` 守护，测试按代码断言，不比中文句子。
 - 升级不能让用户丢数据。改落盘格式时把旧数据升级到新格式，升级逻辑集中在一处，不在各个读取点散落默认值、回退或兼容分支（以前就是这样变臃肿的）：
   - 任务库：升 `database.py` 的 `SCHEMA_VERSION`，在 `database_migrations.py` 加一步，每个版本一步、步骤不删，附旧库升级测试。启动时怎么升级、何时拒绝打开见 [ARCHITECTURE.md](ARCHITECTURE.md#运行数据与发行边界)。
-  - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改。
+  - 检查点是中间产物：版本（`checkpoints.py`）不符或缺字段时被忽略并重做该阶段，会重新调用模型，非必要不改；重做会丢掉用户已在等待确认的草稿时（核实与成品检查点），在读取处升级旧版本，带测试。
   - `workspace.json`（`schema_version` 1）、`credentials.json`、`profiles.json` 目前没有升级步骤。新增字段写成可选；Swift 合成的 Codable 解码不用属性默认值，非可选的新字段会让旧文件解码失败。其他格式变化在读取该文件的那一处加版本判断和升级步骤，带测试。
   - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
 - 不要直接调用 pytest，用 `scripts/test_backend.zsh`：直接跑时 `test_guard` 会让启动 worker 的测试失败，还会在仓库里留下 `__pycache__` 和 `.pytest_cache`。
 - Swift 测试文件由 `scripts/test_swift_contracts.zsh` 用 `swiftc` 直接编译，不属于 Package target；编辑器在 `macos/Tests` 里报的找不到符号不算数，以脚本结果为准。
-- 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；颜色和动效放 `Theme.swift`。
+- 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；带参数的 App 文案写成 `{name}` 模板键用 `AppText` 填，不在 Swift 里拼接或用正则翻译句子；颜色和动效放 `Theme.swift`。
 - 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `ClaudeComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。
 - 状态转换只在 `pipeline.py`、`job_processor.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新。

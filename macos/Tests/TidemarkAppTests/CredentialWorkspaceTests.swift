@@ -337,10 +337,10 @@ func testUnreadableCredentialIsNotPresentedAsMissingKey() async throws {
         StoredCredentials(apiKey: "sk-test-0123456789abcdef0123")
     )
     try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
-    let message = "无法读取本地凭证文件。请检查文件权限；修好之前不会要求重新填写 API Key。"
+    let message: AppText = "无法读取本地凭证文件。请检查文件权限；修好之前不会要求重新填写 API Key。"
     state.reloadCredentialState()
     await state.retryStartup()
-    try expect(state.banner?.message == message, "应显示读取失败原因：\(state.banner?.message ?? "无")")
+    try expect(state.banner?.message == message, "应显示读取失败原因：\(state.banner?.message.resolved(.chinese) ?? "无")")
     try expect(
         state.setupIssue == .credentialBlocked(message),
         "不得引导重新填写 API Key，实际：\(String(describing: state.setupIssue))"
@@ -500,9 +500,8 @@ func testWorkspaceSaveRefusesUnreadableOrUnsupportedManifest() throws {
 }
 
 func testWorkbenchSubtitleKeepsWorkspaceNameUntranslated() throws {
-    // The contract tests run without the resource bundle, so "搜索 2" (an App
-    // message template) is the sample that proves no translation is applied.
-    try expect(AppLocalization.text("搜索 2", language: .english) != "搜索 2", "样例须恰好匹配界面文案")
+    // "设置" has an English entry, so it proves no translation is applied.
+    try expect(AppLocalization.text("设置", language: .english) != "设置", "样例须恰好是界面文案")
     for name in ["搜索 2", "设置", "通用"] {
         try expect(WorkbenchView.subtitle(workspaceName: name, language: .english) == name, "英文界面不得翻译用户起的工作区名：\(name)")
         try expect(WorkbenchView.subtitle(workspaceName: name, language: .chinese) == name, "中文界面原样显示工作区名：\(name)")

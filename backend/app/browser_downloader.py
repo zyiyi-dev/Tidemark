@@ -17,6 +17,7 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 from app.config import settings
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import VideoMetadata
 from app.security import host_is, is_douyin_public_host
 
@@ -36,7 +37,7 @@ VIDEO_HOST_SUFFIXES = (
 )
 VIDEO_ID_RE = re.compile(r"(?:/video/|[?&]modal_id=)(\d+)")
 DEFAULT_MAX_MEDIA_BYTES = settings.max_media_bytes
-MAX_MEDIA_LABEL = f"{DEFAULT_MAX_MEDIA_BYTES // (1024 * 1024)} MB"
+TOO_LARGE = msg("download.too_large", megabytes=DEFAULT_MAX_MEDIA_BYTES // (1024 * 1024))
 _GENERIC_TITLES = frozenset({"抖音", "抖音视频", "抖音 - 记录美好生活"})
 _GENERIC_TITLE_RE = re.compile(r"在抖音记录美好生活(?:\d{8})?[-–—]抖音")
 _PLAY_URL_KEYS = ("play_addr", "play_addr_h264", "download_addr")
@@ -58,7 +59,7 @@ def _stripped(value: object) -> str:
     return str(value or "").strip()
 
 
-class BrowserDownloadError(RuntimeError):
+class BrowserDownloadError(MessageRuntimeError):
     pass
 
 
@@ -67,7 +68,7 @@ class _Cdp:
         try:
             self.websocket = connect(websocket_url, open_timeout=5, max_size=2**24)
         except _CDP_CONNECTION_ERRORS as exc:
-            raise BrowserDownloadError("匿名 Chrome 启动失败") from exc
+            raise BrowserDownloadError(msg("browser.chrome_start_failed")) from exc
         self.next_id = 1
         self.events: deque[dict] = deque()
 
@@ -82,22 +83,22 @@ class _Cdp:
                 json.dumps({"id": command_id, "method": method, "params": params or {}})
             )
         except _CDP_CONNECTION_ERRORS as exc:
-            raise BrowserDownloadError("匿名浏览器执行失败") from exc
+            raise BrowserDownloadError(msg("browser.failed")) from exc
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 message = json.loads(self.websocket.recv(timeout=max(0.1, deadline - time.monotonic())))
             except TimeoutError as exc:
-                raise BrowserDownloadError(f"匿名浏览器命令超时（{method}）") from exc
+                raise BrowserDownloadError(msg("browser.command_timeout", method=method)) from exc
             except _CDP_CONNECTION_ERRORS as exc:
-                raise BrowserDownloadError("匿名浏览器执行失败") from exc
+                raise BrowserDownloadError(msg("browser.failed")) from exc
             if message.get("id") == command_id:
                 if "error" in message:
-                    raise BrowserDownloadError("匿名浏览器执行失败")
+                    raise BrowserDownloadError(msg("browser.failed"))
                 return message.get("result", {})
             if "method" in message:
                 self.events.append(message)
-        raise BrowserDownloadError("匿名浏览器响应超时")
+        raise BrowserDownloadError(msg("browser.reply_timeout"))
 
     def receive(self, timeout: float) -> dict | None:
         if self.events:
@@ -107,7 +108,7 @@ class _Cdp:
         except TimeoutError:
             return None
         except _CDP_CONNECTION_ERRORS as exc:
-            raise BrowserDownloadError("匿名浏览器执行失败") from exc
+            raise BrowserDownloadError(msg("browser.failed")) from exc
 
 
 class _Capture:
@@ -136,7 +137,7 @@ class AnonymousChromeDownloader:
     def download(self, url: str, work_dir: Path) -> tuple[VideoMetadata, Path]:
         chrome = next((path for path in CHROME_PATHS if path.exists()), None)
         if not chrome:
-            raise BrowserDownloadError("未找到 Google Chrome 或 Chromium，抖音视频需要用它匿名下载")
+            raise BrowserDownloadError(msg("browser.chrome_missing"))
 
         work_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="tidemark-chrome-") as profile:
@@ -181,7 +182,7 @@ class AnonymousChromeDownloader:
             if websocket_url:
                 return websocket_url
             time.sleep(0.15)
-        raise BrowserDownloadError("匿名 Chrome 启动失败")
+        raise BrowserDownloadError(msg("browser.chrome_start_failed"))
 
     @staticmethod
     def _debugger_websocket_url(endpoint: str) -> str | None:
@@ -327,7 +328,7 @@ class AnonymousChromeDownloader:
     @staticmethod
     def _reject_blocked_page(body_text: str) -> None:
         if any(marker in body_text for marker in BLOCKED_PAGE_MARKERS):
-            raise BrowserDownloadError("该视频需要登录、已删除、私密或无权访问")
+            raise BrowserDownloadError(msg("douyin.blocked"))
 
     def _download_from_page(
         self,
@@ -338,7 +339,7 @@ class AnonymousChromeDownloader:
     ) -> tuple[str, dict[str, str], VideoMetadata, str]:
         canonical_url = str(page.get("url") or url)
         if not self._is_douyin_page(canonical_url):
-            raise BrowserDownloadError("短链没有跳转到有效的抖音页面")
+            raise BrowserDownloadError(msg("douyin.short_link_elsewhere"))
         metadata = self._metadata_from_page(url, canonical_url, page, state)
         return selected[0], selected[1], metadata, "mp4"
 
@@ -367,20 +368,17 @@ class AnonymousChromeDownloader:
         )
 
     @staticmethod
-    def _missing_media_reason(body_text: str, state: _Capture) -> str:
+    def _missing_media_reason(body_text: str, state: _Capture) -> Message:
         challenge = any(marker in body_text for marker in CHALLENGE_MARKERS)
-        reason = (
-            "页面出现了视频元素，但没有返回可安全下载的完整媒体"
-            if state.video_element_found
-            else "页面未出现视频元素，可能是图文作品、链接失效或页面临时受限"
+        hosts = ",".join(sorted(state.observed_media_hosts)) or "-"
+        # Capture counters for bug reports; they read the same in either language.
+        diagnostics = (
+            f"responses={state.response_count} media={state.media_count} "
+            f"video_mime={state.video_mime_count} trusted_media={state.trusted_media_count} "
+            f"video_element={int(state.video_element_found)} challenge={int(challenge)} hosts={hosts}"
         )
-        hosts = ",".join(sorted(state.observed_media_hosts)) or "无"
-        return (
-            reason
-            + f"（响应 {state.response_count}，Media {state.media_count}，video MIME {state.video_mime_count}，"
-            f"可信媒体 {state.trusted_media_count}，video 元素 {'有' if state.video_element_found else '无'}，"
-            f"验证提示 {'有' if challenge else '无'}，媒体主机 {hosts}）"
-        )
+        code = "douyin.media_not_returned" if state.video_element_found else "douyin.no_video_element"
+        return msg(code, diagnostics=diagnostics)
 
     @staticmethod
     def _forwarded_headers(headers: dict) -> dict[str, str]:
@@ -574,9 +572,7 @@ class AnonymousChromeDownloader:
         except httpx.HTTPError as exc:
             # A BrowserDownloadError carries a message the downloader can show as is.
             output.unlink(missing_ok=True)
-            raise BrowserDownloadError(
-                f"公开视频媒体下载网络中断（{type(exc).__name__}）"
-            ) from exc
+            raise BrowserDownloadError(msg("douyin.media_network_error", error=type(exc).__name__)) from exc
         AnonymousChromeDownloader._require_saved_media(output, max_media_bytes)
 
     @staticmethod
@@ -585,7 +581,7 @@ class AnonymousChromeDownloader:
             output.unlink(missing_ok=True)
             return
         if output.exists():
-            raise BrowserDownloadError("无法写入媒体文件")
+            raise BrowserDownloadError(msg("douyin.media_unwritable"))
 
     @staticmethod
     def _media_request_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -608,7 +604,7 @@ class AnonymousChromeDownloader:
         current_url = media_url
         for redirect_count in range(4):
             if not AnonymousChromeDownloader._is_trusted_https_media(current_url):
-                raise BrowserDownloadError("媒体下载重定向到了不可信地址")
+                raise BrowserDownloadError(msg("douyin.media_untrusted_redirect"))
             response = client.send(
                 client.build_request("GET", current_url, headers=headers),
                 stream=True,
@@ -617,7 +613,7 @@ class AnonymousChromeDownloader:
                 location = response.headers.get("location")
                 response.close()
                 if not location or redirect_count == 3:
-                    raise BrowserDownloadError("媒体下载重定向次数过多")
+                    raise BrowserDownloadError(msg("douyin.media_redirect_hops"))
                 current_url = urljoin(current_url, location)
                 continue
             AnonymousChromeDownloader._write_media_body(response, output, max_media_bytes)
@@ -627,17 +623,17 @@ class AnonymousChromeDownloader:
     def _write_media_body(response: httpx.Response, output: Path, max_media_bytes: int) -> None:
         try:
             if response.status_code >= 400:
-                raise BrowserDownloadError(f"公开视频媒体下载失败（HTTP {response.status_code}）")
+                raise BrowserDownloadError(msg("douyin.media_http_error", status=response.status_code))
             content_length = response.headers.get("content-length")
             if content_length and int(content_length) > max_media_bytes:
-                raise BrowserDownloadError(f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）")
+                raise BrowserDownloadError(TOO_LARGE)
             downloaded_bytes = 0
             try:
                 with output.open("wb") as handle:
                     for chunk in response.iter_bytes():
                         downloaded_bytes += len(chunk)
                         if downloaded_bytes > max_media_bytes:
-                            raise BrowserDownloadError(f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）")
+                            raise BrowserDownloadError(TOO_LARGE)
                         handle.write(chunk)
             except BrowserDownloadError:
                 output.unlink(missing_ok=True)
@@ -649,14 +645,14 @@ class AnonymousChromeDownloader:
     def _require_saved_media(output: Path, max_media_bytes: int) -> None:
         if output.is_symlink():
             output.unlink(missing_ok=True)
-            raise BrowserDownloadError("捕获到的公开视频媒体文件无效")
+            raise BrowserDownloadError(msg("douyin.media_invalid"))
         if output.exists() and output.stat().st_size > max_media_bytes:
             output.unlink()
-            raise BrowserDownloadError(f"视频体积超过限制（最大 {MAX_MEDIA_LABEL}）")
+            raise BrowserDownloadError(TOO_LARGE)
         if not output.is_file() or output.stat().st_size < 1024:
             if output.is_file():
                 output.unlink(missing_ok=True)
-            raise BrowserDownloadError("捕获到的公开视频媒体文件无效")
+            raise BrowserDownloadError(msg("douyin.media_invalid"))
 
     @staticmethod
     def _is_video_response(url: str, mime: str, status: int, resource_type: str = "") -> bool:

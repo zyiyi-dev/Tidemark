@@ -63,7 +63,7 @@ final class AppState: ObservableObject {
     /// Cached so views never read the credential file from disk while rendering.
     @Published var savedCredentials = CredentialPresence(nil)
     /// Set when credentials.json exists but cannot be read or its permissions cannot be tightened.
-    @Published var credentialBlockReason: String?
+    @Published var credentialBlockReason: AppText?
     @Published var isAddingWorkspace = false
     /// Settings is a page drawn over the workbench inside its own window, not
     /// a window of its own, so it never lands on another Space or desktop.
@@ -275,7 +275,7 @@ final class AppState: ObservableObject {
 
     func launchDependencyInstaller() {
         do { try dependencyInstaller.launch() }
-        catch { show(error.localizedDescription) }
+        catch { show(AppText(error)) }
     }
 
     // MARK: Credentials and preferences
@@ -285,11 +285,11 @@ final class AppState: ObservableObject {
             savedCredentials = CredentialPresence(try credentialStore.load())
             credentialBlockReason = nil
         } catch {
-            blockSavedCredentials(error.localizedDescription)
+            blockSavedCredentials(AppText(error))
         }
     }
 
-    func blockSavedCredentials(_ message: String) {
+    func blockSavedCredentials(_ message: AppText) {
         savedCredentials = CredentialPresence(nil)
         credentialBlockReason = message
         show(message)
@@ -350,7 +350,7 @@ final class AppState: ObservableObject {
             show("凭证已保存到本机", kind: .success)
             await reevaluateReadiness()
             return true
-        } catch { show(error.localizedDescription); return false }
+        } catch { show(AppText(error)); return false }
     }
 
     /// `nil` when the session moved on: the reply describes the old worker.
@@ -358,7 +358,7 @@ final class AppState: ObservableObject {
         do {
             return try await inCurrentSession { try await api.testSearch(provider: provider) }
         } catch {
-            return SearchTestResult(ok: false, provider: provider.rawValue, message: error.localizedDescription)
+            return SearchTestResult(ok: false, provider: provider.rawValue, message: AppText(error))
         }
     }
 
@@ -386,7 +386,7 @@ final class AppState: ObservableObject {
 
     /// Opens the Terminal script that downloads the optional Qwen3-ASR model.
     func installLocalSpeechModel() {
-        do { try LocalSpeechModelInstaller().launch() } catch { show(error.localizedDescription) }
+        do { try LocalSpeechModelInstaller().launch() } catch { show(AppText(error)) }
     }
 
     @discardableResult
@@ -421,7 +421,7 @@ final class AppState: ObservableObject {
               noteLanguage != noteLanguagePreference.noteLanguage(interface: previous) else { return }
         let language = noteLanguage
         do { _ = try await inCurrentSession { try await api.updateNoteLanguage(language) } } catch {
-            show(error.localizedDescription)
+            show(AppText(error))
         }
     }
 
@@ -433,14 +433,14 @@ final class AppState: ObservableObject {
             try await apply()
             return true
         } catch {
-            show(error.localizedDescription)
+            show(AppText(error))
             return false
         }
     }
 
     // MARK: Messages
 
-    func show(_ message: String, kind: Banner.Kind = .error) {
+    func show(_ message: AppText, kind: Banner.Kind = .error) {
         guard !message.isEmpty else { return }
         let banner = Banner(kind: kind, message: message)
         self.banner = banner
@@ -459,7 +459,7 @@ final class AppState: ObservableObject {
 
     func showFeedback(
         for jobID: String,
-        message: String,
+        message: AppText,
         isError: Bool,
         clearAfter: Duration = .seconds(8)
     ) {
@@ -509,7 +509,7 @@ final class AppState: ObservableObject {
         if let apiError = error as? APIClientError, apiError == .identityMismatch {
             health = nil
         }
-        show(error.localizedDescription)
+        show(AppText(error))
     }
 }
 
@@ -525,7 +525,7 @@ struct Banner: Identifiable, Equatable, Sendable {
 
     let id = UUID()
     let kind: Kind
-    let message: String
+    let message: AppText
 }
 
 enum Confirmation: Identifiable, Sendable {
@@ -553,6 +553,6 @@ enum Confirmation: Identifiable, Sendable {
 
 struct ActionFeedback: Equatable {
     let id = UUID()
-    let message: String
+    let message: AppText
     let isError: Bool
 }

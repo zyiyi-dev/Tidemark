@@ -19,7 +19,7 @@ struct VaultSetupForm: View {
                 Button("使用已有 Obsidian 知识库") { chooseVault() }
                 Button("新建 Obsidian 知识库") { createVault() }
                 if let inspection = state.vaultInspection {
-                    InkLabel(inspection.message.localizedDisplay(for: appLanguage), kind: inspection.canUse ? .success : .problem, size: 13)
+                    InkLabel(inspection.message.resolved(appLanguage), kind: inspection.canUse ? .success : .problem, size: 13)
                     .font(.caption)
                     .foregroundStyle(inspection.canUse ? Theme.positive : Theme.warning)
                     .transition(Theme.insertFromBelow(reduceMotion, offset: Theme.messageOffset))
@@ -29,7 +29,7 @@ struct VaultSetupForm: View {
                 Text(inspection.selectedURL.path)
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if inspection.status == .subfolder, let suggestion = inspection.suggestedVaultURL {
-                    Button("使用上级 Vault：\(suggestion.lastPathComponent)".localizedDisplay(for: appLanguage)) {
+                    Button("使用上级 Vault：{name}".localizedDisplay(for: appLanguage, ["name": .verbatim(suggestion.lastPathComponent)])) {
                         Task {
                             if await state.acceptSuggestedVault() { resetCategorySelection() }
                         }
@@ -65,7 +65,7 @@ struct VaultSetupForm: View {
     private func categoryControls(_ inspection: VaultInspection) -> some View {
         Text((inspection.candidateCategories.isEmpty
              ? "这是空 Vault 或尚无分类；将渐进建立目录。"
-             : "将复用 \(inspection.candidateCategories.count) 个现有目录，不移动旧笔记。").localizedDisplay(for: appLanguage))
+             : AppText.localized("将复用 {count} 个现有目录，不移动旧笔记。", ["count": .number(inspection.candidateCategories.count)])).resolved(appLanguage))
             .font(.caption).foregroundStyle(.secondary)
         if !inspection.candidateCategories.isEmpty {
             DisclosureGroup("确认允许作为输出分类的目录") {

@@ -4,18 +4,21 @@ extension CreateJobsResponse {
     /// Failures that can go back to Clawd's pile, which needs a URL.
     var submissionFailures: [SubmissionFailure] {
         failed.filter { !$0.url.isEmpty }.map {
-            SubmissionFailure(url: $0.url, reason: $0.reason.isEmpty ? "提交失败" : $0.reason)
+            SubmissionFailure(url: $0.url, reason: $0.reason ?? "提交失败")
         }
     }
 
-    var summaryBanner: (message: String, kind: Banner.Kind) {
-        var summary = "已提交 \(jobs.count) 条"
-        if !skipped.isEmpty { summary += "，跳过 \(skipped.count) 条重复链接" }
-        if !failed.isEmpty { summary += "，\(failed.count) 条提交失败" }
-        return (
-            summary + (failed.isEmpty ? "，正在整理。" : "；成功任务正在整理。"),
-            failed.isEmpty ? .success : .error
-        )
+    var summaryBanner: (message: AppText, kind: Banner.Kind) {
+        let key = switch (skipped.isEmpty, failed.isEmpty) {
+        case (true, true): "已提交 {submitted} 条，正在整理。"
+        case (false, true): "已提交 {submitted} 条，跳过 {skipped} 条重复链接，正在整理。"
+        case (true, false): "已提交 {submitted} 条，{failed} 条提交失败；成功任务正在整理。"
+        case (false, false): "已提交 {submitted} 条，跳过 {skipped} 条重复链接，{failed} 条提交失败；成功任务正在整理。"
+        }
+        let counts: [String: AppText] = [
+            "submitted": .number(jobs.count), "skipped": .number(skipped.count), "failed": .number(failed.count),
+        ]
+        return (.localized(key, counts), failed.isEmpty ? .success : .error)
     }
 }
 

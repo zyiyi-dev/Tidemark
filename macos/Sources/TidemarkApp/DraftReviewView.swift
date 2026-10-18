@@ -58,7 +58,7 @@ struct DraftReviewView: View {
                     Picker("归档目录".localizedDisplay(for: appLanguage), selection: binding(\.category)) {
                         ForEach(categoryOptions, id: \.self) { path in
                             if path == suggestedCategory && !existingCategoryPaths.contains(path) {
-                                Text("创建「\(path)」".localizedDisplay(for: appLanguage)).tag(path)
+                                Text("创建「{category}」".localizedDisplay(for: appLanguage, ["category": .verbatim(path)])).tag(path)
                             } else {
                                 Text(path).tag(path)
                             }
@@ -94,7 +94,7 @@ struct DraftReviewView: View {
                     Button {
                         Task { await saveDraft() }
                     } label: {
-                        Text(saveLabel.localizedDisplay(for: appLanguage))
+                        Text(saveLabel.resolved(appLanguage))
                     }
                     .primaryActionStyle()
                     .disabled(!canSave)
@@ -118,9 +118,9 @@ struct DraftReviewView: View {
         .disabled(state.committingJobIDs.contains(job.id))
     }
 
-    private var saveLabel: String {
+    private var saveLabel: AppText {
         if selectedCreatesSuggested {
-            return "创建“\(suggestedCategory)”并保存"
+            return .localized("创建“{category}”并保存", ["category": .verbatim(suggestedCategory)])
         }
         return "保存笔记"
     }
@@ -187,22 +187,24 @@ struct ResearchStatusCard: View {
             }
             .font(.caption.weight(.semibold))
             HStack(spacing: 10) {
-                Text("搜索 \(state.searchCount)".localizedDisplay(for: appLanguage))
-                Text("读页 \(state.readCount)".localizedDisplay(for: appLanguage))
+                Text("搜索 {count}".localizedDisplay(for: appLanguage, ["count": .number(state.searchCount)]))
+                Text("读页 {count}".localizedDisplay(for: appLanguage, ["count": .number(state.readCount)]))
                 if state.elapsedSeconds > 0 {
-                    Text("检索耗时 \(AppLocalization.duration(state.elapsedSeconds, language: appLanguage))".localizedDisplay(for: appLanguage))
+                    Text("检索耗时 {duration}".localizedDisplay(
+                        for: appLanguage, ["duration": .verbatim(AppLocalization.duration(state.elapsedSeconds, language: appLanguage))]
+                    ))
                 }
             }
             .font(Theme.numeric())
             .foregroundStyle(.secondary)
             if !state.currentQuery.isEmpty {
-                Text("当前：\(state.currentQuery)".localizedDisplay(for: appLanguage))
+                Text("当前：{query}".localizedDisplay(for: appLanguage, ["query": .verbatim(state.currentQuery)]))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            if !state.stopReasonLabel.isEmpty {
-                Text("原因：\(state.stopReasonLabel)".localizedDisplay(for: appLanguage))
+            if let stopReason = state.stopReason {
+                Text("原因：{reason}".localizedDisplay(for: appLanguage, ["reason": stopReason]))
                     .font(.caption)
                     .foregroundStyle(Theme.warning)
                     .textSelection(.enabled)
@@ -325,7 +327,7 @@ struct ResearchFindingsCard: View {
             Text(
                 findings.isEmpty
                     ? "检索证据".localizedDisplay(for: appLanguage)
-                    : "检索证据（\(findings.count)）".localizedDisplay(for: appLanguage)
+                    : "检索证据（{count}）".localizedDisplay(for: appLanguage, ["count": .number(findings.count)])
             )
             .font(.caption.weight(.semibold))
         }

@@ -124,7 +124,9 @@ final class BackendService: ObservableObject {
             }
         }
         let details = lastLaunchError.isEmpty ? recentLogText(log) : "\(lastLaunchError)\n\n\(recentLogText(log))"
-        throw MessageError.message("工作台启动失败\n\n\(details)\n\n完整日志：\n\(log.path)")
+        throw MessageError.message(.localized(
+            "工作台启动失败\n\n{details}\n\n完整日志：\n{log}", ["details": .verbatim(details), "log": .verbatim(log.path)]
+        ))
     }
 
     func stopOwnedService() async {
@@ -190,10 +192,10 @@ final class BackendService: ObservableObject {
         let python = try pythonExecutable(backendRoot: root, configuration: configuration)
         let runFile = root.appending(path: "run.py")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            throw MessageError.message("没有找到 Python 环境：\n\(python.path)\n请先按 README 安装依赖。")
+            throw MessageError.message(.localized("没有找到 Python 环境：\n{path}\n请先按 README 安装依赖。", ["path": .verbatim(python.path)]))
         }
         guard FileManager.default.fileExists(atPath: runFile.path) else {
-            throw MessageError.message("没有找到后端启动文件：\n\(runFile.path)")
+            throw MessageError.message(.localized("没有找到后端启动文件：\n{path}", ["path": .verbatim(runFile.path)]))
         }
         return WorkerFiles(root: root, python: python, runFile: runFile)
     }

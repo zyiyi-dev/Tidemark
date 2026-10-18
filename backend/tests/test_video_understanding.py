@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from app import video_understanding
+from app.messages import msg
 from app.models import TranscriptSegment, TranscriptionResult, Usage, VideoMetadata
 from app.video_understanding import (
     MAX_LOOKS,
@@ -136,7 +137,7 @@ async def test_glance_look_and_zoom_read_what_the_words_leave_out(fake_video) ->
         ("v4", 3000, 6000, "代码", "# O(1)"),
     ]
     assert (reading.shots, reading.looks, reading.input_tokens, reading.output_tokens) == (3, 2, 300, 30)
-    assert stages == ["理解画面：建立镜头索引", "理解画面：浏览全片", "理解画面：细看 1/1 处", "理解画面：放大细节"]
+    assert stages == [msg("stage.vision_index"), msg("stage.vision_glance"), msg("stage.vision_look", done=1, total=1), msg("stage.vision_zoom")]
     # Thumbnails mid-shot; the close look after slide builds; one crop that is big enough.
     assert extracted == [(1500, 384, None), (4500, 384, None), (5400, 1280, None), (5400, 1024, (0.5, 0.5, 1.0, 1.0))]
     glance = _text_parts(client.calls[0][0])
@@ -161,7 +162,7 @@ async def test_a_talking_head_stops_after_the_glance(fake_video) -> None:
     reading, stages = await _read(client, video)
 
     assert (reading.findings, reading.overview, reading.looks, len(client.calls)) == ([], "", 0, 1)
-    assert stages == ["理解画面：建立镜头索引", "理解画面：浏览全片"]
+    assert stages == [msg("stage.vision_index"), msg("stage.vision_glance")]
     assert [box for _at, box, _crop in extracted] == [384, 384]
 
 
@@ -182,13 +183,13 @@ async def test_close_looks_are_bounded_and_batched(fake_video, monkeypatch) -> N
 
     assert reading.looks == MAX_LOOKS
     assert [len([p for p in call[0][1]["content"] if "image" in p]) for call in client.calls[1:]] == [4, 4]
-    assert stages[2:] == ["理解画面：细看 4/8 处", "理解画面：细看 8/8 处"]
+    assert stages[2:] == [msg("stage.vision_look", done=4, total=8), msg("stage.vision_look", done=8, total=8)]
 
 
 @pytest.mark.asyncio
 async def test_a_reply_that_is_not_json_is_an_error(fake_video) -> None:
     video, _extracted = fake_video
-    with pytest.raises(VideoUnderstandingError, match="不是有效 JSON"):
+    with pytest.raises(VideoUnderstandingError, match=r"vision\.invalid_reply"):
         await _read(FakeVision("我看不清"), video)
 
 

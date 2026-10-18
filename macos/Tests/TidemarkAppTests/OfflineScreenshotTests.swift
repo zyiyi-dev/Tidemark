@@ -439,9 +439,9 @@ func testFailedJobErrorTextStaysUntransformed() throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(path: "tidemark-failed-\(UUID().uuidString)")
     defer { try? manager.removeItem(at: root) }
-    let error = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
-    let running = Job(id: "failed", title: "一条视频", status: .analyzing, progress: 58, stage: "分析字幕与核实需求")
-    let failed = Job(id: "failed", title: "一条视频", status: .failed, progress: 58, stage: "分析字幕与核实需求", error: error)
+    let error = AppText.localized("model.length_limit")
+    let running = Job(id: "failed", title: "一条视频", status: .analyzing, progress: 58, stage: .localized("stage.analyzing_needs"))
+    let failed = Job(id: "failed", title: "一条视频", status: .failed, progress: 58, stage: .localized("stage.analyzing_needs"), error: error)
     let state = isolatedAppState(root: root)
     state.jobs = [running]
     state.selectedJobID = "failed"
@@ -655,7 +655,7 @@ func testCategoryChecklistDrawsTheFolderTree() throws {
 /// worker is doing, and stages ahead stay blank.
 @MainActor
 func testJourneyLogFollowsTheRoad() throws {
-    var job = Job(id: "journey", title: "一条视频", status: .verifying, progress: 80, stage: "联网核实 某个问题")
+    var job = Job(id: "journey", title: "一条视频", status: .verifying, progress: 80, stage: .localized("stage.verifying_query", ["query": .verbatim("某个问题")]))
     job.asrSeconds = 192
     job.inputTokens = 80_000
     job.outputTokens = 6_839
@@ -672,7 +672,7 @@ func testJourneyLogFollowsTheRoad() throws {
     try expect(english[3].note == "Web verification: 某个问题", "英文当前站应翻译 worker 阶段：\(english[3].note)")
 
     job.status = .failed
-    job.error = "检索失败"
+    job.error = .localized("research.failed")
     let failed = JourneyLog.entries(for: job, snapshot: job.knowledgeFlow, language: .chinese)
     try expect(failed[3].kind == .warning && failed[3].note == "在这一步停下了", "失败任务应停在出错的那一站")
     let queued = Job(id: "queued", status: .queued)
@@ -702,12 +702,12 @@ func testLivelyScenesRenderInBothAppearances() throws {
     research.searchCount = 4
     research.readCount = 2
     research.currentQuery = "Claude Code 子代理"
-    var verifying = Job(id: "verifying", title: "三分钟看懂 Claude Code 子代理", status: .verifying, progress: 78, stage: "联网核实 Claude Code 子代理")
+    var verifying = Job(id: "verifying", title: "三分钟看懂 Claude Code 子代理", status: .verifying, progress: 78, stage: .localized("stage.verifying_query", ["query": .verbatim("Claude Code 子代理")]))
     verifying.asrSeconds = 192
     verifying.inputTokens = 42_000
     verifying.outputTokens = 3_100
     verifying.details = JobDetails(category: "Claude Code", stageTimings: ["download": 12, "transcribe": 41], researchState: research)
-    let transcribing = Job(id: "transcribing", title: "Git 分支到底怎么用", status: .transcribing, progress: 40, stage: "上传并转写音频")
+    let transcribing = Job(id: "transcribing", title: "Git 分支到底怎么用", status: .transcribing, progress: 40, stage: .localized("stage.uploading_audio"))
     let queued = Job(id: "queued", title: "大学四年怎么规划", status: .queued)
     var stored = Job(id: "stored", title: "SSE 和 WebSocket 的区别", status: .succeeded, progress: 100)
     stored.completedAt = ISO8601DateFormatter().string(from: Date())

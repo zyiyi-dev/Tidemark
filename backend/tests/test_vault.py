@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from app.messages import msg
 from app.models import OrganizedNote
 from app.vault import (
     FileCollisionError,
@@ -24,7 +25,7 @@ def test_atomic_write_and_collision(tmp_path: Path) -> None:
     note = OrganizedNote(title="测试", category="Java", markdown="# 测试\n")
     path = writer.write(note)
     assert path.read_text() == "# 测试\n"
-    with pytest.raises(FileCollisionError, match="同名笔记已存在：Java/测试.md"):
+    with pytest.raises(FileCollisionError, match=r"vault\.note_exists .*Java/测试\.md"):
         writer.write(note)
 
     changed = OrganizedNote(title="测试", category="Java", markdown="# 已改变\n")
@@ -43,7 +44,7 @@ def test_identical_existing_note_is_not_adopted_or_moved(tmp_path: Path) -> None
     inode = existing.stat().st_ino
     note = OrganizedNote(title="Same", category="A", markdown=markdown)
 
-    with pytest.raises(FileCollisionError, match="同名笔记已存在：A/Same.md") as caught:
+    with pytest.raises(FileCollisionError, match=r"vault\.note_exists .*A/Same\.md") as caught:
         writer.write(note)
     assert str(tmp_path.resolve()) not in str(caught.value)
     assert existing.stat().st_ino == inode
@@ -110,7 +111,7 @@ def test_relocate_collision_names_the_vault_relative_path(tmp_path: Path) -> Non
 
     with pytest.raises(FileCollisionError) as caught:
         writer.relocate_note(source, "B")
-    assert str(caught.value) == "目标目录存在同名笔记：B/移动.md"
+    assert caught.value.message == msg("vault.name_taken", path="B/移动.md")
 
 
 def test_claim_is_not_honoured_after_the_file_is_replaced(tmp_path: Path) -> None:
@@ -131,7 +132,7 @@ def test_claim_is_not_honoured_after_the_file_is_replaced(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     ("category", "allowed", "message"),
-    [("不存在", "Java", "目标分类未登记"), ("Clippings", "Clippings", "禁止写入"), (".obsidian", ".obsidian", None)],
+    [("不存在", "Java", r"vault\.category_not_writable"), ("Clippings", "Clippings", r"vault\.category_not_writable"), (".obsidian", ".obsidian", None)],
 )
 def test_writer_never_writes_to_unknown_hidden_or_reserved_category(
     tmp_path: Path, category: str, allowed: str, message: str | None
@@ -165,7 +166,7 @@ def test_write_does_not_adopt_outside_symlink_even_when_digest_matches(
     assert path.read_text(encoding="utf-8") == payload
     assert outside.read_text(encoding="utf-8") == payload
     assert planted.is_symlink()
-    with pytest.raises(VaultWriteError, match="符号链接"):
+    with pytest.raises(VaultWriteError, match="symlink"):
         writer.require_written_note(planted, content_sha256(payload))
 
 
@@ -176,7 +177,7 @@ def test_writer_rejects_a_symbolic_linked_category_before_writing(tmp_path: Path
     writer = VaultWriter(tmp_path, allowed_paths={"前端"})
     note = OrganizedNote(title="禁止", category="前端", markdown="# 禁止\n")
 
-    with pytest.raises(VaultWriteError, match="符号链接"):
+    with pytest.raises(VaultWriteError, match="symlink"):
         writer.write(note)
     assert not (protected / "禁止.md").exists()
 

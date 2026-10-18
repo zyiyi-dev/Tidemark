@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Iterable
 
 from app.fs_utils import replace_synced_temp, write_synced_temp
+from app.legacy_messages import legacy_message
+from app.messages import MessageRuntimeError, MessageValueError, msg
 from app.models import (
     Analysis,
     CategoryDecision,
@@ -27,6 +29,8 @@ from app.vault import content_sha256
 
 
 CHECKPOINT_VERSION = 1
+# 2: the research state's stop_reason is an encoded message, not Chinese text.
+RESEARCH_CHECKPOINT_VERSION = 2
 DOWNLOAD_CHECKPOINT_VERSION = 2
 VISUAL_CHECKPOINT_VERSION = 1
 # The picture kept for video understanding, as video.<ext>.
@@ -36,7 +40,7 @@ _KEPT_VIDEO_NAME = re.compile(rf"video\.(?:{'|'.join(KEPT_VIDEO_EXTS)})")
 _CORRUPT_TRANSCRIPT_ERRORS = (OSError, ValueError, TypeError, OverflowError, RecursionError)
 
 
-class CheckpointPathError(RuntimeError):
+class CheckpointPathError(MessageRuntimeError):
     pass
 
 
@@ -64,7 +68,7 @@ def _require_fields(value: object, fields: Iterable[str]) -> dict[str, object]:
 
 def _reject_symlink(path: Path) -> None:
     if path.is_symlink():
-        raise CheckpointPathError("任务检查点不得使用符号链接")
+        raise CheckpointPathError(msg("checkpoint.symlink"))
 
 
 def validate_work_dir(
@@ -72,12 +76,12 @@ def validate_work_dir(
 ) -> Path:
     root = jobs_root.resolve()
     if work_dir.is_symlink():
-        raise CheckpointPathError("任务临时目录不得使用符号链接")
+        raise CheckpointPathError(msg("checkpoint.work_dir_symlink"))
     resolved = work_dir.resolve()
     if resolved.parent != root:
-        raise CheckpointPathError("任务临时目录越出工作目录")
+        raise CheckpointPathError(msg("checkpoint.work_dir_outside"))
     if expected_job_id is not None and resolved.name != expected_job_id:
-        raise CheckpointPathError("任务临时目录与任务 ID 不一致")
+        raise CheckpointPathError(msg("checkpoint.work_dir_mismatch"))
     return resolved
 
 
@@ -139,6 +143,24 @@ def _evidence_from_payload(item: dict[str, object]) -> Evidence:
 def _load_versioned_payload(text: str, version: int) -> dict[str, object] | None:
     payload = json.loads(text)
     if not isinstance(payload, dict) or payload.get("schema_version") != version:
+        return None
+    return payload
+
+
+def _load_research_payload(text: str) -> dict[str, object] | None:
+    """A research or organized checkpoint at the current version; version 1 is upgraded.
+
+    The upgrade keeps the draft and evidence instead of redoing them with the model.
+    """
+    payload = json.loads(text)
+    if isinstance(payload, dict) and payload.get("schema_version") == 1:
+        usage = _require_fields(payload["usage"], _USAGE_FIELDS)
+        state = usage["research_state"]
+        if isinstance(state, dict) and isinstance(state.get("stop_reason"), str):
+            reason = state["stop_reason"]
+            state["stop_reason"] = legacy_message(reason) if reason else None
+        payload["schema_version"] = RESEARCH_CHECKPOINT_VERSION
+    if not isinstance(payload, dict) or payload.get("schema_version") != RESEARCH_CHECKPOINT_VERSION:
         return None
     return payload
 
@@ -235,7 +257,7 @@ def save_organized_checkpoint(
 ) -> None:
     atomic_write_text(markdown_path, note.markdown)
     payload = {
-        "schema_version": CHECKPOINT_VERSION,
+        "schema_version": RESEARCH_CHECKPOINT_VERSION,
         "note": note.to_dict(),
         "usage": _usage_payload(usage),
         "analysis": asdict(analysis),
@@ -252,7 +274,7 @@ def load_organized_checkpoint(
     if markdown is None or result_text is None:
         return None
     try:
-        payload = _load_versioned_payload(result_text, CHECKPOINT_VERSION)
+        payload = _load_research_payload(result_text)
         if payload is None:
             return None
         _require_fields(payload, ("note", "usage", "analysis", "markdown_sha256"))
@@ -284,7 +306,7 @@ def save_research_checkpoint(
     usage: Usage,
 ) -> None:
     payload = {
-        "schema_version": CHECKPOINT_VERSION,
+        "schema_version": RESEARCH_CHECKPOINT_VERSION,
         "transcript_sha256": content_sha256(transcript),
         "analysis": asdict(analysis),
         "evidence": [asdict(item) for item in evidence],
@@ -300,7 +322,7 @@ def load_research_checkpoint(
     if checkpoint_text is None:
         return None
     try:
-        payload = _load_versioned_payload(checkpoint_text, CHECKPOINT_VERSION)
+        payload = _load_research_payload(checkpoint_text)
         if payload is None:
             return None
         _require_fields(payload, ("transcript_sha256", "analysis", "evidence", "usage"))
@@ -377,13 +399,13 @@ class JobCheckpointStore:
     ) -> None:
         """Record what the download kept: the audio to recognize, the picture, or neither."""
         if audio and not self.has_audio():
-            raise ValueError("下载检查点缺少音频")
+            raise MessageValueError(msg("checkpoint.download_audio_missing"))
         video_name = ""
         if video_path is not None:
             if video_path.parent.resolve() != self.work_dir or not _KEPT_VIDEO_NAME.fullmatch(video_path.name):
-                raise ValueError("下载检查点的视频不在任务目录")
+                raise MessageValueError(msg("checkpoint.download_video_outside"))
             if not valid_file(video_path):
-                raise ValueError("下载检查点缺少视频")
+                raise MessageValueError(msg("checkpoint.download_video_missing"))
             video_name = video_path.name
         payload = {
             "schema_version": DOWNLOAD_CHECKPOINT_VERSION,
@@ -504,7 +526,6 @@ class JobCheckpointStore:
                 looks=int(payload["looks"]),
                 input_tokens=int(payload["input_tokens"]),
                 output_tokens=int(payload["output_tokens"]),
-                error=str(payload["error"]),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return None

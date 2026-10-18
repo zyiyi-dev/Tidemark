@@ -402,8 +402,6 @@ class VisualReading:
     looks: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    # Why the reading stopped short; the job goes on with the words alone.
-    error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

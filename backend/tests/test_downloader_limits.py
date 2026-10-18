@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.messages import msg
 from app.browser_downloader import AnonymousChromeDownloader, BrowserDownloadError
 from app import media_tools
 from app.downloader import (
@@ -22,17 +23,17 @@ from tests.fakes import anonymous_chrome
 def test_downloaded_media_size_and_duration_limits(tmp_path: Path, monkeypatch) -> None:
     media = tmp_path / "source.mp4"
     media.write_bytes(b"x" * 8)
-    with pytest.raises(DownloadError, match="时长超过限制"):
+    with pytest.raises(DownloadError, match=r"download\.too_long"):
         VideoDownloader._validate_media_limits(media, duration_seconds=MAX_DURATION_SECONDS + 1)
     monkeypatch.setattr("app.downloader.MAX_MEDIA_BYTES", 7)
-    with pytest.raises(DownloadError, match="体积超过限制"):
+    with pytest.raises(DownloadError, match=r"download\.too_large"):
         VideoDownloader._validate_media_limits(media, duration_seconds=1)
 
 
 def test_extractor_metadata_is_rejected_before_download() -> None:
     check = VideoDownloader._media_match_filter
-    assert "时长超过限制" in check({"duration": MAX_DURATION_SECONDS + 1}, incomplete=False)
-    assert "体积超过限制" in check({"filesize": MAX_MEDIA_BYTES + 1}, incomplete=False)
+    assert check({"duration": MAX_DURATION_SECONDS + 1}, incomplete=False) == "download.too_long"
+    assert check({"filesize": MAX_MEDIA_BYTES + 1}, incomplete=False) == "download.too_large"
     assert check({"duration": 60, "filesize": 1024}, incomplete=False) is None
 
 
@@ -57,7 +58,7 @@ def test_missing_media_tool_fails_before_any_download(tmp_path: Path, monkeypatc
     monkeypatch.setattr(downloader, "_download_with_ytdlp", forbidden)
     monkeypatch.setattr(downloader, "_download_with_browser", forbidden)
 
-    with pytest.raises(DownloadError, match="未找到 ffprobe"):
+    with pytest.raises(DownloadError, match=r"media\.tool_missing .*ffprobe"):
         downloader._download_sync(url, tmp_path, DownloadRequest())
 
 
@@ -88,7 +89,7 @@ def test_browser_streaming_stops_before_exceeding_size(tmp_path: Path, monkeypat
             pass
 
     monkeypatch.setattr("app.browser_downloader.httpx.Client", lambda **_kwargs: _MediaClient(Response()))
-    with pytest.raises(BrowserDownloadError, match="体积超过限制"):
+    with pytest.raises(BrowserDownloadError, match=r"download\.too_large"):
         AnonymousChromeDownloader._save_media(
             "https://v3.douyinvod.com/video/test", {}, tmp_path / "source.mp4"
         )
@@ -119,7 +120,7 @@ def test_browser_media_network_error_becomes_browser_error_and_drops_partial_fil
 @pytest.mark.parametrize("probed", [True, False])
 @pytest.mark.parametrize(
     ("info", "message"),
-    [({"duration": MAX_DURATION_SECONDS + 1}, "时长超过限制"), ({"filesize": MAX_MEDIA_BYTES + 1}, "体积超过限制")],
+    [({"duration": MAX_DURATION_SECONDS + 1}, r"download\.too_long"), ({"filesize": MAX_MEDIA_BYTES + 1}, r"download\.too_large")],
 )
 def test_ytdlp_limit_rejection_reports_the_limit(
     tmp_path: Path, monkeypatch, info: dict, message: str, probed: bool
@@ -155,7 +156,7 @@ def test_unreadable_ffprobe_output_is_one_message(returncode: int, stdout: str) 
     probe = subprocess.CompletedProcess(["ffprobe"], returncode, stdout=stdout, stderr="")
     with pytest.raises(DownloadError) as caught:
         VideoDownloader._parse_probe(probe)
-    assert str(caught.value) == "无法读取媒体信息，文件可能已损坏或格式不受支持"
+    assert caught.value.message == msg("download.media_unreadable")
 
 
 def test_ffprobe_tells_a_cover_image_from_a_picture() -> None:
@@ -175,7 +176,7 @@ def test_media_without_audio_is_refused_when_words_need_it(tmp_path: Path, monke
     monkeypatch.setattr(media_tools, "find_media_tool", lambda name: name)
     monkeypatch.setattr("app.downloader.subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=stdout))
 
-    with pytest.raises(DownloadError, match="没有音轨"):
+    with pytest.raises(DownloadError, match=r"download\.no_audio_track"):
         VideoDownloader()._download_sync("https://v.douyin.com/a", tmp_path, DownloadRequest())
 
 
@@ -189,7 +190,7 @@ def test_ffprobe_timeout_raises_download_error(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr(media_tools, "find_media_tool", lambda name: name)
     monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
 
-    with pytest.raises(DownloadError, match="超时"):
+    with pytest.raises(DownloadError, match=r"download\.(probe|extract)_timeout"):
         VideoDownloader()._download_sync("https://v.douyin.com/a", tmp_path, DownloadRequest())
 
 
@@ -211,7 +212,7 @@ def test_ffmpeg_timeout_cleans_partial_and_raises_download_error(
     monkeypatch.setattr(media_tools, "find_media_tool", lambda name: name)
     monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
 
-    with pytest.raises(DownloadError, match="超时"):
+    with pytest.raises(DownloadError, match=r"download\.(probe|extract)_timeout"):
         VideoDownloader()._download_sync("https://v.douyin.com/a", tmp_path, DownloadRequest())
     assert not (tmp_path / "audio.partial.mp3").exists()
     assert not any(tmp_path.glob("source.*"))

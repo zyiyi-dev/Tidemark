@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 from app.config import INITIAL_CATEGORIES, settings
 from app.database_migrations import upgrade
+from app.messages import Message, MessageValueError, decode, encode, msg
 from app.models import ACTIVE_STATUSES, DUPLICATE_BLOCKING_STATUSES, CategorySpec, VideoMetadata
 from app.workspace import WorkspaceCategory, load_workspace_categories
 
@@ -62,13 +63,15 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 CREATE INDEX IF NOT EXISTS idx_categories_status ON categories(status);
 """
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 SQLITE_CONNECT_TIMEOUT_SECONDS = 30
 _ACTIVE_STATUS_SQL = ",".join(f"'{status}'" for status in sorted(ACTIVE_STATUSES))
 _RUNNING_STATUS_SQL = ",".join(
     f"'{status}'" for status in sorted(ACTIVE_STATUSES - {"queued"})
 )
+# Job columns that hold an encoded `app.messages.Message`; "" means none (never for stage).
+_MESSAGE_FIELDS = ("stage", "error", "cleanup_error")
 # Maintenance must not move a failed record to a new archival day.
 _TOUCH_UNLESS_FAILED = "updated_at=CASE WHEN status='failed' THEN updated_at ELSE ? END"
 
@@ -176,7 +179,7 @@ def local_date_bounds(now: datetime | None = None) -> tuple[str, str, str]:
 def bounds_from_today_start(today_start: str) -> tuple[str, str, str]:
     today = parse_timestamp(today_start)
     if today is None:
-        raise ValueError("无效本地日期边界")
+        raise ValueError(f"invalid local day boundary: {today_start!r}")
     today = today.replace(hour=0, minute=0, second=0, microsecond=0)
     history = _local_midnight(history_start_date(today.date()), today)
     tomorrow = today + timedelta(days=1)
@@ -294,15 +297,14 @@ class Database:
             if recover_interrupted_jobs:
                 now = utc_now()
                 conn.execute(
-                    "UPDATE jobs SET status='queued', stage='等待恢复', progress=0, updated_at=? "
+                    "UPDATE jobs SET status='queued', stage=?, progress=0, updated_at=? "
                     f"WHERE status IN ({_RUNNING_STATUS_SQL})",
-                    (now,),
+                    (encode(msg("stage.recovering")), now),
                 )
                 conn.execute(
-                    "UPDATE jobs SET cleanup_pending=1, "
-                    "cleanup_error='上次临时文件清理被服务退出中断，可再次清理', "
+                    "UPDATE jobs SET cleanup_pending=1, cleanup_error=?, "
                     f"{_TOUCH_UNLESS_FAILED} WHERE cleanup_pending=2",
-                    (now,),
+                    (encode(msg("cleanup.interrupted")), now),
                 )
             self._seed_categories(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -399,12 +401,12 @@ class Database:
             conn.commit()
         reserved = self.get_category(spec.path)
         if reserved is None:
-            raise RuntimeError("分类预留失败")
+            raise RuntimeError(f"category reservation returned no row: {spec.path}")
         return reserved, True
 
     def set_category_status(self, path: str, status: str) -> CategorySpec:
         if status not in {"pending", "active", "failed", "retired"}:
-            raise ValueError("无效分类状态")
+            raise ValueError(f"invalid category status: {status}")
         with self._connect() as conn:
             row = conn.execute(
                 "UPDATE categories SET status=?, updated_at=? WHERE path=? RETURNING *",
@@ -478,11 +480,14 @@ class Database:
         now = utc_now()
         row = conn.execute(
             "INSERT INTO jobs (id, source_url, status, stage, temp_dir, details_json, created_at, updated_at) "
-            "VALUES (?, ?, 'queued', '等待处理', ?, ?, ?, ?) RETURNING *",
-            (job_id, source_url, temp_dir, json.dumps(details or {}, ensure_ascii=False), now, now),
+            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?) RETURNING *",
+            (
+                job_id, source_url, encode(msg("stage.queued")), temp_dir,
+                json.dumps(details or {}, ensure_ascii=False), now, now,
+            ),
         ).fetchone()
         if row is None:
-            raise RuntimeError("任务创建失败")
+            raise RuntimeError(f"job insert returned no row: {job_id}")
         return cls._decode(row)
 
     def create_job_if_available(
@@ -517,7 +522,13 @@ class Database:
         for key, value in fields.items():
             if key not in cls.JOB_UPDATE_FIELDS:
                 raise ValueError(f"Unsupported job field: {key}")
-            values[key] = json.dumps(value, ensure_ascii=False) if key == "details_json" else value
+            if key == "details_json":
+                value = json.dumps(value, ensure_ascii=False)
+            elif key in _MESSAGE_FIELDS:
+                if not isinstance(value, Message) and (value is not None or key == "stage"):
+                    raise TypeError(f"{key} must be a Message")
+                value = encode(value)
+            values[key] = value
         if touch:
             values["updated_at"] = utc_now()
         return values
@@ -565,11 +576,11 @@ class Database:
         values = self._prepare_job_fields(
             {
                 "status": "queued",
-                "stage": "等待重试",
+                "stage": msg("stage.retry_queued"),
                 "progress": 0,
-                "error": "",
+                "error": None,
                 "cleanup_pending": 0,
-                "cleanup_error": "",
+                "cleanup_error": None,
                 "details_json": details,
             }
         )
@@ -596,8 +607,8 @@ class Database:
         expected_status: str,
         *,
         cleanup_pending: int,
-        cleanup_error: str,
-        stage: str,
+        cleanup_error: Message | None,
+        stage: Message,
         details: dict[str, Any],
     ) -> dict[str, Any] | None:
         """Finish only the still-owned cleanup claim; never overwrite newer state."""
@@ -621,12 +632,12 @@ class Database:
             job_id,
             ("queued",),
             status="downloading",
-            stage="准备处理",
+            stage=msg("stage.preparing"),
             progress=0,
-            error="",
+            error=None,
         )
 
-    def fail_active_job(self, job_id: str, message: str) -> dict[str, Any] | None:
+    def fail_active_job(self, job_id: str, message: Message) -> dict[str, Any] | None:
         return self.update_job_if_status(
             job_id,
             tuple(sorted(ACTIVE_STATUSES)),
@@ -658,7 +669,7 @@ class Database:
                     ).fetchall()
                 )
             if duplicate is not None:
-                state = ("cancelled", "已跳过同一视频的重复链接", 100, "", 2, "")
+                state = ("cancelled", encode(msg("stage.duplicate_skipped")), 100, "", 2, "")
             else:
                 state = (
                     str(current["status"]),
@@ -712,7 +723,7 @@ class Database:
             raise KeyError(job_id)
         job = self._decode(row)
         if job["status"] != "succeeded":
-            raise ValueError("只能删除已成功录入的历史记录")
+            raise MessageValueError(msg("job.delete_only_succeeded"))
         return job
 
     def finish_cancelled_job_delete(
@@ -740,7 +751,7 @@ class Database:
         tomorrow_start: str | None = None,
     ) -> list[dict[str, Any]]:
         if view not in {"current", "history"}:
-            raise ValueError("无效任务视图")
+            raise ValueError(f"invalid job view: {view}")
         if today_start is None:
             today_start, derived_history, derived_tomorrow = local_date_bounds()
         else:
@@ -803,12 +814,12 @@ class Database:
             ).fetchone()
         return self._decode(row) if row is not None else None
 
-    def release_expired_failed_job_cleanup(self, job_id: str, *, error: str) -> None:
+    def release_expired_failed_job_cleanup(self, job_id: str, *, error: Message | None) -> None:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE jobs SET cleanup_pending=1, cleanup_error=? "
                 "WHERE id=? AND status='failed' AND cleanup_pending=2",
-                (error, job_id),
+                (encode(error), job_id),
             )
 
     def permanently_delete_expired_job(
@@ -816,7 +827,7 @@ class Database:
     ) -> bool:
         cutoff = parse_timestamp(history_start)
         if cutoff is None:
-            raise ValueError("无效本地日期边界")
+            raise ValueError(f"invalid local day boundary: {history_start!r}")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -865,6 +876,11 @@ class Database:
     def _decode(cls, row: sqlite3.Row) -> dict[str, Any]:
         result = dict(row)
         result["details"] = cls._load_json(result.pop("details_json"), {})
+        for key in _MESSAGE_FIELDS:
+            message = decode(result[key])
+            if message is None and key == "stage":
+                raise ValueError("a job always has a stage")
+            result[key] = message.to_dict() if message is not None else None
         return result
 
     @classmethod

@@ -117,7 +117,7 @@ struct VaultInspection: Sendable {
     let suggestedVaultURL: URL?
     let fallbackExists: Bool
     let candidateCategories: [WorkspaceCategory]
-    let message: String
+    let message: AppText
 
     var canUse: Bool { status == .confirmed && vaultURL != nil }
 }
@@ -173,7 +173,7 @@ enum VaultInspector {
                     suggestedVaultURL: parent,
                     fallbackExists: false,
                     candidateCategories: [],
-                    message: "检测到上级 Obsidian Vault：\(parent.lastPathComponent)"
+                    message: .localized("检测到上级 Obsidian Vault：{name}", ["name": .verbatim(parent.lastPathComponent)])
                 )
             }
             let next = parent.deletingLastPathComponent()
@@ -350,7 +350,7 @@ enum VaultInspector {
             && marker.resolvingSymlinksInPath().standardizedFileURL == marker.standardizedFileURL
     }
 
-    private static func result(_ status: VaultInspectionStatus, _ selected: URL, message: String) -> VaultInspection {
+    private static func result(_ status: VaultInspectionStatus, _ selected: URL, message: AppText) -> VaultInspection {
         VaultInspection(status: status, selectedURL: selected, vaultURL: nil, suggestedVaultURL: nil, fallbackExists: false, candidateCategories: [], message: message)
     }
 }

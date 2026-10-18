@@ -236,13 +236,13 @@ func testSetupIssueKeepsStackTracesOutOfTheHeadline() throws {
     let trace = "工作台启动失败\n\nTraceback (most recent call last):\n"
         + String(repeating: "  File \"pipeline.py\", line 97, in start\n", count: 20)
     let failure = SetupIssue.backendFailed(trace)
-    try expect(!failure.message.contains("Traceback"), "横幅正文不得直接铺开 Python 堆栈")
-    try expect(!failure.message.contains("\n"), "横幅正文必须保持单行")
+    try expect(!failure.message.resolved(.chinese).contains("Traceback"), "横幅正文不得直接铺开 Python 堆栈")
+    try expect(!failure.message.resolved(.chinese).contains("\n"), "横幅正文必须保持单行")
     try expect(failure.detail == trace, "完整日志应保留在详情里，而不是被丢弃")
     try expect(SetupIssue.bailianKeyMissing([.builtInModel]).detail == nil, "没有细节的问题不应出现详情按钮")
 
     let missingVault = SetupIssue.vaultUnavailable(workspace: "e2e-vault", reason: "所选目录不存在或不可访问")
-    try expect(missingVault.message.contains("e2e-vault"), "Vault 丢失时必须指明是哪个工作区")
+    try expect(missingVault.message.resolved(.chinese).contains("e2e-vault"), "Vault 丢失时必须指明是哪个工作区")
     try expect(missingVault.detail == nil, "Vault 丢失是一句话就能说清的问题")
 }
 
@@ -422,7 +422,7 @@ func testPrerequisiteIssuesMapToTheirFix() throws {
         .appending(path: "../../Sources/TidemarkApp/Resources").standardizedFileURL
     for language in ["en", "zh-Hans"] {
         let strings = try String(contentsOf: resources.appending(path: "\(language).lproj/Localizable.strings"), encoding: .utf8)
-        let bailian = [SetupIssue.bailianKeyMissing([]).message] + BailianFeature.allCases.map(\.remedy)
+        let bailian = [SetupIssue.bailianKeyMissing([]).message.key ?? ""] + BailianFeature.allCases.map(\.remedy)
         for reason in ["Vault 目录不可写", "后台服务缺少笔记规则文件，请重新安装 Tidemark。"] + bailian {
             try expect(strings.contains("\"\(reason)\" = "), "\(language) 资源缺少新提示：\(reason)")
         }
@@ -431,7 +431,7 @@ func testPrerequisiteIssuesMapToTheirFix() throws {
 
 func testEnglishVaultUnavailableKeepsWorkspaceNameAndReason() throws {
     let issue = SetupIssue.vaultUnavailable(workspace: "e2e-vault", reason: "所选目录不存在或不可访问")
-    let english = AppLocalization.text(issue.message, language: .english)
+    let english = issue.message.resolved(.english)
     try expect(!english.isEmpty, "英文界面不得把 Vault 错误翻译成空字符串")
     try expect(english.contains("e2e-vault"), "英文界面必须保留工作区名称")
     try expect(english.contains("unavailable") || english.contains("Vault"), "英文界面必须保留不可用原因，不得吞掉错误")
@@ -470,12 +470,12 @@ func testPartialSubmissionKeepsFailedLinks() async throws {
     state.health = readyHealthStatus()
     state.input = "https://v.douyin.com/good/\nhttps://v.douyin.com/bad/"
     MockURLProtocol.handler = { request in
-        let payload = #"{"jobs":[{"id":"good","status":"queued"}],"skipped":[],"failed":[{"url":"https://v.douyin.com/bad/","reason":"磁盘暂不可写"}]}"#
+        let payload = #"{"jobs":[{"id":"good","status":"queued"}],"skipped":[],"failed":[{"url":"https://v.douyin.com/bad/","reason":{"code":"error.unexpected","params":{"detail":"磁盘暂不可写"}}}]}"#
         return (response(for: request, status: 202), [Data(payload.utf8)])
     }
     await state.submit()
     try expect(state.input == "https://v.douyin.com/bad/", "部分失败时失败的链接必须留在输入框")
-    try expect(state.submissionFailures.first?.reason == "磁盘暂不可写", "失败原因必须可查看和重试")
+    try expect(state.submissionFailures.first?.reason.resolved(.chinese) == "处理出错：磁盘暂不可写", "失败原因必须可查看和重试")
     try expect(!state.isSubmitting, "提交结束必须释放互斥")
 }
 
@@ -525,7 +525,7 @@ func testWorkspaceSyncUsesEnvelopeWithoutHealthRequest() async throws {
             state: "idle",
             noteCount: 9,
             lastSyncAt: "now",
-            lastError: "",
+            lastError: nil,
             changes: 2,
             directorySyncAt: "dir",
             indexSyncAt: "idx"
@@ -738,7 +738,7 @@ func testLargeVaultScansDoNotBlockTheMainActor() async throws {
             cloudContextEnabled: false
         )
     }
-    try expect(state.banner?.message == CredentialError.invalidAPIKey.localizedDescription, "测试须走到快照之后的凭证检查")
+    try expect(state.banner?.message == CredentialError.invalidAPIKey.text, "测试须走到快照之后的凭证检查")
     try expect(onboarding < scan / 2, "完成设置时不得在主线程遍历 Markdown：主线程停顿 \(onboarding)，扫描约 \(scan)")
 }
 
@@ -1025,8 +1025,8 @@ func testMoveFeedbackReportsIndexSync() async throws {
         state.banner = nil
         state.jobFeedback = [:]
         await state.move(job, category: "技术/笔记", createNew: false)
-        let expected = needed ? "已移动，索引稍后同步" : "笔记已移动，内容保持不变"
-        try expect(state.jobFeedback[job.id]?.message == expected, "移动反馈应为「\(expected)」，实际：\(state.jobFeedback[job.id]?.message ?? "无")")
+        let expected: AppText = needed ? "已移动，索引稍后同步" : "笔记已移动，内容保持不变"
+        try expect(state.jobFeedback[job.id]?.message == expected, "移动反馈应为「\(expected)」，实际：\(state.jobFeedback[job.id]?.message.resolved(.chinese) ?? "无")")
         try expect(state.jobFeedback[job.id]?.isError == false, "移动成功不得标成错误")
         try expect(state.banner == nil, "移动结果必须挂在任务反馈上")
     }
@@ -1056,8 +1056,8 @@ func testOverlongDraftDoesNotRequestCommit() async throws {
         await state.commitDraft(job, title: "题", category: "待归类")
         try expect(captured.urlPath.isEmpty, "码点超过 200000 的草稿不得发请求")
         try expect(
-            state.jobFeedback[job.id]?.message == "草稿正文过长，最多 200000 个字符。",
-            "超长草稿应直接说明上限，实际：\(state.jobFeedback[job.id]?.message ?? "无")"
+            state.jobFeedback[job.id]?.message.resolved(.chinese) == "草稿正文过长，最多 200000 个字符。",
+            "超长草稿应直接说明上限，实际：\(state.jobFeedback[job.id]?.message.resolved(.chinese) ?? "无")"
         )
         try expect(state.draftEdits[job.id]?.body == body, "被拒绝的正文必须留在编辑器里")
     }
@@ -1077,7 +1077,7 @@ func testAllFailedSubmissionKeepsInputAndListsEveryReason() async throws {
     state.input = original
     MockURLProtocol.handler = { request in
         let payload = """
-        {"detail":"2 条链接提交失败，未创建新任务；首个错误：链接已失效。输入内容已保留，可再次提交。","jobs":[],"skipped":[],"failed":[{"url":"https://v.douyin.com/aaaa111/","reason":"链接已失效"},{"url":"https://v.douyin.com/bbbb222/","reason":"磁盘暂不可写"}]}
+        {"detail":{"code":"submission.all_failed","params":{"failed":2,"first":{"code":"error.unexpected","params":{"detail":"链接已失效"}}}},"jobs":[],"skipped":[],"failed":[{"url":"https://v.douyin.com/aaaa111/","reason":{"code":"error.unexpected","params":{"detail":"链接已失效"}}},{"url":"https://v.douyin.com/bbbb222/","reason":{"code":"error.unexpected","params":{"detail":"磁盘暂不可写"}}}]}
         """
         return (response(for: request, status: 503), [Data(payload.utf8)])
     }
@@ -1089,8 +1089,8 @@ func testAllFailedSubmissionKeepsInputAndListsEveryReason() async throws {
         "每条失败链接都要留下"
     )
     try expect(
-        state.submissionFailures.map(\.reason) == ["链接已失效", "磁盘暂不可写"],
-        "每条失败链接都要有自己的原因，实际：\(state.submissionFailures.map(\.reason))"
+        state.submissionFailures.map { $0.reason.resolved(.chinese) } == ["处理出错：链接已失效", "处理出错：磁盘暂不可写"],
+        "每条失败链接都要有自己的原因，实际：\(state.submissionFailures.map { $0.reason.resolved(.chinese) })"
     )
 }
 
@@ -1108,12 +1108,12 @@ func testJobActionFailuresStayOnTheOriginatingJob() async throws {
     state.jobs = [jobA, jobB]
     state.selectedJobID = jobB.id
     MockURLProtocol.handler = { request in
-        (response(for: request, status: 409), [Data(#"{"detail":"任务正在处理，请稍后重试"}"#.utf8)])
+        (response(for: request, status: 409), [Data(#"{"detail":{"code":"job.busy","params":{}}}"#.utf8)])
     }
     func expectOnA(_ action: String) throws {
         try expect(state.selectedJobID == jobB.id, "\(action) 失败后不得改选中项")
         try expect(state.jobFeedback[jobA.id]?.isError == true, "\(action) 失败应记在任务甲")
-        try expect(state.jobFeedback[jobA.id]?.message == "任务正在处理，请稍后重试", "\(action) 应显示该任务的失败原因")
+        try expect(state.jobFeedback[jobA.id]?.message == .localized("job.busy"), "\(action) 应显示该任务的失败原因")
         try expect(state.jobFeedback[jobB.id] == nil, "\(action) 的失败不得出现在任务乙")
         try expect(state.banner == nil, "\(action) 的失败不得进全局横幅")
     }
@@ -1137,8 +1137,8 @@ func testJobActionFailuresStayOnTheOriginatingJob() async throws {
     await state.performConfirmation(.delete(jobA))
     try expect(state.jobFeedback[jobA.id] == nil, "列表里已经没有的任务不能只靠任务反馈")
     try expect(state.jobFeedback[jobB.id] == nil, "不可见任务的删除失败不得挂到当前任务")
-    try expect(state.banner?.message.contains("任务甲") == true, "任务不可见时横幅必须带标题，实际：\(state.banner?.message ?? "无")")
-    try expect(state.banner?.message.contains("任务正在处理，请稍后重试") == true, "不可见任务的横幅必须保留原因")
+    try expect(state.banner?.message.resolved(.chinese).contains("任务甲") == true, "任务不可见时横幅必须带标题，实际：\(state.banner?.message.resolved(.chinese) ?? "无")")
+    try expect(state.banner?.message.resolved(.chinese).contains("任务正在处理，请稍后重试") == true, "不可见任务的横幅必须保留原因")
 }
 
 @MainActor
@@ -1160,7 +1160,7 @@ func testRepeatedFeedbackExpiresOnItsOwnTimer() async throws {
 }
 
 /// A reply to `/api/workspace/reconcile` with only the fallback folder.
-private let reconcileReply = Data(#"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":"","changes":0}"#.utf8)
+private let reconcileReply = Data(#"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"now","last_error":null,"changes":0}"#.utf8)
 
 /// A value the test sets while mocked requests read it on the loader thread.
 private final class Locked<Value>: @unchecked Sendable {

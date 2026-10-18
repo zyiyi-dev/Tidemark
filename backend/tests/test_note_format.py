@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from app.messages import msg
 from app.models import Analysis
 from app.note_format import NoteFormatter
 from app.note_markdown import load_yaml_mapping, split_frontmatter_block
@@ -130,13 +131,13 @@ def test_core_summary_allows_short_content_without_padding() -> None:
     errors = NoteFormatter.validate_markdown(too_short, language="zh")
     assert errors == []
     empty = too_short.replace("> - 要点一\n", "").replace("> - 要点二\n", "")
-    assert "核心摘要必须包含一句结论和 1–5 个要点" in NoteFormatter.validate_markdown(empty, language="zh")
+    assert msg("note.abstract_shape") in NoteFormatter.validate_markdown(empty, language="zh")
 
 def test_duplicate_abstract_and_summary_are_rejected() -> None:
     duplicated = VALID + "\n> [!abstract] 核心摘要\n> 重复。\n> - 一\n> - 二\n> - 三\n\n## 总结\n\n重复。\n"
     errors = NoteFormatter.validate_markdown(duplicated, language="zh")
-    assert "必须且只能包含一个核心摘要 Callout" in errors
-    assert "必须且只能包含一个总结章节，标题固定为 `## 总结`" in errors
+    assert msg("note.abstract_count") in errors
+    assert msg("note.summary_section", heading="## 总结") in errors
 
 def test_finalization_removes_transcript_footnotes_and_keeps_one_original_title() -> None:
     markdown = (
@@ -218,7 +219,7 @@ def test_success_stamp_writes_clickable_source_and_recorded_time_without_losing_
 )
 def test_wiki_links_must_name_an_allowed_note(body, allowed, valid) -> None:
     errors = NoteFormatter.validate_markdown(VALID.replace("正文内容。", body), allowed_wiki_targets=allowed, language="zh")
-    assert ("不得包含 Wiki 链接" not in errors) is valid
+    assert (msg("note.wiki_link") not in errors) is valid
 
 
 @pytest.mark.parametrize(
@@ -238,14 +239,14 @@ def test_fence_normalization_only_unwraps_a_whole_fenced_note(text: str, expecte
 def test_links_to_unobserved_pages_on_an_observed_host_are_rejected() -> None:
     markdown = VALID.replace("正文内容。", "[同 host 虚构页](https://official.example/fabricated)")
     errors = NoteFormatter.validate_markdown(markdown, allowed_external_urls={"https://official.example/observed"}, language="zh")
-    assert "正文不得包含未关联证据来源的链接" in errors
+    assert msg("note.unlinked_source") in errors
 
 
 def test_title_and_tags_outside_frontmatter_do_not_pass_validation() -> None:
     invalid = "---\nsource: test\n---\ntitle: 正文伪字段\ntags: [正文伪字段]\n# 标题\n"
     errors = NoteFormatter.validate_markdown(invalid, language="zh")
-    assert "YAML 必须包含 title" in errors
-    assert "YAML tags 必须包含 3–5 个主题标签" in errors
+    assert msg("note.title_missing") in errors
+    assert msg("note.tags_count") in errors
 
 def test_local_repair_fixes_missing_yaml_fields_without_model() -> None:
     broken = "---\nsource: https://v.douyin.com/a/\n---\n# 本地修复标题\n\n正文"
@@ -277,7 +278,7 @@ def test_topic_tags_containing_source_words_are_kept_but_source_tags_are_rejecte
     assert NoteFormatter.validate_markdown(kept, language="zh") == []
     for source in ("抖音", "视频", "字幕", "Douyin"):
         rejected = VALID.replace("tags: [人工智能, 工作流, 知识管理]", f"tags: [人工智能, 工作流, {source}]")
-        assert "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签" in NoteFormatter.validate_markdown(rejected, language="zh")
+        assert msg("note.tags_source") in NoteFormatter.validate_markdown(rejected, language="zh")
 
 
 def test_local_repair_replaces_scalar_and_multiline_invalid_tags_without_duplicate_key() -> None:
@@ -426,10 +427,7 @@ def test_validation_rejects_abstract_marker_inside_an_existing_quote_block() -> 
 
     errors = NoteFormatter.validate_markdown(nested, language="zh")
 
-    assert any(
-        error.startswith("Callout 标记必须位于引用块首行，不能在同一引用块内重复")
-        for error in errors
-    )
+    assert msg("note.callout_marker") in errors
 
 
 def test_validation_accepts_abstract_in_an_independent_quote_block() -> None:
@@ -502,7 +500,7 @@ def test_successful_note_rejects_unresolved_warning_callout() -> None:
         VALID + "\n> [!warning] 待核实\n> - 数字没有权威来源\n",
         language="zh",
     )
-    assert "成功笔记不得包含待核实项" in errors
+    assert msg("note.unverified_block") in errors
 
 def test_only_content_limitations_are_written_to_final_body() -> None:
     warned = insert_quality_warning(
@@ -699,10 +697,10 @@ def test_stamp_repairs_placeholder_title_and_json_evidence() -> None:
 def test_researched_markdown_requires_exact_observed_body_links() -> None:
     with_reference_only = VALID + "\n## 参考资料\n\n- [官方](https://official.example/doc)\n"
     errors = NoteFormatter.validate_markdown(with_reference_only, language="zh")
-    assert "不得包含参考资料章节" in errors
+    assert msg("note.references_section") in errors
 
     cited = VALID.replace("正文内容。", "[官方资料](https://official.example/doc)支持该结论。")
-    error = "正文不得包含未关联证据来源的链接"
+    error = msg("note.unlinked_source")
     assert error in NoteFormatter.validate_markdown(cited, language="zh")
     assert NoteFormatter.validate_markdown(
         cited,
@@ -736,7 +734,7 @@ def test_allowed_balanced_url_preserves_adjacent_text_and_rejects_unknown_link()
         ),
     )
 
-    error = "正文不得包含未关联证据来源的链接"
+    error = msg("note.unlinked_source")
     assert error in NoteFormatter.validate_markdown(
         markdown,
         allowed_external_urls={observed},
@@ -781,7 +779,7 @@ def test_link_policy_keeps_code_and_capitalized_names() -> None:
 
     for value in ("https://evil.example/profile", "www.evil.example"):
         linked_author = finalized.replace('author: "Tony.AI"', f'author: "{value}"')
-        assert "YAML 仅允许 source 和 evidence 包含外部链接或域名" in NoteFormatter.validate_markdown(
+        assert msg("note.yaml_external_link") in NoteFormatter.validate_markdown(
             linked_author,
             language="zh",
         )
@@ -883,7 +881,7 @@ def test_validation_rejects_bare_and_autolink_urls_in_body() -> None:
         "裸链接 https://official.example/bare 和 <https://official.example/auto>。",
     )
 
-    assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
+    assert msg("note.unlinked_source") in NoteFormatter.validate_markdown(
         markdown,
         language="zh",
     )
@@ -1030,7 +1028,7 @@ def test_extract_title_uses_parsed_yaml_block_scalar_and_rejects_non_string() ->
         "# 测试文章",
         "# ['测试文章']",
     )
-    assert "YAML title 必须是非空字符串" in NoteFormatter.validate_markdown(
+    assert msg("note.title_not_text") in NoteFormatter.validate_markdown(
         non_string,
         language="zh",
     )
@@ -1143,7 +1141,7 @@ def test_finalization_removes_bare_domains_without_path() -> None:
     ):
         assert plain_text in body
 
-    assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
+    assert msg("note.unlinked_source") in NoteFormatter.validate_markdown(
         VALID.replace("正文内容。", "正文含 example.com 域名。"),
         language="zh",
     )
@@ -1175,7 +1173,7 @@ def test_validation_rejects_non_http_external_links_before_finalization() -> Non
         '<a href="https&#58;//evil.example/path">外部页面</a>',
     ):
         markdown = VALID.replace("正文内容。", external)
-        assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
+        assert msg("note.unlinked_source") in NoteFormatter.validate_markdown(
             markdown,
             language="zh",
         )
@@ -1243,7 +1241,7 @@ def test_validation_rejects_email_autolink_and_bare_domain_paths_without_false_p
         "github.com/a/b",
     ):
         markdown = VALID.replace("正文内容。", external)
-        assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
+        assert msg("note.unlinked_source") in NoteFormatter.validate_markdown(
             markdown,
             language="zh",
         )
@@ -1252,7 +1250,7 @@ def test_validation_rejects_email_autolink_and_bare_domain_paths_without_false_p
         "正文内容。",
         "app/main.py、config.json/path、Node.js 和版本 1.2.3。",
     )
-    assert "正文不得包含未关联证据来源的链接" not in NoteFormatter.validate_markdown(
+    assert msg("note.unlinked_source") not in NoteFormatter.validate_markdown(
         safe_text,
         language="zh",
     )
@@ -1263,7 +1261,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
         "title: 测试文章",
         "title: 测试文章\ntitle: 测试文章",
     )
-    assert "YAML frontmatter 不得包含重复键" in NoteFormatter.validate_markdown(
+    assert msg("note.frontmatter_duplicate_key") in NoteFormatter.validate_markdown(
         duplicate_title,
         language="zh",
     )
@@ -1275,16 +1273,16 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
             'source: "https://www.douyin.com/video/123"'
         ),
     )
-    assert "YAML frontmatter 不得包含重复键" in NoteFormatter.validate_markdown(
+    assert msg("note.frontmatter_duplicate_key") in NoteFormatter.validate_markdown(
         duplicate_source,
         expected_original_video_url="https://www.douyin.com/video/123",
         language="zh",
     )
 
     for tags, expected_error in (
-        ("[{name: 人工智能}, 1, null]", "YAML tags 必须是非空字符串"),
-        ('["", " ", 知识管理]', "YAML tags 必须是非空字符串"),
-        ("[人工智能, 人工智能, 人工智能]", "YAML tags 不得重复"),
+        ("[{name: 人工智能}, 1, null]", msg("note.tags_empty")),
+        ('["", " ", 知识管理]', msg("note.tags_empty")),
+        ("[人工智能, 人工智能, 人工智能]", msg("note.tags_duplicate")),
     ):
         markdown = VALID.replace(
             "tags: [人工智能, 工作流, 知识管理]",
@@ -1299,7 +1297,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
         "source: https://v.douyin.com/a/",
         "source: https://v.douyin.com/a/\ncustom: https://evil.example/metadata",
     )
-    assert "YAML 仅允许 source 和 evidence 包含外部链接或域名" in NoteFormatter.validate_markdown(
+    assert msg("note.yaml_external_link") in NoteFormatter.validate_markdown(
         disallowed_frontmatter_url,
         language="zh",
     )
@@ -1468,7 +1466,7 @@ def test_finalize_keeps_clock_times_in_body() -> None:
 
 def test_validate_rejects_remaining_body_timecodes() -> None:
     markdown = VALID.replace("正文内容。", "结论（00:23）。")
-    assert "正文不得标注口播时间或字幕时间码" in NoteFormatter.validate_markdown(markdown, language="zh")
+    assert msg("note.timecodes") in NoteFormatter.validate_markdown(markdown, language="zh")
 
 
 _FINALIZE_KWARGS = {
@@ -1508,7 +1506,7 @@ def test_allowlist_url_normalizes_host_case_default_port_and_trailing_slash() ->
         "[官方资料](https://Example.com:443/doc/)支持该结论。",
     )
     allowed = {"https://example.com/doc"}
-    error = "正文不得包含未关联证据来源的链接"
+    error = msg("note.unlinked_source")
     assert NoteFormatter.validate_markdown(cited, allowed_external_urls=allowed, language="zh") == []
     assert (
         NoteFormatter.remove_body_urls(cited, allowed_external_urls=allowed) == cited

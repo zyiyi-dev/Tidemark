@@ -59,13 +59,13 @@ enum KnowledgeFlow {
 
     static func stage(
         for status: JobStatus,
-        label: String? = nil,
+        stageCode: String? = nil,
         timings: [String: Double]? = nil,
         progress: Double? = nil
     ) -> KnowledgeFlowStage {
         switch status {
         case .failed, .cancelled, .unknown:
-            inferredStage(label: label, timings: timings, progress: progress)
+            inferredStage(stageCode: stageCode, timings: timings, progress: progress)
         default:
             stage(for: status)
         }
@@ -74,7 +74,7 @@ enum KnowledgeFlow {
     static func snapshot(for job: Job) -> KnowledgeFlowSnapshot {
         snapshot(
             status: job.status,
-            label: job.stage,
+            stageCode: job.stage.flatMap(workerStageCode),
             timings: job.details?.stageTimings,
             progress: job.progress
         )
@@ -82,12 +82,12 @@ enum KnowledgeFlow {
 
     static func snapshot(
         status: JobStatus,
-        label: String? = nil,
+        stageCode: String? = nil,
         timings: [String: Double]? = nil,
         progress: Double? = nil
     ) -> KnowledgeFlowSnapshot {
         KnowledgeFlowSnapshot(
-            stage: stage(for: status, label: label, timings: timings, progress: progress),
+            stage: stage(for: status, stageCode: stageCode, timings: timings, progress: progress),
             outcome: outcome(for: status)
         )
     }
@@ -134,43 +134,71 @@ enum KnowledgeFlow {
     }
 
     private static func inferredStage(
-        label: String?,
+        stageCode: String?,
         timings: [String: Double]?,
         progress: Double?
     ) -> KnowledgeFlowStage {
-        if let label, let stage = stage(fromLabel: label) { return stage }
+        if let stageCode, let stage = workerStages[stageCode] { return stage }
         if let progress { return stage(fromProgress: progress) }
         if let timings, let stage = stage(fromTimings: timings) { return stage }
         return .acquire
     }
 
-    /// Worker labels whose keywords would land on the wrong node, matched by
-    /// prefix first. `联网核实 <query>` carries free search text; "等待整理" waits
-    /// for the analysis slot; the draft re-verification labels mention 草稿
-    /// but stop in 核实.
-    private static let labelPrefixes: [(String, KnowledgeFlowStage)] = [
-        ("联网", .verify),
-        ("分析字幕", .understand),
-        ("等待整理", .understand),
-        ("重新核实", .verify),
-        ("恢复草稿核实", .verify),
-        ("检索已暂停", .verify),
-        ("核实完成", .store),
-        ("复核", .store),
-        ("已完成", .store),
-        ("等待重试", .acquire),
-    ]
-
-    private static func stage(fromLabel label: String) -> KnowledgeFlowStage? {
-        if let match = labelPrefixes.first(where: { label.hasPrefix($0.0) }) { return match.1 }
-        if containsAny(label, ["质量门", "冲突", "写入", "入库", "整理", "生成", "草稿", "确认"]) { return .store }
-        if containsAny(label, ["核实", "联网"]) { return .verify }
-        if containsAny(label, ["分析", "理解"]) { return .understand }
-        if label.contains("转写") { return .transcribe }
-        if containsAny(label, ["下载", "获取", "排队", "准备", "等待恢复"]) { return .acquire }
-        if containsAny(label, ["已跳过", "已取消"]) { return .acquire }
-        return nil
+    /// The worker's stage code; `stage.temp_cleaned` wraps the stage the job
+    /// stopped at.
+    private static func workerStageCode(_ stage: AppText) -> String? {
+        if case .localized("stage.temp_cleaned", let parameters) = stage, let inner = parameters["stage"] {
+            return workerStageCode(inner)
+        }
+        return stage.key
     }
+
+    /// Where each worker stage code (backend/app/messages.py) sits on the
+    /// track. The draft re-verification stages stay in 核实; "核实完成，正文编辑已保留"
+    /// is past it.
+    static let workerStages: [String: KnowledgeFlowStage] = [
+        "stage.queued": .acquire,
+        "stage.preparing": .acquire,
+        "stage.recovering": .acquire,
+        "stage.retry_queued": .acquire,
+        "stage.duplicate_skipped": .acquire,
+        "stage.waiting_download": .acquire,
+        "stage.fetching_video": .acquire,
+        "stage.cancelled": .acquire,
+        "stage.waiting_transcription": .transcribe,
+        "stage.waiting_local_transcription": .transcribe,
+        "stage.transcribing_local": .transcribe,
+        "stage.transcribing_local_progress": .transcribe,
+        "stage.uploading_audio": .transcribe,
+        "stage.transcribing_cloud": .transcribe,
+        "stage.waiting_vision": .understand,
+        "stage.vision_index": .understand,
+        "stage.vision_glance": .understand,
+        "stage.vision_look": .understand,
+        "stage.vision_zoom": .understand,
+        "stage.analyzing": .understand,
+        "stage.analyzing_needs": .understand,
+        "stage.waiting_organize": .understand,
+        "stage.verifying": .verify,
+        "stage.verifying_resumed": .verify,
+        "stage.verifying_done": .verify,
+        "stage.verifying_stopped": .verify,
+        "stage.verifying_query": .verify,
+        "stage.research_paused": .verify,
+        "stage.draft_reverify_recovering": .verify,
+        "stage.draft_reverifying": .verify,
+        "stage.draft_research_paused": .verify,
+        "stage.draft_reverify_failed": .verify,
+        "stage.writing": .store,
+        "stage.reviewing": .store,
+        "stage.awaiting_confirmation": .store,
+        "stage.quality_blocked": .store,
+        "stage.succeeded": .store,
+        "stage.succeeded_with_warnings": .store,
+        "stage.succeeded_cleanup_pending": .store,
+        "stage.draft_discarded": .store,
+        "stage.draft_reverified": .store,
+    ]
 
     static func timingKeys(for stage: KnowledgeFlowStage) -> [String] {
         switch stage {
@@ -198,10 +226,6 @@ enum KnowledgeFlow {
         case ..<90: .verify
         default: .store
         }
-    }
-
-    private static func containsAny(_ text: String, _ needles: [String]) -> Bool {
-        needles.contains(where: text.contains)
     }
 
     private static func hasTiming(_ timings: [String: Double], _ keys: [String]) -> Bool {

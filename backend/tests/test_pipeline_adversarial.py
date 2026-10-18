@@ -13,6 +13,7 @@ from app.categories import CategoryError, CategoryRegistry, normalize_category_p
 from app.checkpoints import JobCheckpointStore
 from app.config import FALLBACK_CATEGORY_PATH, settings
 from app.database import Database
+from app.messages import message_of, msg
 from app.models import (
     Analysis,
     CategoryDecision,
@@ -128,7 +129,7 @@ async def test_create_jobs_skips_in_flight_duplicate_url(tmp_path: Path, status:
     assert jobs == []
     assert failed == []
     assert len(skipped) == 1
-    assert "正在处理" in skipped[0]["reason"]
+    assert skipped[0]["reason"] == msg("submission.duplicate_processing").to_dict()
     assert manager.db.get_job("first")["status"] == status
     assert not before.exists()
     leftover = [path for path in manager.jobs_root.iterdir() if path.name != "first"]
@@ -151,7 +152,7 @@ async def test_duplicate_after_success_does_not_rewrite_existing_note(tmp_path: 
 
     assert jobs == []
     assert failed == []
-    assert skipped and "已成功" in skipped[0]["reason"]
+    assert skipped and skipped[0]["reason"] == msg("submission.duplicate_succeeded").to_dict()
     assert note.read_bytes() == original
     assert note.stat().st_mtime_ns == mtime
     assert committed["status"] == "succeeded"
@@ -379,10 +380,10 @@ async def test_collision_error_stores_vault_relative_path(tmp_path: Path) -> Non
     with pytest.raises(FileCollisionError):
         await manager.commit("job-1")
 
-    error = str(manager.db.get_job("job-1")["error"])
+    error = manager.db.get_job("job-1")["error"]
     last = manager.writer.candidate_paths(target, tokens)[-1]
-    assert error == f"同名笔记已存在且内容不同：Java/{last.name}"
-    assert str(vault) not in error
+    assert error == msg("vault.note_exists_different", path=f"Java/{last.name}").to_dict()
+    assert str(vault) not in str(error)
     assert str(vault.resolve()) not in error
 
 
@@ -709,7 +710,7 @@ def test_create_from_decision_rejects_low_confidence_without_user_review(
         reviewed_by="flash",
         create_new=True,
     )
-    with pytest.raises(CategoryError, match="用户确认"):
+    with pytest.raises(CategoryError, match=r"category\.new_needs_confirmation"):
         registry.create_from_decision(decision)
     assert not (vault / "软件工程").exists()
 
@@ -861,8 +862,8 @@ async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, mon
             pass
 
         async def organize(self, _metadata, _transcript, progress, **_kwargs):
-            await progress("联网核实 2/3", 64, {"search_count": 2})
-            await progress("联网核实 0/3", 64, {"search_count": 0})
+            await progress(msg("stage.verifying"), 64, {"search_count": 2})
+            await progress(msg("stage.verifying"), 64, {"search_count": 0})
             return (
                 OrganizedNote(title="恢复笔记", category="Java", markdown="# 恢复笔记\n"),
                 Usage(search_rounds=0),
@@ -880,7 +881,7 @@ async def test_lying_progress_cannot_reset_search_high_water(tmp_path: Path, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "status"),
-    [(QualityGateError("整理结果未通过验收：缺少标签"), "needs_action"), (RuntimeError("核实阶段模型失败"), "failed")],
+    [(QualityGateError(msg("organize.validation_failed", issues=[msg("note.tags_count")])), "needs_action"), (RuntimeError("核实阶段模型失败"), "failed")],
 )
 async def test_organize_failure_is_not_succeeded_and_writes_no_note(tmp_path: Path, monkeypatch, error, status) -> None:
     manager, vault = make_manager(tmp_path, real_writer=True)
@@ -899,9 +900,9 @@ async def test_organize_failure_is_not_succeeded_and_writes_no_note(tmp_path: Pa
 
     job = manager.db.get_job("job-1")
     assert (job["status"], job["final_path"]) == (status, "")
-    assert str(error) in job["error"]
+    assert job["error"] == message_of(error).to_dict()
     assert not any(path for path in vault.rglob("*.md") if path.is_file())
-    with pytest.raises(ValueError, match="待写入"):
+    with pytest.raises(ValueError, match=r"job\.commit_only_draft"):
         await manager.commit("job-1")
 
 
@@ -932,7 +933,7 @@ async def test_resume_from_organized_does_not_repeat_asr_or_write_until_commit(
     note = Path(committed["final_path"])
     _assert_path_inside_vault(note, vault)
     original = note.read_bytes()
-    with pytest.raises(ValueError, match="已成功|无需重试|待写入"):
+    with pytest.raises(ValueError, match=r"job\.commit_only_draft"):
         await manager.commit("job-1")
     assert note.read_bytes() == original
     assert manager.db.get_job("job-1")["status"] == "succeeded"
@@ -948,7 +949,7 @@ async def test_draft_parked_without_target_folder_can_still_be_opened(tmp_path: 
     )
     (vault / "Java").rmdir()
     manager.db.update_job(
-        "parked", status="awaiting_confirmation", target_path="", error="目标分类目录不存在：Java"
+        "parked", status="awaiting_confirmation", target_path="", error=msg("category.folder_missing", path="Java")
     )
 
     draft = await manager.draft("parked")

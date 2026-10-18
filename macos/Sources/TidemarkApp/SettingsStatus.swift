@@ -66,7 +66,7 @@ struct VaultSyncStatus: Decodable, Equatable, Sendable {
     let state: String
     let noteCount: Int
     let lastSyncAt: String
-    let lastError: String
+    let lastError: AppText?
     let changes: Int
     let directorySyncAt: String?
     let indexSyncAt: String?
@@ -87,7 +87,7 @@ struct WorkspaceSyncResponse: Decodable, Sendable {
     let state: String
     let noteCount: Int
     let lastSyncAt: String
-    let lastError: String
+    let lastError: AppText?
     let changes: Int
 
     enum CodingKeys: String, CodingKey {

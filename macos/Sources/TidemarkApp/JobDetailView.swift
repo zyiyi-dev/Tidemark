@@ -61,7 +61,7 @@ struct JobDetail: View {
                 DisclosureGroup("分类与处理详情".localizedDisplay(for: appLanguage)) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("分类依据").font(.caption).foregroundStyle(.secondary)
-                        Text("计划目录：\(job.category ?? "待归类")".localizedDisplay(for: appLanguage)).font(.callout)
+                        Text("计划目录：{category}".localizedDisplay(for: appLanguage, ["category": .verbatim(job.category ?? "待归类")])).font(.callout)
                         Text(reason).font(.callout).foregroundStyle(.secondary)
                         Text((job.details?.authorPreferenceProvided == true
                              ? "作者目录偏好：已提供给分类模型"
@@ -70,11 +70,13 @@ struct JobDetail: View {
                         let metadata = job.details?.vaultMetadataMatches ?? 0
                         let excerpts = job.details?.vaultExcerptMatches ?? 0
                         let chars = job.details?.vaultExcerptChars ?? 0
-                        Text("相关元数据 \(metadata) 篇 · 正文摘录 \(excerpts) 篇 / \(chars) 字".localizedDisplay(for: appLanguage))
+                        Text("相关元数据 {metadata} 篇 · 正文摘录 {excerpts} 篇 / {chars} 字".localizedDisplay(
+                            for: appLanguage, ["metadata": .number(metadata), "excerpts": .number(excerpts), "chars": .number(chars)]
+                        ))
                             .font(.caption).foregroundStyle(.tertiary)
                         if let candidate = job.details?.categoryCandidate,
                            !candidate.isEmpty, candidate != job.category {
-                            Text("建议新分类：\(candidate)".localizedDisplay(for: appLanguage))
+                            Text("建议新分类：{category}".localizedDisplay(for: appLanguage, ["category": .verbatim(candidate)]))
                                 .font(.caption).foregroundStyle(Theme.warning)
                         }
                     }
@@ -91,7 +93,7 @@ struct JobDetail: View {
                     InkGlyph(kind: feedback.isError ? .problem : .success)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                         .id(feedback.message)
-                    Text(feedback.message.localizedDisplay(for: appLanguage))
+                    Text(feedback.message.resolved(appLanguage))
                         .feedbackStyle(isError: feedback.isError)
                 }
                 .transition(.opacity)
@@ -149,7 +151,7 @@ struct JobDetail: View {
             }
             let facts = factValues
             if !facts.isEmpty {
-                Text(facts.map { $0.localizedDisplay(for: appLanguage) }.joined(separator: "  ·  "))
+                Text(facts.map { $0.resolved(appLanguage) }.joined(separator: "  ·  "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +198,7 @@ struct JobDetail: View {
                     }
                 }
             }
-            if let error = job.error, !error.isEmpty {
+            if let error = job.error {
                 // Opacity only: selectable text is hosted in its own AppKit
                 // view, and a scale transition writes its transform straight
                 // onto that view's backing layer. Upside-down error text was
@@ -204,7 +206,7 @@ struct JobDetail: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     InkGlyph(kind: .problem)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                    Text(error.localizedDisplay(for: appLanguage))
+                    Text(error.resolved(appLanguage))
                         .feedbackStyle(isError: true)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -239,10 +241,10 @@ struct JobDetail: View {
     private var clawdSpeech: String? {
         if job.status == .succeeded {
             guard let category = job.category, !category.isEmpty else { return "已入库".localizedDisplay(for: appLanguage) }
-            return appLanguage == .english ? "Filed in “\(category)”" : "放进了「\(category)」"
+            return "放进了「{category}」".localizedDisplay(for: appLanguage, ["category": .verbatim(category)])
         }
-        guard showsStage, (job.error ?? "").isEmpty else { return nil }
-        return (job.stage ?? "等待处理").localizedDisplay(for: appLanguage)
+        guard showsStage, job.error == nil else { return nil }
+        return (job.stage ?? "等待处理").resolved(appLanguage)
     }
 
     /// Live jobs count time; finished ones say when they were stored.  The
@@ -335,7 +337,7 @@ struct JobDetail: View {
         let value: String
         let label: String
         let doodle: InkDoodle.Kind
-        var detail = ""
+        var detail: AppText = ""
     }
 
     /// One figure; its doodle redraws when the pointer comes by.
@@ -362,7 +364,7 @@ struct JobDetail: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onHover { if $0 { visits += 1 } }
-            .help(stat.detail.localizedDisplay(for: appLanguage))
+            .help(stat.detail.resolved(appLanguage))
         }
     }
 
@@ -378,7 +380,7 @@ struct JobDetail: View {
                 value: Self.compactCount(job.tokenTotal),
                 label: "tokens",
                 doodle: .coins,
-                detail: "输入 \(job.inputTokens ?? 0) · 输出 \(job.outputTokens ?? 0)"
+                detail: .localized("输入 {input} · 输出 {output}", ["input": .number(job.inputTokens ?? 0), "output": .number(job.outputTokens ?? 0)])
             ))
         }
         if let seconds = job.asrSeconds, seconds > 0 {
@@ -397,9 +399,9 @@ struct JobDetail: View {
     }
 
     /// Filing facts, read as one quiet line under the title.
-    private var factValues: [String] {
-        var result: [String] = []
-        if let category = job.category { result.append("归档 \(category)") }
+    private var factValues: [AppText] {
+        var result: [AppText] = []
+        if let category = job.category { result.append(.localized("归档 {category}", ["category": .verbatim(category)])) }
         switch job.details?.transcriptSource {
         case "subtitles": result.append("用作者字幕")
         case "cloud": result.append("云端转写")
@@ -407,19 +409,19 @@ struct JobDetail: View {
         case "apple": result.append("本机 Apple 转写")
         default: break
         }
-        if let error = job.details?.visualError, !error.isEmpty {
-            result.append("画面理解未完成：\(error)")
+        if let error = job.details?.visualError {
+            result.append(.localized("画面理解未完成：{reason}", ["reason": error]))
         } else if let findings = job.details?.visualFindings {
-            result.append(findings > 0 ? "画面补充 \(findings) 条" : "画面无需补充")
+            result.append(findings > 0 ? .localized("画面补充 {count} 条", ["count": .number(findings)]) : "画面无需补充")
         }
         if job.details?.reviewUsed == true {
-            result.append(reviewStatusChip(job.details?.reviewStatus))
+            result.append(.verbatim(reviewStatusChip(job.details?.reviewStatus)))
         } else if job.details?.reviewUsed == false {
             result.append("未触发内容复核")
         }
         if job.details?.repairUsed == true { result.append("已二次修复") }
         else if job.details?.repairUsed == false { result.append("未二次修复") }
-        if job.unresolvedCount > 0 { result.append("质量提示 \(job.unresolvedCount) 项") }
+        if job.unresolvedCount > 0 { result.append(.localized("质量提示 {count} 项", ["count": .number(job.unresolvedCount)])) }
         return result
     }
 

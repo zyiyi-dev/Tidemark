@@ -131,7 +131,7 @@ struct OnboardingView: View {
     private var footer: some View {
         HStack(spacing: 12) {
             if let banner = state.banner {
-                InkLabel(banner.message.localizedDisplay(for: appLanguage), kind: banner.kind == .success ? .success : .problem)
+                InkLabel(banner.message.resolved(appLanguage), kind: banner.kind == .success ? .success : .problem)
                     .feedbackStyle(isError: banner.kind != .success)
                     .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.messageOffset))
             }

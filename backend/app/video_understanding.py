@@ -33,15 +33,12 @@ from typing import Any, Awaitable, Callable
 
 from app import media_tools
 from app.async_utils import to_thread_cancellation_safe
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import TranscriptionResult, Usage, VideoMetadata, VisualFinding, VisualReading
 from app.organizer_protocols import JsonObjectError, extract_json
 
 
-Progress = Callable[[str], Awaitable[None]]
-
-INDEX_STAGE = "理解画面：建立镜头索引"
-GLANCE_STAGE = "理解画面：浏览全片"
-ZOOM_STAGE = "理解画面：放大细节"
+Progress = Callable[[Message], Awaitable[None]]
 
 _INDEX_WIDTH, _INDEX_HEIGHT = 32, 18
 _INDEX_FRAME_BYTES = _INDEX_WIDTH * _INDEX_HEIGHT
@@ -84,7 +81,7 @@ _DEIXIS = re.compile(
 _SHOWINFO_TIME = re.compile(r"Parsed_showinfo.*?\bpts_time:\s*([0-9.]+)")
 
 
-class VideoUnderstandingError(RuntimeError):
+class VideoUnderstandingError(MessageRuntimeError):
     pass
 
 
@@ -204,7 +201,7 @@ def _index_video(ffmpeg: str, video: Path, scratch: Path) -> list[tuple[int, byt
     ]
     log.unlink(missing_ok=True)
     if result.returncode != 0 or not times:
-        raise VideoUnderstandingError("无法读取视频画面")
+        raise VideoUnderstandingError(msg("vision.unreadable"))
     raw = result.stdout
     count = min(len(times), len(raw) // _INDEX_FRAME_BYTES)
     return [
@@ -258,7 +255,7 @@ def extract_frame(
         timeout=_FRAME_TIMEOUT_SECONDS,
     )
     if result.returncode != 0 or not output.is_file() or output.is_symlink():
-        raise VideoUnderstandingError("无法截取视频画面")
+        raise VideoUnderstandingError(msg("vision.frame_failed"))
     data = output.read_bytes()
     output.unlink(missing_ok=True)
     return data
@@ -377,13 +374,13 @@ class VideoUnderstanding:
         ffmpeg = media_tools.require_media_tool("ffmpeg")
         with tempfile.TemporaryDirectory(prefix=".frames-", dir=video.parent) as scratch_name:
             session = _Session(self.client, video, Path(scratch_name), ffmpeg)
-            await progress(INDEX_STAGE)
+            await progress(msg("stage.vision_index"))
             frames = await to_thread_cancellation_safe(_index_video, ffmpeg, video, session.frames)
             duration = await to_thread_cancellation_safe(_video_duration_ms, video)
             shots = shots_from_frames(frames, duration or (frames[-1][0] if frames else 0))
             if not shots:
-                raise VideoUnderstandingError("视频没有可读取的画面")
-            await progress(GLANCE_STAGE)
+                raise VideoUnderstandingError(msg("vision.no_frames"))
+            await progress(msg("stage.vision_glance"))
             role, overview, findings, looks = await self._glance(session, metadata, transcription, shots)
             readings: dict[int, list[tuple[str, str]]] = {}
             if role != "incidental" and looks:
@@ -404,7 +401,7 @@ class VideoUnderstanding:
         try:
             return extract_json(text)
         except JsonObjectError as exc:
-            raise VideoUnderstandingError("画面理解模型的回复不是有效 JSON") from exc
+            raise VideoUnderstandingError(msg("vision.invalid_reply")) from exc
 
     async def _frame(self, session: _Session, at_ms: int, box: int, crop: tuple[float, float, float, float] | None = None) -> bytes:
         output = session.frames / f"frame-{at_ms}-{box}.jpg"
@@ -481,7 +478,7 @@ class VideoUnderstanding:
         zooms: list[tuple[Shot, tuple[float, float, float, float], str]] = []
         for start in range(0, len(looks), _LOOKS_PER_CALL):
             batch = looks[start : start + _LOOKS_PER_CALL]
-            await progress(f"理解画面：细看 {start + len(batch)}/{len(looks)} 处")
+            await progress(msg("stage.vision_look", done=start + len(batch), total=len(looks)))
             content: list[dict[str, str]] = []
             for look in batch:
                 shot = look.shot
@@ -506,7 +503,7 @@ class VideoUnderstanding:
                     zooms.append((shot, crop, " ".join(str(item.get("focus") or "").split())[:120]))
         if not zooms:
             return
-        await progress(ZOOM_STAGE)
+        await progress(msg("stage.vision_zoom"))
         content = []
         for shot, crop, focus in zooms:
             label = f"镜头 {shot.number}" + (f"｜要读：{focus}" if focus else "")
@@ -589,9 +586,6 @@ class VideoUnderstanding:
 
 
 __all__ = [
-    "GLANCE_STAGE",
-    "INDEX_STAGE",
-    "ZOOM_STAGE",
     "VideoUnderstanding",
     "VideoUnderstandingError",
     "extract_frame",

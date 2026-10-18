@@ -29,10 +29,10 @@ from app.downloader import VideoDownloader
 from app.job_cleanup import JobCleanup, raise_if_cleanup_busy, work_dir_for_job
 from app.job_processor import (
     JobProcessor,
-    safe_error,
     job_note_language,
     stamp_recorded_note,
 )
+from app.messages import Message, MessageRuntimeError, MessageValueError, message_of, msg
 from app.models import (
     ACTIVE_STATUSES,
     Analysis,
@@ -61,7 +61,7 @@ from app.workspace import WorkspaceCategory, append_confirmed_categories, save_a
 
 # Verifying has its own stop that keeps the evidence and goes on to a draft.
 STOPPABLE_STATUSES = frozenset({"downloading", "transcribing", "analyzing", "organizing"})
-STOPPED_MESSAGE = "已手动停止；重新尝试时保留已完成的步骤"
+STOPPED_MESSAGE = msg("job.stopped")
 
 
 def confirm_user_category(
@@ -134,7 +134,7 @@ class StageLimiter:
         try:
             return getattr(self, stage)
         except AttributeError as exc:
-            raise ValueError(f"未知流水线阶段：{stage}") from exc
+            raise ValueError(f"unknown pipeline stage: {stage}") from exc
 
     async def acquire(self, stage: str, notify: Any | None = None) -> None:
         await acquire_with_busy_notice(self._semaphore(stage), notify)
@@ -225,7 +225,7 @@ class JobManager:
                             expected_job_id=job_id,
                         )
                     except CheckpointPathError as exc:
-                        self.db.fail_active_job(job_id, safe_error(exc))
+                        self.db.fail_active_job(job_id, message_of(exc))
                     else:
                         await self.queue.put(job_id)
                 self.workers = [
@@ -266,11 +266,11 @@ class JobManager:
 
     async def create_jobs(
         self, urls: list[str]
-    ) -> tuple[list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         if len(set(urls)) != len(urls):
-            raise ValueError("提交内容中包含重复链接")
-        skipped: list[dict[str, str]] = []
-        failed: list[dict[str, str]] = []
+            raise MessageValueError(msg("submission.duplicate_links"))
+        skipped: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
         jobs = []
         # A job keeps the choices it was submitted under, through every retry.
         details = {
@@ -289,13 +289,17 @@ class JobManager:
             except (sqlite3.Error, OSError, CheckpointPathError) as exc:
                 with suppress(OSError):
                     temp_dir.rmdir()
-                failed.append({"url": url, "reason": safe_error(exc)})
+                failed.append({"url": url, "reason": message_of(exc).to_dict()})
                 continue
             if duplicate is not None:
                 with suppress(OSError):
                     temp_dir.rmdir()
-                state = "已成功" if duplicate["status"] == "succeeded" else "正在处理"
-                skipped.append({"url": url, "reason": f"该链接{state}，已跳过"})
+                reason = (
+                    msg("submission.duplicate_succeeded")
+                    if duplicate["status"] == "succeeded"
+                    else msg("submission.duplicate_processing")
+                )
+                skipped.append({"url": url, "reason": reason.to_dict()})
                 continue
             jobs.append(job)
             await self.queue.put(job_id)
@@ -306,14 +310,14 @@ class JobManager:
         job = self.db.get_job(job_id)
         raise_if_cleanup_busy(job, stale=False)
         rejected = self._retry_rejected_message(str(job["status"]))
-        if rejected:
-            raise ValueError(rejected)
+        if rejected is not None:
+            raise MessageValueError(rejected)
         temp_dir = work_dir_for_job(self.jobs_root, job)
         existed_before = temp_dir.exists()
         try:
             temp_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise ValueError(f"无法准备任务临时目录：{safe_error(exc)}") from exc
+            raise MessageValueError(msg("job.temp_dir_unavailable", reason=message_of(exc))) from exc
         details = dict(job.get("details") or {})
         details.pop("temp_cleaned", None)
         updated = self.db.queue_job_retry(job_id, details=details)
@@ -327,32 +331,32 @@ class JobManager:
         return updated
 
     @staticmethod
-    def _retry_rejected_message(status: str) -> str:
+    def _retry_rejected_message(status: str) -> Message | None:
         if status in ACTIVE_STATUSES:
-            return "任务已在处理中，无需重试"
+            return msg("job.retry_active")
         if status == "awaiting_confirmation":
-            return "任务正在等待确认写入，请确认或放弃草稿"
+            return msg("job.retry_awaiting_draft")
         if status == "succeeded":
-            return "任务已成功完成，无需重试"
+            return msg("job.retry_succeeded")
         if status == "cancelled":
-            return "任务已取消，请重新提交链接"
+            return msg("job.retry_cancelled")
         if status not in {"failed", "needs_action"}:
-            return "当前任务状态不允许重试"
-        return ""
+            return msg("job.retry_not_allowed")
+        return None
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
         job = self.db.get_job(job_id)
         if job["status"] != "queued":
-            raise ValueError(self._cancel_rejected_message(str(job["status"])))
+            raise MessageValueError(self._cancel_rejected_message(str(job["status"])))
         updated = self.db.update_job_if_status(
             job_id,
             ("queued",),
             status="cancelled",
-            stage="已取消",
-            error="",
+            stage=msg("stage.cancelled"),
+            error=None,
         )
         if updated is None:
-            raise ValueError("任务已开始处理，无法取消")
+            raise MessageValueError(msg("job.cancel_started"))
         await self.broker.publish({"type": "job", "job": updated})
         return updated
 
@@ -361,37 +365,37 @@ class JobManager:
         job = self.db.get_job(job_id)
         status = str(job["status"])
         if status == "queued":
-            raise ValueError("排队中的任务请使用取消排队")
+            raise MessageValueError(msg("job.stop_queued"))
         if status == "verifying":
-            raise ValueError("核实中请使用停止检索")
+            raise MessageValueError(msg("job.stop_verifying"))
         if status not in STOPPABLE_STATUSES:
-            raise ValueError("任务当前不在处理中，无需停止")
+            raise MessageValueError(msg("job.stop_not_processing"))
         task = self._running.get(job_id)
         if task is None or task.done():
-            raise ValueError("任务状态已变化，请刷新后重试")
+            raise MessageValueError(msg("job.state_changed"))
         self._stopping.add(job_id)
         # A download or file write finishes first; cancellation lands after it.
         task.cancel()
         return job
 
     @staticmethod
-    def _cancel_rejected_message(status: str) -> str:
+    def _cancel_rejected_message(status: str) -> Message:
         if status in ACTIVE_STATUSES:
-            return "任务已开始处理，无法取消"
+            return msg("job.cancel_started")
         if status == "awaiting_confirmation":
-            return "待确认草稿请使用放弃草稿"
+            return msg("job.use_discard_draft")
         if status == "succeeded":
-            return "任务已成功完成，无法取消"
+            return msg("job.cancel_succeeded")
         if status in {"failed", "needs_action"}:
-            return "任务已处理完毕，无需取消"
+            return msg("job.cancel_finished")
         if status == "cancelled":
-            return "任务已取消"
-        return "当前任务状态不允许取消"
+            return msg("job.cancel_already")
+        return msg("job.cancel_not_allowed")
 
     async def draft(self, job_id: str) -> dict[str, Any]:
         job = self.db.get_job(job_id)
         if job["status"] != "awaiting_confirmation":
-            raise ValueError("任务当前没有待确认草稿")
+            raise MessageValueError(msg("job.no_draft"))
         note, usage, _analysis = self._load_draft_note(job)
         target_path = str(job.get("target_path") or "")
         if not target_path:
@@ -429,7 +433,7 @@ class JobManager:
         confirm_suggested_category: bool = False,
         body: str | None = None,
     ) -> dict[str, Any]:
-        with self._claim_draft(job_id, "只能确认待写入的草稿") as job:
+        with self._claim_draft(job_id, msg("job.commit_only_draft")) as job:
             note, usage, analysis = self._load_draft_note(job)
             language = job_note_language(job)
             note = self._apply_draft_edits(note, title=title, category=category, body=body, language=language)
@@ -454,7 +458,7 @@ class JobManager:
             try:
                 target_path = self.writer.target_for(output_note)
             except (VaultWriteError, CategoryError) as exc:
-                await self._park_draft_error(job, note, error=str(exc))
+                await self._park_draft_error(job, note, error=message_of(exc))
                 raise
             digest = content_sha256(output_note.markdown)
             details = dict(job.get("details") or {})
@@ -473,37 +477,37 @@ class JobManager:
                 job_id,
                 ("awaiting_confirmation",),
                 status="succeeded",
-                stage="已完成（含质量提示）" if note.unresolved else "已完成",
+                stage=msg("stage.succeeded_with_warnings" if note.unresolved else "stage.succeeded"),
                 progress=100,
                 target_path=str(target_path),
                 content_sha256=digest,
                 final_path=str(final_path),
-                error="",
+                error=None,
                 cleanup_pending=1,
-                cleanup_error="",
+                cleanup_error=None,
                 completed_at=str(job.get("completed_at") or ""),
                 details_json=details,
             )
             if updated is None:
-                raise ValueError("任务状态已变化，请刷新后重试")
+                raise MessageValueError(msg("job.state_changed"))
             await self.broker.publish({"type": "job", "job": updated})
             self._remember_author_category(job, note.category)
             return await self._clean_committed_work_dir(job_id, work_dir, details, timings)
 
     @contextmanager
-    def _claim_draft(self, job_id: str, not_draft_message: str) -> Iterator[dict[str, Any]]:
+    def _claim_draft(self, job_id: str, not_draft_message: Message) -> Iterator[dict[str, Any]]:
         """Hold the job's in-flight slot while acting on its awaiting draft."""
         job = self.db.get_job(job_id)
         raise_if_cleanup_busy(job, stale=False)
         if job["status"] != "awaiting_confirmation":
-            raise ValueError(not_draft_message)
+            raise MessageValueError(not_draft_message)
         if job_id in self._inflight:
-            raise ValueError("任务正在处理，请稍后重试")
+            raise MessageValueError(msg("job.busy"))
         self._inflight.add(job_id)
         try:
             job = self.db.get_job(job_id)
             if job["status"] != "awaiting_confirmation":
-                raise ValueError("任务状态已变化，请刷新后重试")
+                raise MessageValueError(msg("job.state_changed"))
             yield job
         finally:
             self._inflight.discard(job_id)
@@ -512,7 +516,7 @@ class JobManager:
         decision = analysis.category_decision
         candidate = str(decision.candidate_path or "").strip().strip("/") if decision else ""
         if not decision or not candidate or candidate == note.category:
-            raise ValueError("该草稿没有可确认的新分类建议")
+            raise MessageValueError(msg("job.no_category_suggestion"))
         created = await asyncio.to_thread(
             confirm_user_category,
             self.category_registry,
@@ -550,7 +554,7 @@ class JobManager:
             await self._park_draft_error(
                 job,
                 note,
-                error=str(exc),
+                error=message_of(exc),
                 target_path=str(target_path),
                 digest=digest,
                 details=details,
@@ -579,7 +583,7 @@ class JobManager:
             if final_path is None:
                 raise
         if final_path is None:
-            raise VaultWriteError("写入未返回路径")
+            raise MessageRuntimeError(msg("vault.no_path"))
         try:
             return self.writer.require_written_note(final_path, digest)
         except VaultWriteError as exc:
@@ -597,9 +601,9 @@ class JobManager:
         except asyncio.CancelledError:
             # The note is already durable. Finish its database record even
             # when shutdown arrives during the optional index update.
-            details["index_error"] = "索引更新期间收到停止请求，可通过同步工作区核对索引"
+            details["index_error"] = msg("index.update_interrupted").to_dict()
         except Exception as exc:
-            details["index_error"] = safe_error(exc)
+            details["index_error"] = message_of(exc).to_dict()
 
     @staticmethod
     def _remember_author_category(job: dict[str, Any], category: str) -> None:
@@ -621,9 +625,9 @@ class JobManager:
         except Exception as exc:
             return await self._update(
                 job_id,
-                stage="已完成（临时文件待清理）",
+                stage=msg("stage.succeeded_cleanup_pending"),
                 cleanup_pending=1,
-                cleanup_error=safe_error(exc),
+                cleanup_error=message_of(exc),
                 details_json=details,
             )
         timings["cleanup"] = round(time.monotonic() - cleanup_started, 3)
@@ -631,33 +635,33 @@ class JobManager:
         return await self._update(
             job_id,
             cleanup_pending=0,
-            cleanup_error="",
+            cleanup_error=None,
             details_json=details,
         )
 
     async def discard(self, job_id: str) -> dict[str, Any]:
-        with self._claim_draft(job_id, "只能放弃待确认草稿") as job:
+        with self._claim_draft(job_id, msg("job.discard_only_draft")) as job:
             self._remove_uncommitted_note(job)
             work_dir = work_dir_for_job(self.jobs_root, job)
             details = dict(job.get("details") or {})
-            cleanup_error = ""
+            cleanup_error: Message | None = None
             try:
                 await to_thread_cancellation_safe(self.cleanup.remove_work_dir, work_dir)
             except Exception as exc:
-                cleanup_error = safe_error(exc)
-            details["temp_cleaned"] = not cleanup_error
+                cleanup_error = message_of(exc)
+            details["temp_cleaned"] = cleanup_error is None
             updated = self.db.update_job_if_status(
                 job_id,
                 ("awaiting_confirmation",),
                 status="cancelled",
-                stage="已放弃草稿",
-                error="",
-                cleanup_pending=int(bool(cleanup_error)),
+                stage=msg("stage.draft_discarded"),
+                error=None,
+                cleanup_pending=int(cleanup_error is not None),
                 cleanup_error=cleanup_error,
                 details_json=details,
             )
             if updated is None:
-                raise ValueError("任务状态已变化，请刷新后重试")
+                raise MessageValueError(msg("job.state_changed"))
             await self.broker.publish({"type": "job", "job": updated})
             return updated
 
@@ -678,7 +682,7 @@ class JobManager:
         )
         restored = checkpoints.load_organized()
         if restored is None:
-            raise ValueError("草稿检查点不存在，无法写入")
+            raise MessageValueError(msg("job.draft_checkpoint_missing"))
         return restored
 
     @staticmethod
@@ -706,7 +710,7 @@ class JobManager:
     @staticmethod
     def _replace_draft_body(note: OrganizedNote, body: str, title: str | None, language: str) -> None:
         if not body.strip() or len(body) > 200_000:
-            raise ValueError("草稿正文不能为空，且最多 200000 个字符")
+            raise MessageValueError(msg("draft.body_invalid", max=200_000))
         frontmatter, original_body = split_frontmatter_block(note.markdown)
         allowed = {
             NoteFormatter.wiki_target_key(value)
@@ -720,7 +724,7 @@ class JobManager:
             allowed_external_urls=note.source_urls, language=language,
         )
         if errors:
-            raise ValueError("草稿未通过检查：" + "；".join(errors))
+            raise MessageValueError(msg("draft.check_failed", issues=errors))
         note.markdown = edited
         edited_text = re.sub(r"\s+", " ", edited)
         note.unresolved = [
@@ -759,7 +763,7 @@ class JobManager:
         job: dict[str, Any],
         note: OrganizedNote,
         *,
-        error: str,
+        error: Message,
         target_path: str | None = None,
         digest: str | None = None,
         details: dict[str, Any] | None = None,
@@ -770,7 +774,7 @@ class JobManager:
         payload["unresolved"] = note.unresolved
         fields: dict[str, Any] = {
             "status": "awaiting_confirmation",
-            "stage": "确认写入草稿",
+            "stage": msg("stage.awaiting_confirmation"),
             "progress": 96,
             "error": error,
             "details_json": payload,
@@ -802,7 +806,7 @@ class JobManager:
                 raise
             except Exception as exc:
                 with suppress(Exception):
-                    await self._fail(job_id, safe_error(exc))
+                    await self._fail(job_id, message_of(exc))
             finally:
                 if inflight_held:
                     self.stages.release("inflight")
@@ -839,7 +843,8 @@ class JobManager:
             details["research_state"] = {**(details.get("research_state") or {}), "status": "idle"}
             # Cancelled (or deleted) while queued: never pull it back to a draft.
             job = self.db.update_job_if_status(
-                job_id, ("queued",), status="verifying", stage="恢复草稿核实", details_json=details
+                job_id, ("queued",), status="verifying", stage=msg("stage.draft_reverify_recovering"),
+                details_json=details,
             )
             if job is None:
                 self.research.controls.pop(job_id, None)
@@ -878,7 +883,7 @@ class JobManager:
         await self.broker.publish({"type": "job", "job": job})
         return job
 
-    async def _fail(self, job_id: str, message: str) -> None:
+    async def _fail(self, job_id: str, message: Message) -> None:
         job = self.db.fail_active_job(job_id, message)
         if job is not None:
             await self.broker.publish({"type": "job", "job": job})

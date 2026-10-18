@@ -21,7 +21,7 @@ from app.browser_downloader import CHROME_PATHS
 from app.dashscope_client import aclose_generation_http_client
 from app.database import db
 from app.pipeline import confirm_user_category, manager
-from app.redaction import redact
+from app.messages import Message, message_of, msg
 from app.runtime_credentials import runtime_credentials
 from app.local_asr import local_engines_available
 from app.media_tools import find_media_tool
@@ -99,11 +99,17 @@ app = FastAPI(
     openapi_url=None,
 )
 APP_ID = APP_IDENTIFIER
+# 3: every user-visible text is a message code with parameters (see app.messages),
+# and settings name the features that lack a Bailian key.
 API_VERSION = 3
 
 
-def _http_detail(exc: BaseException) -> str:
-    return redact(exc).strip() or "请求失败"
+def _http_error(status_code: int, message: Message) -> HTTPException:
+    return HTTPException(status_code=status_code, detail=message.to_dict())
+
+
+def _http_detail(exc: BaseException) -> dict[str, Any]:
+    return message_of(exc).to_dict()
 
 
 @contextmanager
@@ -111,7 +117,7 @@ def _job_action_errors(*conflicts: type[Exception]) -> Iterator[None]:
     try:
         yield
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise _http_error(404, msg("job.not_found")) from exc
     except (ValueError, *conflicts) as exc:
         raise HTTPException(status_code=409, detail=_http_detail(exc)) from exc
 
@@ -120,7 +126,7 @@ def _require_job(job_id: str) -> dict[str, Any]:
     try:
         return db.get_job(job_id)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise _http_error(404, msg("job.not_found")) from exc
 
 
 _RUNTIME_PROBE_TTL_SECONDS = 60.0
@@ -147,7 +153,7 @@ _sync_status: dict[str, Any] = {
     "state": "idle",
     "note_count": 0,
     "last_sync_at": "",
-    "last_error": "",
+    "last_error": None,
     "changes": 0,
     "directory_sync_at": "",
     "index_sync_at": "",
@@ -168,7 +174,7 @@ async def _workspace_sync(
     `errors` become an HTTP `status_code`; anything else still re-raises.
     """
     async with _sync_lock:
-        await _set_sync_status(state="syncing", last_error="")
+        await _set_sync_status(state="syncing", last_error=None)
         try:
             yield
         except errors as exc:
@@ -216,7 +222,7 @@ async def reject_cross_origin_mutations(request: Request, call_next):
         and not _is_startup_probe(request)
         and not _has_session_token(request)
     ):
-        return JSONResponse(status_code=401, content={"detail": "本地会话令牌无效"})
+        return JSONResponse(status_code=401, content={"detail": msg("auth.session_invalid").to_dict()})
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
         allowed_origins = {
@@ -226,7 +232,7 @@ async def reject_cross_origin_mutations(request: Request, call_next):
         if origin and (
             "\r" in origin or "\n" in origin or origin not in allowed_origins
         ):
-            return JSONResponse(status_code=403, content={"detail": "拒绝跨站修改本地工作台"})
+            return JSONResponse(status_code=403, content={"detail": msg("auth.cross_site").to_dict()})
     return await call_next(request)
 
 
@@ -241,12 +247,12 @@ async def list_jobs(view: Literal["current", "history"] = "current") -> dict[str
 @app.post("/api/jobs", status_code=202)
 async def create_jobs(payload: CreateJobsRequest) -> dict[str, Any]:
     if len(payload.text) > 30_000:
-        raise HTTPException(status_code=422, detail="提交内容过长，最多 30000 个字符")
+        raise _http_error(422, msg("submission.too_long", max=30_000))
     urls = extract_video_urls(payload.text)
     if not urls:
-        raise HTTPException(status_code=422, detail="没有找到有效的抖音、YouTube 或 B站公开链接")
+        raise _http_error(422, msg("submission.no_links"))
     if len(urls) > settings.max_urls:
-        raise HTTPException(status_code=422, detail=f"一次最多提交 {settings.max_urls} 条链接")
+        raise _http_error(422, msg("submission.too_many_links", max=settings.max_urls))
     revision = manager.broker.revision
     try:
         jobs, skipped, failed = await manager.create_jobs(urls)
@@ -254,14 +260,13 @@ async def create_jobs(payload: CreateJobsRequest) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=_http_detail(exc)) from exc
     result = {"jobs": jobs, "skipped": skipped, "failed": failed}
     if failed and not jobs:
-        first_reason = str(failed[0].get("reason") or "未知错误")
-        skipped_summary = f"跳过 {len(skipped)} 条，另有" if skipped else ""
+        first_reason = Message.from_dict(failed[0]["reason"])
         detail = (
-            f"{skipped_summary}{len(failed)} 条链接提交失败，未创建新任务；"
-            f"首个错误：{first_reason}。"
-            "输入内容已保留，可再次提交。"
+            msg("submission.all_failed_after_skips", skipped=len(skipped), failed=len(failed), first=first_reason)
+            if skipped
+            else msg("submission.all_failed", failed=len(failed), first=first_reason)
         )
-        return JSONResponse(status_code=503, content={"detail": detail, **result})
+        return JSONResponse(status_code=503, content={"detail": detail.to_dict(), **result})
     return {**result, "revision": revision}
 
 
@@ -352,7 +357,7 @@ async def discard_job_draft(job_id: str) -> dict[str, Any]:
 async def reveal_job_note(job_id: str) -> dict[str, str]:
     path = _revealable_note_path(_require_job(job_id))
     if not path:
-        raise HTTPException(status_code=409, detail="任务尚未生成最终笔记")
+        raise _http_error(409, msg("note.not_ready"))
     vault = settings.vault_path.resolve()
     resolved = _require_vault_markdown(path, vault)
     return {
@@ -373,10 +378,10 @@ def _revealable_note_path(job: dict[str, Any]) -> str:
     try:
         winner = db.get_job(duplicate_of)
     except KeyError as exc:
-        raise HTTPException(status_code=409, detail="对应的已录入任务不存在") from exc
+        raise _http_error(409, msg("note.duplicate_winner_missing")) from exc
     if winner["status"] == "succeeded" and winner["final_path"]:
         return winner["final_path"]
-    raise HTTPException(status_code=409, detail="该视频尚未完成录入，暂无可打开的笔记")
+    raise _http_error(409, msg("note.duplicate_not_ready"))
 
 
 @app.get("/api/settings/status")
@@ -445,7 +450,7 @@ async def update_note_language(payload: NoteLanguageRequest) -> dict[str, str]:
 @app.post("/api/vault-index/rebuild")
 async def rebuild_vault_index() -> dict[str, Any]:
     if not settings.vault_index_enabled:
-        raise HTTPException(status_code=409, detail="尚未授权建立 Vault 本地索引")
+        raise _http_error(409, msg("vault_index.not_authorized"))
     async with _workspace_sync(422, (OSError, ValueError, sqlite3.Error)):
         count = await asyncio.to_thread(
             VaultIndex(settings.vault_index_path, settings.vault_path).rebuild
@@ -456,7 +461,7 @@ async def rebuild_vault_index() -> dict[str, Any]:
             note_count=count,
             last_sync_at=synced_at,
             index_sync_at=synced_at,
-            last_error="",
+            last_error=None,
             changes=count,
         )
         return {"ok": True, "note_count": count}
@@ -472,7 +477,7 @@ async def reconcile_workspace() -> dict[str, Any]:
             FALLBACK_CATEGORY_PATH,
         )
         if not any(item.path == FALLBACK_CATEGORY_PATH for item in categories):
-            raise CategoryError("待归类目录不存在；请恢复或重新配置工作区")
+            raise CategoryError(msg("workspace.inbox_missing"))
         changes = await asyncio.to_thread(db.reconcile_categories, categories)
         note_count = 0
         if settings.vault_index_enabled:
@@ -488,7 +493,7 @@ async def reconcile_workspace() -> dict[str, Any]:
             last_sync_at=synced_at,
             directory_sync_at=synced_at,
             index_sync_at=synced_at if settings.vault_index_enabled else "",
-            last_error="",
+            last_error=None,
             changes=changes,
         )
         return {
@@ -508,7 +513,7 @@ async def reconcile_workspace() -> dict[str, Any]:
 def _require_vault_markdown(path: str, vault: Path) -> Path:
     resolved = Path(path).resolve()
     if not (resolved.is_file() and resolved.suffix.lower() == ".md" and vault in resolved.parents):
-        raise HTTPException(status_code=409, detail="该笔记已移动或不在当前 Vault 中")
+        raise _http_error(409, msg("vault.note_moved"))
     return resolved
 
 
@@ -518,10 +523,10 @@ def _current_vault() -> Path:
 
 def _require_succeeded_vault_markdown(job: dict[str, Any]) -> Path:
     if job.get("status") != "succeeded":
-        raise HTTPException(status_code=409, detail="只有已成功录入的笔记可以执行此操作")
+        raise _http_error(409, msg("note.only_succeeded"))
     path = str(job.get("final_path") or "").strip()
     if not path:
-        raise HTTPException(status_code=409, detail="任务尚未生成最终笔记")
+        raise _http_error(409, msg("note.not_ready"))
     return _require_vault_markdown(path, _current_vault())
 
 
@@ -575,7 +580,7 @@ def _confirm_and_move(payload: CategoryConfirmationRequest) -> dict[str, Any]:
     if job is not None:
         _require_succeeded_vault_markdown(job)
         if job.get("deleted_at"):
-            raise VaultWriteError("任务记录已删除")
+            raise VaultWriteError(msg("job.deleted"))
         source = writer.movable_note(Path(job["final_path"]))
     # Validate the source before creating any directories.
     created = _confirm_category(payload)

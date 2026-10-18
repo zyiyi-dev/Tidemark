@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 
+from app.messages import MessageValueError, msg
 from app.note_language import NOTE_LANGUAGES
 from app.test_guard import require_isolated_path
 
@@ -113,7 +114,7 @@ class NoteOutputPreferences:
     @staticmethod
     def _validated_language(language: str) -> str:
         if language not in NOTE_LANGUAGES:
-            raise ValueError("笔记语言必须是 zh 或 en")
+            raise MessageValueError(msg("settings.note_language_invalid"))
         return language
 
 

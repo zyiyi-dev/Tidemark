@@ -199,7 +199,7 @@ struct FileCredentialStore: CredentialStoring {
                 contents: data,
                 attributes: [.posixPermissions: 0o600]
             ) else {
-                throw CredentialError.storage("无法写入凭证文件：\(temporary.path)")
+                throw CredentialError.storage(.localized("无法写入凭证文件：{path}", ["path": .verbatim(temporary.path)]))
             }
             if manager.fileExists(atPath: fileURL.path) {
                 _ = try manager.replaceItemAt(fileURL, withItemAt: temporary)
@@ -210,7 +210,7 @@ struct FileCredentialStore: CredentialStoring {
         } catch let error as CredentialError {
             throw error
         } catch {
-            throw CredentialError.storage(error.localizedDescription)
+            throw CredentialError.storage(AppText(error))
         }
     }
 
@@ -309,10 +309,10 @@ enum ModelConfigurationInput {
     }
 }
 
-enum CredentialError: LocalizedError {
+enum CredentialError: AppTextError {
     case invalidAPIKey
     case corruptRecord
-    case storage(String)
+    case storage(AppText)
     case incompleteModelConfiguration
     case invalidModelURL
     case insecureModelURL
@@ -321,11 +321,11 @@ enum CredentialError: LocalizedError {
     case unreadableCredential
     case permissionsNotPrivate
 
-    var errorDescription: String? {
+    var text: AppText {
         switch self {
         case .invalidAPIKey: "API Key 格式无效"
         case .corruptRecord: "本地凭证文件已损坏，请重新填写 API Key"
-        case .storage(let detail): "无法保存凭证：\(detail)"
+        case .storage(let reason): .localized("无法保存凭证：{reason}", ["reason": reason])
         case .incompleteModelConfiguration: "自定义模型须同时填写接口地址、API Key 和模型名"
         case .invalidModelURL: "自定义模型 URL 必须是有效地址，且不能包含账号、查询参数或片段"
         case .insecureModelURL: "远程自定义模型 URL 必须使用 HTTPS；仅本机回环地址可使用 HTTP"

@@ -113,8 +113,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func localizedStatusText() -> String {
         let state = appDelegate?.state
-        let raw = state?.setupIssue?.message ?? state?.banner?.message ?? state?.backend.statusText ?? ""
-        return AppLocalization.text(raw, language: currentLanguage)
+        let text = state?.setupIssue?.message ?? state?.banner?.message ?? state.map { .localized($0.backend.statusText) } ?? ""
+        return text.resolved(currentLanguage)
     }
 
     @objc private func menuShowWorkbench(_ sender: Any?) {

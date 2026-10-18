@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from app import main
 from app.database import Database
+from app.messages import MessageValueError, msg
 from app.pipeline import EventBroker
 from app.vault import FileCollisionError
 from tests.fakes import make_database, seed_job, workspace_manifest
@@ -66,19 +67,19 @@ class ActionManager:
         if job_id == "missing":
             raise KeyError(job_id)
         if job_id == "running":
-            raise ValueError("只有排队任务可取消")
+            raise MessageValueError(msg("job.cancel_started"))
         return {"id": job_id, "status": "cancelled"}
 
     async def cleanup_failed(self, job_id: str):
         if job_id == "success":
-            raise ValueError("成功任务不可手动清理")
+            raise MessageValueError(msg("job.cleanup_only_finished"))
         return {"id": job_id, "details": {"temp_cleaned": True}}
 
     async def draft(self, job_id: str):
         if job_id == "missing":
             raise KeyError(job_id)
         if job_id == "running":
-            raise ValueError("任务当前没有待确认草稿")
+            raise MessageValueError(msg("job.no_draft"))
         return {
             "title": "草稿标题",
             "category": "Java",
@@ -91,17 +92,17 @@ class ActionManager:
         if job_id == "missing":
             raise KeyError(job_id)
         if job_id == "collision":
-            raise FileCollisionError("同名笔记已存在且内容不同")
+            raise FileCollisionError(msg("vault.note_exists_different", path="Java/草稿标题.md"))
         if job_id == "running":
-            raise ValueError("只能确认待写入的草稿")
+            raise MessageValueError(msg("job.commit_only_draft"))
         return {"id": job_id, "status": "succeeded", "title": title, "category": category}
 
     async def discard(self, job_id: str):
         if job_id == "missing":
             raise KeyError(job_id)
         if job_id == "running":
-            raise ValueError("只能放弃待确认草稿")
-        return {"id": job_id, "status": "cancelled", "stage": "已放弃草稿"}
+            raise MessageValueError(msg("job.discard_only_draft"))
+        return {"id": job_id, "status": "cancelled", "stage": msg("stage.draft_discarded").to_dict()}
 
 
 @pytest.mark.asyncio
@@ -134,7 +135,7 @@ async def test_draft_commit_discard_actions_map_expected_errors(monkeypatch) -> 
 
     discarded = await main.discard_job_draft("ready")
     assert discarded["status"] == "cancelled"
-    assert discarded["stage"] == "已放弃草稿"
+    assert discarded["stage"] == msg("stage.draft_discarded").to_dict()
 
     with pytest.raises(HTTPException) as missing:
         await main.get_job_draft("missing")
@@ -147,7 +148,7 @@ async def test_draft_commit_discard_actions_map_expected_errors(monkeypatch) -> 
     with pytest.raises(HTTPException) as collision:
         await main.commit_job_draft("collision")
     assert collision.value.status_code == 409
-    assert "同名笔记" in collision.value.detail
+    assert collision.value.detail["code"] == "vault.note_exists_different"
 
 
 @pytest.mark.asyncio
@@ -335,7 +336,7 @@ def _succeeded_job(database: Database, job_id: str, note, *, author="Alice", vid
     database.update_job(
         job_id,
         status="succeeded",
-        stage="已完成（含质量提示）",
+        stage=msg("stage.succeeded_with_warnings"),
         author=author,
         video_id=video_id,
         final_path=str(note),
@@ -595,7 +596,7 @@ async def test_events_snapshot_drains_pre_snapshot_queue_events(
     iterator = response.body_iterator.__aiter__()
     assert await iterator.__anext__() == 'event: ready\ndata: {"revision": 0}\n\n'
 
-    database.update_job("active", status="downloading", stage="下载中")
+    database.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
     await broker.publish({"type": "job", "job": database.get_job("active")})
 
     remaining = [chunk async for chunk in iterator]
@@ -629,7 +630,7 @@ async def test_events_snapshot_delivers_events_published_after_materialization(
     assert _parse_snapshot_event(await iterator.__anext__())["jobs"][0]["status"] == "queued"
 
     # 快照物化之后发布的终态事件必须按序投递，不能被 drain 丢弃
-    database.update_job("active", status="succeeded", stage="已完成", progress=100)
+    database.update_job("active", status="succeeded", stage=msg("stage.succeeded"), progress=100)
     await broker.publish({"type": "job", "job": database.get_job("active")})
 
     event = _parse_job_event(await iterator.__anext__())
@@ -668,7 +669,7 @@ async def test_events_published_during_snapshot_query_keep_newer_revision(
 
     async def publish_while_listing() -> None:
         assert await asyncio.to_thread(listing_started.wait, 2)
-        database.update_job("active", status="downloading", stage="下载中")
+        database.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
         await broker.publish({"type": "job", "job": database.get_job("active")})
         listing_release.set()
 
@@ -702,10 +703,10 @@ async def post_jobs(monkeypatch, body: dict, result=([{"id": "a"}], [], [])):
 @pytest.mark.parametrize(
     ("body", "status", "detail", "created"),
     [
-        ({"text": "x" * 30001}, 422, "提交内容过长，最多 30000 个字符", []),
-        ({}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
-        ({"text": "   "}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
-        ({"text": "https://[douyin.com"}, 422, "没有找到有效的抖音、YouTube 或 B站公开链接", []),
+        ({"text": "x" * 30001}, 422, msg("submission.too_long", max=30000).to_dict(), []),
+        ({}, 422, msg("submission.no_links").to_dict(), []),
+        ({"text": "   "}, 422, msg("submission.no_links").to_dict(), []),
+        ({"text": "https://[douyin.com"}, 422, msg("submission.no_links").to_dict(), []),
         ({"text": "https://[douyin.com https://v.douyin.com/abc" + " " * 29_950}, 202, None, [["https://v.douyin.com/abc"]]),
     ],
 )
@@ -718,18 +719,22 @@ async def test_create_jobs_validates_text_before_calling_the_manager(monkeypatch
     assert calls == created
 
 
+LOCKED = msg("error.unexpected", detail="database is locked").to_dict()
+
+
 @pytest.mark.asyncio
 async def test_create_jobs_reports_skipped_and_failed_links(monkeypatch) -> None:
-    mixed = ([{"id": "a"}], [{"url": "u", "reason": "r"}], [{"url": "bad", "reason": "x"}])
+    mixed = ([{"id": "a"}], [{"url": "u", "reason": msg("submission.duplicate_links").to_dict()}],
+             [{"url": "bad", "reason": msg("error.unexpected", detail="x").to_dict()}])
     response, _ = await post_jobs(monkeypatch, {"text": "https://v.douyin.com/abc"}, mixed)
     assert response.status_code == 202
     assert {key: response.json()[key] for key in ("jobs", "skipped", "failed")} == dict(zip(("jobs", "skipped", "failed"), mixed))
 
-    response, _ = await post_jobs(monkeypatch, {"text": "https://v.douyin.com/bad"}, ([], [], [{"url": "bad", "reason": "database is locked"}]))
+    response, _ = await post_jobs(monkeypatch, {"text": "https://v.douyin.com/bad"}, ([], [], [{"url": "bad", "reason": LOCKED}]))
     assert response.status_code == 503
     assert response.json() == {
-        "detail": "1 条链接提交失败，未创建新任务；首个错误：database is locked。输入内容已保留，可再次提交。",
-        "jobs": [], "skipped": [], "failed": [{"url": "bad", "reason": "database is locked"}],
+        "detail": msg("submission.all_failed", failed=1, first=msg("error.unexpected", detail="database is locked")).to_dict(),
+        "jobs": [], "skipped": [], "failed": [{"url": "bad", "reason": LOCKED}],
     }
 
 
@@ -766,9 +771,9 @@ class DeleteManager:
         if job_id == "missing":
             raise KeyError(job_id)
         if job_id == "active":
-            raise ValueError("任务正在处理，无法删除")
+            raise MessageValueError(msg("job.delete_processing"))
         if job_id == "needs_action":
-            raise ValueError("需处理的任务请清理临时文件，不能从工作台删除")
+            raise MessageValueError(msg("job.delete_needs_action"))
         self.deleted.append(job_id)
         if job_id == "cancelled":
             return {
@@ -792,17 +797,17 @@ async def test_delete_history_record_maps_expected_errors(monkeypatch) -> None:
     with pytest.raises(HTTPException) as missing:
         await main.delete_history_record("missing")
     assert missing.value.status_code == 404
-    assert missing.value.detail == "任务不存在"
+    assert missing.value.detail == msg("job.not_found").to_dict()
 
     with pytest.raises(HTTPException) as conflict:
         await main.delete_history_record("active")
     assert conflict.value.status_code == 409
-    assert conflict.value.detail == "任务正在处理，无法删除"
+    assert conflict.value.detail == msg("job.delete_processing").to_dict()
 
     with pytest.raises(HTTPException) as failed:
         await main.delete_history_record("needs_action")
     assert failed.value.status_code == 409
-    assert failed.value.detail == "需处理的任务请清理临时文件，不能从工作台删除"
+    assert failed.value.detail == msg("job.delete_needs_action").to_dict()
 
 
 @pytest.mark.asyncio
@@ -869,7 +874,7 @@ async def test_delete_failed_record_cleans_temp_preserves_note_and_hides_record(
     with pytest.raises(HTTPException) as rejected:
         await main.delete_history_record("needs-action")
     assert rejected.value.status_code == 409
-    assert "需处理" in rejected.value.detail
+    assert rejected.value.detail == msg("job.delete_needs_action").to_dict()
     assert not database.get_job("needs-action")["deleted_at"]
 
 
@@ -898,7 +903,7 @@ async def test_unexpected_index_failure_does_not_leave_sync_status_syncing(
     with pytest.raises(TypeError):
         await main.rebuild_vault_index()
     assert main._sync_status["state"] == "failed"
-    assert main._sync_status["last_error"] == "unexpected"
+    assert main._sync_status["last_error"] == msg("error.unexpected", detail="unexpected").to_dict()
 
 
 @pytest.mark.asyncio

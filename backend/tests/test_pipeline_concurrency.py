@@ -5,6 +5,7 @@ import pytest
 
 from app.database import Database
 from app.downloader import DownloadResult
+from app.messages import msg
 from app.models import Analysis, OrganizedNote, Usage, VideoMetadata
 from app.pipeline import STOPPED_MESSAGE, JobManager, StageLimiter
 from tests.fakes import FakeRuntimeCredentials, FakeWriter, fake_transcriber, make_pipeline_job
@@ -157,7 +158,7 @@ async def test_job_waiting_for_download_slot_stays_queued_cancellable_and_stoppa
             while True:
                 for job in jobs:
                     row = manager.db.get_job(job["id"])
-                    if row["status"] == "queued" and row["stage"] == "等待下载":
+                    if row["status"] == "queued" and row["stage"] == msg("stage.waiting_download").to_dict():
                         return row
                 await asyncio.sleep(0.01)
 
@@ -236,19 +237,19 @@ async def test_stop_fails_a_processing_job_and_frees_its_worker_and_slots(tmp_pa
         (stuck,), _skipped, _failed = await manager.create_jobs(["https://v.douyin.com/stuck"])
         await asyncio.wait_for(organizing.wait(), timeout=2)
         (waiting,), _skipped, _failed = await manager.create_jobs(["https://v.douyin.com/waiting"])
-        with pytest.raises(ValueError, match="取消排队"):
+        with pytest.raises(ValueError, match=r"job\.stop_queued"):
             await manager.stop_job(waiting["id"])
         await manager.cancel(waiting["id"])
 
         assert (await manager.stop_job(stuck["id"]))["status"] == "analyzing"
         stopped = await wait_for_status(manager, stuck["id"], "failed")
-        assert stopped["error"] == STOPPED_MESSAGE
+        assert stopped["error"] == STOPPED_MESSAGE.to_dict()
         assert manager.workers and all(not worker.done() for worker in manager.workers)
 
         monkeypatch.setattr("app.pipeline.TranscriptOrganizer", FastOrganizer)
         await manager.retry(stuck["id"])
         await wait_for_status(manager, stuck["id"], "awaiting_confirmation")
-        with pytest.raises(ValueError, match="无需停止"):
+        with pytest.raises(ValueError, match=r"job\.stop_not_processing"):
             await manager.stop_job(stuck["id"])
     finally:
         await manager.stop()

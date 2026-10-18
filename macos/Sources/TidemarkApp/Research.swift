@@ -59,7 +59,7 @@ extension ResearchFinding: Decodable {}
 struct SearchTestResult: Equatable, Sendable {
     var ok: Bool
     var provider: String
-    var message: String
+    var message: AppText
 }
 
 extension SearchTestResult: Decodable {}
@@ -71,7 +71,7 @@ struct ResearchState: Equatable, Sendable {
     var readCount: Int = 0
     var elapsedSeconds: Double = 0
     var currentQuery: String = ""
-    var stopReason: String = ""
+    var stopReason: AppText? = nil
 
     static let empty = ResearchState()
 
@@ -79,7 +79,7 @@ struct ResearchState: Equatable, Sendable {
     var isActiveResearch: Bool { status == "searching" || status == "reading" }
     var hasContent: Bool {
         !provider.isEmpty || !status.isEmpty || searchCount > 0 || readCount > 0
-            || elapsedSeconds > 0 || !currentQuery.isEmpty || !stopReason.isEmpty
+            || elapsedSeconds > 0 || !currentQuery.isEmpty || stopReason != nil
     }
 
     var statusLabel: String {
@@ -96,13 +96,6 @@ struct ResearchState: Equatable, Sendable {
 
     var providerLabel: String {
         SearchProvider(rawValue: provider)?.label ?? provider
-    }
-
-    var stopReasonLabel: String {
-        switch stopReason {
-        case "service_error": "搜索服务失败"
-        default: stopReason
-        }
     }
 }
 
@@ -124,6 +117,6 @@ extension ResearchState: Decodable {
         readCount = try container.decode(.readCount, default: 0)
         elapsedSeconds = try container.decode(.elapsedSeconds, default: 0)
         currentQuery = try container.decode(.currentQuery, default: "")
-        stopReason = try container.decode(.stopReason, default: "")
+        stopReason = try container.decodeIfPresent(AppText.self, forKey: .stopReason)
     }
 }

@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from app import media_tools
+from app.messages import msg
 from app.downloader import DownloadError, DownloadRequest, VideoDownloader
 
 YOUTUBE = "https://www.youtube.com/watch?v=abc"
@@ -196,9 +197,9 @@ def test_a_retry_drops_a_picture_kept_by_an_earlier_attempt(tmp_path: Path, monk
 @pytest.mark.parametrize(
     ("info", "message"),
     [
-        (_info(_type="playlist"), "只支持单个公开视频链接"),
-        (_info(live_status="is_live"), "直播"),
-        (_info(live_status="is_upcoming"), "直播"),
+        (_info(_type="playlist"), r"download\.not_single_video"),
+        (_info(live_status="is_live"), r"download\.live"),
+        (_info(live_status="is_upcoming"), r"download\.live"),
     ],
 )
 def test_playlists_and_unfinished_lives_are_refused_before_download(
@@ -247,21 +248,21 @@ def test_bilibili_short_link_resolves_only_to_bilibili(monkeypatch) -> None:
     assert VideoDownloader._resolve_bilibili_short_link("https://b23.tv/AbC") == (
         "https://www.bilibili.com/video/BV1xx411c7mD?share=1"
     )
-    with pytest.raises(DownloadError, match="没有跳转到 B站"):
+    with pytest.raises(DownloadError, match=r"download\.bilibili_short_link_elsewhere"):
         VideoDownloader._resolve_bilibili_short_link("https://b23.tv/Evil")
 
 
 @pytest.mark.parametrize(
     ("raw", "message"),
     [
-        ("ERROR: [youtube] abc: Sign in to confirm you're not a bot", "平台要求登录验证"),
-        ("ERROR: [youtube] abc: Sign in to confirm your age", "年龄限制"),
-        ("ERROR: [youtube] abc: Video unavailable", "视频不存在、已下架"),
-        ("ERROR: [youtube] abc: Private video", "视频是私密的"),
+        ("ERROR: [youtube] abc: Sign in to confirm you're not a bot", msg("download.sign_in_required")),
+        ("ERROR: [youtube] abc: Sign in to confirm your age", msg("download.age_restricted")),
+        ("ERROR: [youtube] abc: Video unavailable", msg("download.unavailable")),
+        ("ERROR: [youtube] abc: Private video", msg("download.private")),
         ("ERROR: [youtube] abc: Something new happened", "Something new happened"),
     ],
 )
-def test_ytdlp_errors_are_said_in_the_users_terms(tmp_path: Path, monkeypatch, media, raw: str, message: str) -> None:
+def test_ytdlp_errors_are_said_in_the_users_terms(tmp_path: Path, monkeypatch, media, raw: str, message) -> None:
     class FailingYoutubeDL:
         def __init__(self, _options) -> None:
             pass
@@ -278,8 +279,7 @@ def test_ytdlp_errors_are_said_in_the_users_terms(tmp_path: Path, monkeypatch, m
     monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FailingYoutubeDL))
     with pytest.raises(DownloadError) as caught:
         VideoDownloader()._download_sync(YOUTUBE, tmp_path, DownloadRequest())
-    assert str(caught.value).startswith("YouTube下载失败：")
-    assert message in str(caught.value)
+    assert caught.value.message == msg("download.platform_failed", platform=msg("platform.youtube"), reason=message)
 
 
 @pytest.mark.parametrize(
@@ -310,14 +310,14 @@ def test_ytdlp_retries_only_transient_errors(
     if succeeds:
         assert VideoDownloader()._download_sync(YOUTUBE, tmp_path, DownloadRequest()).audio_path is not None
     else:
-        with pytest.raises(DownloadError, match="^YouTube下载失败"):
+        with pytest.raises(DownloadError, match=r"^download\.platform_failed .*platform\.youtube"):
             VideoDownloader()._download_sync(YOUTUBE, tmp_path, DownloadRequest())
     assert state["calls"] == expected_calls
 
 
 def test_unsupported_sites_are_refused_before_any_tool_runs(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(media_tools, "find_media_tool", lambda _name: pytest.fail("不应查找工具"))
-    with pytest.raises(DownloadError, match="只支持抖音、YouTube 和 B站"):
+    with pytest.raises(DownloadError, match=r"download\.unsupported_link"):
         VideoDownloader()._download_sync("https://vimeo.com/1", tmp_path, DownloadRequest())
 
 

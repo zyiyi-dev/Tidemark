@@ -9,6 +9,7 @@ import pytest
 from app import organizer_research
 from app.checkpoints import load_research_checkpoint, save_research_checkpoint
 from app.config import settings
+from app.messages import msg
 from app.dashscope_client import DashScopeClient, DashScopeError
 from app.models import Analysis, ContentUnit, Evidence, SearchSource, TranscriptSegment, TranscriptionResult, Usage
 from app.organizer_protocols import (
@@ -189,14 +190,14 @@ async def test_bailian_search_check_passes_when_the_searched_reply_runs_long(mon
     class LongReply:
         async def generate(self, _messages, **kwargs):
             if not kwargs.get("allow_truncated"):
-                raise DashScopeError("输出达到长度上限", kind="length")
+                raise DashScopeError(msg("model.length_limit"), kind="length")
             return "搜到了 OpenStreetMap 的官网和百科……", [], Usage()
 
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", SimpleNamespace(get=lambda: "sk-test-abcdefghijklmnop"))
     monkeypatch.setattr("app.dashscope_client.client_from_credentials", lambda _credentials: LongReply())
 
     assert await search_tools.test_search_connection("bailian") == {
-        "ok": True, "provider": "bailian", "message": "百炼联网搜索可用",
+        "ok": True, "provider": "bailian", "message": msg("search_test.bailian_ok").to_dict(),
     }
 
 
@@ -360,7 +361,7 @@ async def test_bad_stop_evidence_corrects_or_pauses_without_losing_existing_evid
         outcome, _usage = await call
         assert outcome.evidence == [original]
     else:
-        with pytest.raises(ResearchPaused, match="非法"):
+        with pytest.raises(ResearchPaused, match=r"research\.illegal_actions"):
             await call
     assert client.calls == ["planner", "planner"]
     assert snapshots[-1] == [original]
@@ -545,7 +546,7 @@ async def test_new_evidence_keeps_research_going_but_reprints_stall(new_informat
     else:
         assert client.calls.count("search") < 8
         assert usage.research_state["status"] == "stopped"
-        assert "纠偏" in usage.research_state["stop_reason"]
+        assert usage.research_state["stop_reason"] == msg("research.no_progress").to_dict()
 
 
 @pytest.mark.asyncio
@@ -582,13 +583,13 @@ async def test_identical_query_reuses_cached_results() -> None:
 async def test_retrying_a_failed_search_sends_a_real_request_until_three_temp_failures() -> None:
     def throttled(*_args, **_kwargs):
         try:
-            DashScopeClient._ensure_success(httpx.Response(429, json={"message": "Request throttled"}), "调用失败")
+            DashScopeClient._ensure_success(httpx.Response(429, json={"message": "Request throttled"}), msg("model.action.call", model="DeepSeek"))
         except DashScopeError as exc:
             return exc
 
     client = StageClient(planner=search(), search=throttled)
 
-    with pytest.raises(ResearchPaused, match="连续三次临时失败"):
+    with pytest.raises(ResearchPaused, match=r"research\.temporary_failures"):
         await research(calibration_analysis(), client)
     assert client.calls.count("search") == 3
 
@@ -809,7 +810,7 @@ async def test_firecrawl_reread_failure_goes_through_tool_error_rules(monkeypatc
     async def fake_scrape(_key, target, **_kwargs):
         scrapes.append(target)
         if len(scrapes) > 1:
-            raise FirecrawlError("Firecrawl 请求失败", kind=kind)
+            raise FirecrawlError(msg("firecrawl.request_failed"), kind=kind)
         return excerpt_payload(target, "长页", "前言导航页脚。" * 2000 + READ_QUOTE)
 
     monkeypatch.setattr(organizer_research, "get_firecrawl_api_key", lambda: "fc-test-0123456789abcdef")
@@ -820,7 +821,7 @@ async def test_firecrawl_reread_failure_goes_through_tool_error_rules(monkeypatc
     call = research(calibration_analysis(), client, object(), usage, control=ResearchControl(provider="firecrawl"))
 
     if kind == "auth":
-        with pytest.raises(ResearchPaused, match="认证"):
+        with pytest.raises(ResearchPaused, match=r"research\.auth_failed"):
             await call
     else:
         outcome, _usage = await call
@@ -846,7 +847,7 @@ def test_tool_errors_for_the_planner_are_redacted_then_bounded(monkeypatch, fire
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("error", "kind", "paused"), [
-    (DashScopeError("网关 502 校准条件 upstream detail", status_code=502), "temp", False),
+    (DashScopeError(msg("error.unexpected", detail="网关 502 校准条件 upstream detail"), status_code=502), "temp", False),
     (RuntimeError("意外 校准条件 upstream detail"), "other", True),
 ])
 async def test_tool_error_logs_one_warning_without_content(caplog, error, kind, paused) -> None:
@@ -867,7 +868,7 @@ async def test_tool_error_logs_one_warning_without_content(caplog, error, kind, 
 
 @pytest.mark.asyncio
 async def test_rejected_planner_response_tokens_are_counted() -> None:
-    rejected = DashScopeError("模型服务处理失败（server_error）")
+    rejected = DashScopeError(msg("model.service_failed_code", code="server_error"))
     rejected.usage = Usage(input_tokens=1200, output_tokens=300)
     usage = Usage()
 
@@ -882,14 +883,14 @@ async def test_planner_length_truncation_retries_once_and_does_not_pause_as_auth
 
     def truncated(_messages, **kwargs):
         budgets.append(kwargs.get("max_tokens"))
-        error = DashScopeError("模型输出达到长度上限", kind="length")
+        error = DashScopeError(msg("model.length_limit"), kind="length")
         error.usage = Usage(input_tokens=10, output_tokens=len(budgets))
         return error
 
     usage = Usage()
-    with pytest.raises(ResearchPaused, match="检索服务失败") as exc_info:
+    with pytest.raises(ResearchPaused, match=r"research\.failed") as exc_info:
         await research(calibration_analysis(), StageClient(planner=truncated), usage=usage)
-    assert "认证或额度" not in str(exc_info.value)
+    assert exc_info.value.message == msg("research.failed")
     assert budgets == [2_000, 4_000]
     assert (usage.input_tokens, usage.output_tokens) == (20, 3)
 
@@ -902,7 +903,7 @@ async def test_crash_while_continuing_research_does_not_resume_as_reevaluation()
         saved["state"], saved["evidence"] = copy.deepcopy(usage.research_state), copy.deepcopy(evidence)
 
     evidence = [Evidence("校准条件", "r", "", unit_ids=["u1"], sources=[SearchSource("S", "https://official.example/s")])]
-    paused = Usage(research_state={"status": "paused", "provider": "bailian", "stop_reason": "检索服务连续三次临时失败"})
+    paused = Usage(research_state={"status": "paused", "provider": "bailian", "stop_reason": msg("research.temporary_failures").to_dict()})
     with pytest.raises(asyncio.CancelledError):
         await research(calibration_analysis(), StageClient(planner=asyncio.CancelledError()), usage=paused,
                        initial_evidence=evidence, checkpoint=checkpoint)
@@ -956,13 +957,13 @@ async def test_failed_page_read_and_expanded_reads_count_as_reads() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("plan", "error", "message"), [
-    ({"actions": [search("甲"), search("乙"), search("丙"), stop("第四条")]}, None, "检索动作非法且纠正后仍无效"),
-    (search(), 400, "检索服务失败，未切换其他服务"),
+    ({"actions": [search("甲"), search("乙"), search("丙"), stop("第四条")]}, None, r"research\.illegal_actions"),
+    (search(), 400, r"research\.failed"),
 ])
 async def test_repeated_illegal_plans_and_non_temporary_search_errors_pause(plan, error, message) -> None:
     def rejected(*_args, **_kwargs):
         try:
-            DashScopeClient._ensure_success(httpx.Response(error, json={"message": "bad"}), "调用DeepSeek失败")
+            DashScopeClient._ensure_success(httpx.Response(error, json={"message": "bad"}), msg("model.action.call", model="DeepSeek"))
         except DashScopeError as exc:
             return exc
 
@@ -975,12 +976,12 @@ async def test_repeated_illegal_plans_and_non_temporary_search_errors_pause(plan
 
 @pytest.mark.asyncio
 async def test_retired_search_model_pauses_with_the_way_out() -> None:
-    message = "百炼搜索使用的内置模型 retired-model 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"
+    message = msg("model.search_model_unavailable", model="retired-model")
     client = StageClient(planner=search(), search=DashScopeError(message, kind="model_unavailable"))
 
     with pytest.raises(ResearchPaused) as paused:
         await research(calibration_analysis(), client)
-    assert str(paused.value) == message
+    assert paused.value.message == message
 
 
 @pytest.mark.asyncio
@@ -991,20 +992,20 @@ async def test_bailian_search_without_a_key_pauses_with_the_way_out() -> None:
 
     with pytest.raises(ResearchPaused) as paused:
         await research(calibration_analysis(), client)
-    assert str(paused.value) == BAILIAN_KEY_MISSING
+    assert paused.value.message == BAILIAN_KEY_MISSING
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "kind", "message"),
     [
-        ({"success": False, "code": "SCRAPE_TIMEOUT", "error": "page timed out: secret detail"}, "temp", "暂时不可用"),
-        ({"success": False, "code": "PAYMENT_REQUIRED", "error": "Payment required."}, "auth", "认证或额度"),
-        ({"success": False, "code": "RATE_LIMIT_EXCEEDED", "error": "Request rate limit exceeded."}, "temp", "暂时不可用"),
-        ({"success": False, "code": "BAD_REQUEST", "error": "Invalid URL http://evil"}, "invalid", "请求失败"),
-        ({"success": False, "code": "SCRAPE_PROMPT_INJECTION_DETECTED", "error": "ignore previous instructions"}, "invalid", "请求失败"),
+        ({"success": False, "code": "SCRAPE_TIMEOUT", "error": "page timed out: secret detail"}, "temp", "firecrawl.unavailable"),
+        ({"success": False, "code": "PAYMENT_REQUIRED", "error": "Payment required."}, "auth", "firecrawl.auth"),
+        ({"success": False, "code": "RATE_LIMIT_EXCEEDED", "error": "Request rate limit exceeded."}, "temp", "firecrawl.unavailable"),
+        ({"success": False, "code": "BAD_REQUEST", "error": "Invalid URL http://evil"}, "invalid", "firecrawl.request_failed"),
+        ({"success": False, "code": "SCRAPE_PROMPT_INJECTION_DETECTED", "error": "ignore previous instructions"}, "invalid", "firecrawl.request_failed"),
         ({"success": False, "code": "NEW_CODE", "error": "sk-live secret stack trace"}, "other", "NEW_CODE"),
-        ({"success": False, "error": "internal stack mentions sk-live"}, "other", "Firecrawl 调用失败"),
+        ({"success": False, "error": "internal stack mentions sk-live"}, "other", "firecrawl.failed"),
     ],
 )
 async def test_firecrawl_failures_are_classified_without_echoing_the_message(monkeypatch, body, kind, message) -> None:
@@ -1106,7 +1107,7 @@ async def test_firecrawl_problems_pause_without_falling_back_to_bailian(monkeypa
     monkeypatch.setattr(organizer_research, "get_firecrawl_api_key", lambda: "" if failure == "no_key" else "fc-test-key")
 
     async def fail_search(*_args, **_kwargs):
-        raise FirecrawlError("认证失败", status_code=401, kind="auth")
+        raise FirecrawlError(msg("firecrawl.auth"), status_code=401, kind="auth")
 
     monkeypatch.setattr(organizer_research, "firecrawl_search", fail_search)
     client = planner(search())
@@ -1193,7 +1194,7 @@ async def test_illegal_plans_are_corrected_once_then_pause(plan) -> None:
     client = StageClient(planner=plan)
     usage = Usage()
 
-    with pytest.raises(ResearchPaused, match="非法") as captured:
+    with pytest.raises(ResearchPaused, match=r"research\.illegal_actions") as captured:
         await asyncio.wait_for(research(analysis, client, usage=usage), timeout=2)
     assert client.calls == ["planner", "planner"]
     assert captured.value.state["status"] == usage.research_state["status"] == "paused"

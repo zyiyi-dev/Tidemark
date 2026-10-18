@@ -12,7 +12,7 @@ struct SettingsView: View {
     @State private var page: SettingsPage = .api
     @State private var savePhase: PrimaryActionPhase = .idle
     @State private var testingProvider: SearchProvider?
-    @State private var message = ""
+    @State private var message: AppText = ""
     @State private var messageIsError = true
 
     init(initialPage: SettingsPage = .api) {
@@ -145,7 +145,7 @@ private struct SettingsAPIPage: View {
     @State private var searchTestResult: SearchTestResult?
     @Binding var savePhase: PrimaryActionPhase
     @Binding var testingProvider: SearchProvider?
-    @Binding var message: String
+    @Binding var message: AppText
     @Binding var messageIsError: Bool
 
     var body: some View {
@@ -248,7 +248,7 @@ private struct SettingsAPIPage: View {
             .disabled(testingProvider != nil || savePhase != .idle || searchChangeNote != nil)
             .help((searchChangeNote == nil ? "用已保存的配置试搜一次" : "测试只使用已保存的配置，请先保存").localizedDisplay(for: appLanguage))
             if let result = searchTestResult {
-                InkLabel(searchTestSummary(result).localizedDisplay(for: appLanguage), kind: result.ok ? .success : .problem)
+                InkLabel(searchTestSummary(result).resolved(appLanguage), kind: result.ok ? .success : .problem)
                     .feedbackStyle(isError: !result.ok)
             }
         } header: {
@@ -275,7 +275,7 @@ private struct SettingsAPIPage: View {
                 .disabled(savePhase != .idle)
             }
             if !message.isEmpty {
-                InkLabel(message.localizedDisplay(for: appLanguage), kind: messageIsError ? .problem : .success)
+                InkLabel(message.resolved(appLanguage), kind: messageIsError ? .problem : .success)
                     .feedbackStyle(isError: messageIsError)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(Theme.insertFromAbove(reduceMotion, offset: Theme.messageOffset))
@@ -319,11 +319,9 @@ private struct SettingsAPIPage: View {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func searchTestSummary(_ result: SearchTestResult) -> String {
-        let name = SearchProvider(rawValue: result.provider)?.label ?? result.provider
-        let status = result.ok ? "可用" : "失败"
-        if result.message.isEmpty { return "\(name) \(status)" }
-        return "\(name) \(status)：\(result.message)"
+    private func searchTestSummary(_ result: SearchTestResult) -> AppText {
+        let name = SearchProvider(rawValue: result.provider).map { AppText.localized($0.label) } ?? .verbatim(result.provider)
+        return .localized(result.ok ? "{provider} 可用：{message}" : "{provider} 失败：{message}", ["provider": name, "message": result.message])
     }
 
     private func testSearch() async {
@@ -349,7 +347,7 @@ private struct SettingsAPIPage: View {
                 clearFirecrawlAPIKey: searchProvider == .bailian
             )
         } catch {
-            state.show(error.localizedDescription)
+            state.show(AppText(error))
             success = false
         }
         if success {
@@ -380,9 +378,9 @@ private struct SettingsAPIPage: View {
         do {
             stored = try state.storedCredentials()
         } catch {
-            message = error.localizedDescription
+            message = AppText(error)
             messageIsError = true
-            state.show(error.localizedDescription)
+            state.show(AppText(error))
             return
         }
         guard let stored else {
@@ -529,7 +527,7 @@ private struct SettingsGeneralPage: View {
                 missingKeyNote("视频理解要用阿里云百炼 API Key，请在「API 配置」填写。")
             }
             if let model = state.health?.visionModel {
-                Text("视觉模型：\(model)".localizedDisplay(for: appLanguage))
+                Text("视觉模型：{model}".localizedDisplay(for: appLanguage, ["model": .verbatim(model)]))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -615,9 +613,9 @@ private struct SettingsGeneralPage: View {
         stateBinding({ state.videoUnderstandingEnabled }, update: { await state.updateVideoUnderstandingEnabled($0) })
     }
 
-    private var solidnessValueLabel: String { "\(percent(solidness))% 实色" }
+    private var solidnessValueLabel: AppText { .localized("{percent}% 实色", ["percent": .number(percent(solidness))]) }
 
-    private var blurValueLabel: String { "\(percent(blur))% 模糊" }
+    private var blurValueLabel: AppText { .localized("{percent}% 模糊", ["percent": .number(percent(blur))]) }
 
     private func percent(_ fraction: Double) -> Int {
         Int((min(max(fraction, 0), 1) * 100).rounded())
@@ -746,23 +744,25 @@ private struct SettingsWorkspacePage: View {
                             InkLabel("当前".localizedDisplay(for: appLanguage), kind: .success, size: 12)
                                 .font(.caption).foregroundStyle(Theme.positive)
                             if let sync = state.health?.vaultSync {
-                                Text("已索引 \(sync.noteCount) 篇 · 上次变化 \(sync.changes) 项".localizedDisplay(for: appLanguage))
+                                Text("已索引 {notes} 篇 · 上次变化 {changes} 项".localizedDisplay(
+                                    for: appLanguage, ["notes": .number(sync.noteCount), "changes": .number(sync.changes)]
+                                ))
                                     .font(.caption2).foregroundStyle(.secondary)
                                 if let directorySyncAt = sync.directorySyncAt,
                                    !directorySyncAt.isEmpty {
-                                    Text("目录同步 \(directorySyncAt)".localizedDisplay(for: appLanguage))
+                                    Text("目录同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(directorySyncAt)]))
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 if let indexSyncAt = sync.indexSyncAt,
                                    !indexSyncAt.isEmpty {
-                                    Text("索引同步 \(indexSyncAt)".localizedDisplay(for: appLanguage))
+                                    Text("索引同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(indexSyncAt)]))
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
-                                if !sync.lastError.isEmpty {
-                                    InkLabel(sync.lastError, kind: .problem, size: 11).font(.caption2).foregroundStyle(Theme.warning)
+                                if let lastError = sync.lastError {
+                                    InkLabel(lastError.resolved(appLanguage), kind: .problem, size: 11).font(.caption2).foregroundStyle(Theme.warning)
                                 }
                             } else if let date = profile.lastSyncAt {
-                                Text("最近同步 \(date)".localizedDisplay(for: appLanguage)).font(.caption2).foregroundStyle(.secondary)
+                                Text("最近同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(date)])).font(.caption2).foregroundStyle(.secondary)
                             }
                         }
                     } else {
@@ -836,7 +836,7 @@ private struct SettingsSectionTitle: View {
 private struct WindowBackdropSliderRow: View {
     let title: String
     @Binding var value: Double
-    let valueLabel: String
+    let valueLabel: AppText
     let minimumLabel: String
     let maximumLabel: String
     @Environment(\.appLanguage) private var appLanguage
@@ -852,7 +852,7 @@ private struct WindowBackdropSliderRow: View {
             Slider(value: $value, in: 0...1)
                 .labelsHidden()
                 .accessibilityLabel(title.localizedDisplay(for: appLanguage))
-                .accessibilityValue(valueLabel.localizedDisplay(for: appLanguage))
+                .accessibilityValue(valueLabel.resolved(appLanguage))
             HStack {
                 Text(minimumLabel.localizedDisplay(for: appLanguage))
                 Spacer()
@@ -883,11 +883,11 @@ private extension TranscriptionEngine {
     }
 }
 
-private struct ModelSettingsError: LocalizedError {
+private struct ModelSettingsError: AppTextError {
     let role: String
     let underlying: Error
 
-    var errorDescription: String? {
-        "\(role)：\(underlying.localizedDescription)"
+    var text: AppText {
+        .localized("{role}：{reason}", ["role": .localized(role), "reason": AppText(underlying)])
     }
 }

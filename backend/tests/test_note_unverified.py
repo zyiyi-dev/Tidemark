@@ -1,5 +1,6 @@
 import pytest
 
+from app.messages import msg
 from app.note_format import NoteFormatter
 from app.note_markdown import mermaid_errors
 from app.note_unverified import apply_unverified_callouts, is_covered
@@ -243,9 +244,9 @@ def test_four_supplements_and_two_other_callouts_pass() -> None:
 
 def test_fifth_supplement_and_third_other_callout_fail() -> None:
     errors = NoteFormatter.validate_markdown(note(tips(5)), language="zh")
-    assert "补充 Callout 最多四个" in errors
+    assert msg("note.tip_callouts") in errors
     others = "\n\n".join(f"> [!note] 注意{index}\n> 内容。" for index in range(3))
-    assert "非摘要 Callout 最多两个" in NoteFormatter.validate_markdown(note(others), language="zh")
+    assert msg("note.other_callouts") in NoteFormatter.validate_markdown(note(others), language="zh")
 
 
 def test_extra_supplements_are_downgraded_instead_of_failing() -> None:
@@ -274,23 +275,21 @@ def test_three_valid_mermaid_diagrams_pass() -> None:
 
 def test_fourth_mermaid_diagram_fails() -> None:
     body = "\n\n".join(mermaid("graph LR\n  A --> B") for _ in range(4))
-    assert "Mermaid 最多三张" in NoteFormatter.validate_markdown(note(body), language="zh")
+    assert msg("note.mermaid_count") in NoteFormatter.validate_markdown(note(body), language="zh")
 
 
 @pytest.mark.parametrize(
-    "block,fragment",
+    "block,code",
     [
-        ("```mermaid\nflowchart TD\n  A --> B", "没有闭合"),
-        ("```mermaid\n\n```", "是空的"),
-        ("```mermaid\nflowchart TD\n```", "只有图类型"),
-        ("```mermaid\nA --> B\n```", "第一行必须是图类型"),
-        ("```mermaid\nflowchart TD\n  A[开始(准备)] --> B\n```", "必须用双引号包住"),
+        ("```mermaid\nflowchart TD\n  A --> B", "note.mermaid_unclosed"),
+        ("```mermaid\n\n```", "note.mermaid_empty"),
+        ("```mermaid\nflowchart TD\n```", "note.mermaid_no_nodes"),
+        ("```mermaid\nA --> B\n```", "note.mermaid_type"),
+        ("```mermaid\nflowchart TD\n  A[开始(准备)] --> B\n```", "note.mermaid_parentheses"),
     ],
 )
-def test_mermaid_syntax_errors_tell_the_model_what_to_fix(block: str, fragment: str) -> None:
-    errors = mermaid_errors(note(block))
-    assert len(errors) == 1 and fragment in errors[0]
-    assert errors[0].startswith("Mermaid 图")
+def test_mermaid_syntax_errors_tell_the_model_what_to_fix(block: str, code: str) -> None:
+    assert mermaid_errors(note(block)) == [msg(code)]
 
 
 def test_parentheses_outside_flowcharts_and_in_other_fences_are_allowed() -> None:

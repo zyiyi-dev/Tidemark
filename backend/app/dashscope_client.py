@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from app.config import settings
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import (
     SearchSource,
     TranscriptSegment,
@@ -23,17 +24,20 @@ from app.models import (
 from app.runtime_credentials import ModelConfig, RuntimeCredentialStore
 
 
-class DashScopeError(RuntimeError):
+class DashScopeError(MessageRuntimeError):
     def __init__(
         self,
-        message: str,
+        message: Message,
         *,
         usage: Usage | None = None,
         kind: str = "",
         status_code: int | None = None,
         retryable: bool = False,
+        detail: str = "",
     ) -> None:
         super().__init__(message)
+        # The provider's own error text (secrets replaced), for callers that read its numbers or wording.
+        self.detail = detail
         # Tokens a rejected but billed response consumed; callers add them to the job.
         self.usage = usage
         # "length" is an output-limit stop; "model_unavailable" means Bailian no longer
@@ -61,13 +65,10 @@ _ASR_LANGUAGES = frozenset(
 )
 
 
-BAILIAN_KEY_MISSING = (
-    "没有阿里云百炼 API Key，这一步无法调用百炼。请在「设置 → API 配置」填写，"
-    "或在设置中改用本机转写、自定义整理模型、Firecrawl，或关闭视频理解。"
-)
-_LENGTH_LIMIT = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
-_CONTEXT_LIMIT = "输入与输出超出模型上下文窗口，内容不完整；请使用较短视频后重试"
-_INVALID_RESPONSE = "模型响应格式无效"
+BAILIAN_KEY_MISSING = msg("model.bailian_key_missing")
+_LENGTH_LIMIT = msg("model.length_limit")
+_CONTEXT_LIMIT = msg("model.context_limit")
+_INVALID_RESPONSE = msg("model.invalid_response")
 # Stop reasons across DashScope/Chat Completions (length, content_filter),
 # Anthropic (max_tokens, refusal, model_context_window_exceeded), Responses
 # incomplete_details (max_output_tokens, content_filter) and Gemini
@@ -264,7 +265,7 @@ class DashScopeClient:
                 headers={**self.auth_headers, "Content-Type": "application/json"},
                 params={"action": "getPolicy", "model": model},
             )
-            self._ensure_success(response, "获取临时上传凭证失败", secrets=(self.api_key,))
+            self._ensure_success(response, msg("model.action.upload_policy"), secrets=(self.api_key,))
             policy = response.json().get("data") or {}
             required = {
                 "upload_dir",
@@ -276,7 +277,7 @@ class DashScopeClient:
                 "upload_host",
             }
             if not required.issubset(policy):
-                raise DashScopeError("临时上传凭证字段不完整")
+                raise DashScopeError(msg("model.upload_policy_incomplete"))
             key = f"{policy['upload_dir']}/{file_path.name}"
             fields = {
                 "OSSAccessKeyId": (None, policy["oss_access_key_id"]),
@@ -289,7 +290,7 @@ class DashScopeClient:
             }
             files = {**fields, "file": (file_path.name, content, "audio/mpeg")}
             uploaded = await client.post(policy["upload_host"], files=files)
-            self._ensure_success(uploaded, "上传音频到阿里云百炼临时存储失败", secrets=(self.api_key,))
+            self._ensure_success(uploaded, msg("model.action.upload_audio"), secrets=(self.api_key,))
         return f"oss://{key}"
 
     async def transcribe(
@@ -319,19 +320,19 @@ class DashScopeClient:
                     ),
                     retryable=_unaccepted_http_status,
                 )
-                self._ensure_success(response, "提交语音转写任务失败", secrets=(self.api_key,))
+                self._ensure_success(response, msg("model.action.submit_transcription"), secrets=(self.api_key,))
                 task_id = ((response.json().get("output") or {}).get("task_id"))
                 if not task_id:
-                    raise DashScopeError("转写任务未返回 task_id")
+                    raise DashScopeError(msg("model.transcription_no_task_id"))
                 if progress:
                     await progress(0, "SUBMITTED", str(task_id))
             result = await self._poll_task(client, str(task_id), progress=progress)
             output = result.get("output") or {}
             transcription_url = ((output.get("result") or {}).get("transcription_url"))
             if not transcription_url:
-                raise DashScopeError("转写任务成功但未返回 transcription_url")
+                raise DashScopeError(msg("model.transcription_no_url"))
             transcript_response = await client.get(transcription_url, timeout=60)
-            self._ensure_success(transcript_response, "下载转写结果失败", secrets=(self.api_key,))
+            self._ensure_success(transcript_response, msg("model.action.download_transcript"), secrets=(self.api_key,))
             transcript_json = transcript_response.json()
         transcription = self._parse_transcription_result(transcript_json)
         seconds = int(((result.get("usage") or {}).get("seconds")) or 0)
@@ -362,7 +363,7 @@ class DashScopeClient:
             if str(item.get("text") or "").strip()
         )
         if not text:
-            raise DashScopeError("转写结果为空")
+            raise DashScopeError(msg("model.transcription_empty"))
         segments: list[TranscriptSegment] = []
         for transcript in transcripts:
             transcript_language = str(transcript.get("language") or "").strip()
@@ -396,7 +397,7 @@ class DashScopeClient:
                     headers={**self.auth_headers, "Content-Type": "application/json"},
                 )
             )
-            self._ensure_success(response, "查询转写任务失败", secrets=(self.api_key,))
+            self._ensure_success(response, msg("model.action.poll_transcription"), secrets=(self.api_key,))
             try:
                 data = response.json()
             except ValueError:
@@ -412,13 +413,13 @@ class DashScopeClient:
                     if progress:
                         await progress(int(loop.time() - started), status, "")
                     message = str(output.get("message") or output.get("code") or status)
-                    raise DashScopeError(f"转写任务失败：{message[:240]}")
+                    raise DashScopeError(msg("model.transcription_failed", detail=message[:240]))
                 invalid = status not in _ASR_ACTIVE_STATUSES
             if invalid:
                 # A missing or unknown status is one bad poll, not a failed task.
                 invalid_streak += 1
                 if invalid_streak >= _ASR_INVALID_STATUS_LIMIT:
-                    raise DashScopeError("转写任务状态响应无效")
+                    raise DashScopeError(msg("model.transcription_status_invalid"))
             else:
                 invalid_streak = 0
                 elapsed = int(loop.time() - started)
@@ -428,7 +429,7 @@ class DashScopeClient:
             elapsed = int(loop.time() - started)
             await asyncio.sleep(min(2 + elapsed // 60, 8))
         raise DashScopeError(
-            f"转写任务等待超过 {settings.asr_poll_timeout_seconds // 60} 分钟，请稍后重试"
+            msg("model.transcription_timeout", minutes=settings.asr_poll_timeout_seconds // 60)
         )
 
     async def generate(
@@ -471,19 +472,17 @@ class DashScopeClient:
                 payload,
                 attempts=1 if enable_search else self._generation_attempts,
                 secret=self.api_key,
-                label="DeepSeek",
+                label=msg("model.label.deepseek"),
                 stream=not enable_search,
             )
         except DashScopeError as exc:
             # Bailian answers a retired or unknown model name with "Model not exist."
-            if "model not exist" not in str(exc).casefold():
+            if "model not exist" not in exc.detail.casefold():
                 raise
             name = payload["model"]
             # No status code: a retry with other parameters cannot bring the model back.
             raise DashScopeError(
-                f"百炼搜索使用的内置模型 {name} 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"
-                if enable_search
-                else f"内置整理模型 {name} 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。",
+                msg("model.search_model_unavailable" if enable_search else "model.organizer_model_unavailable", model=name),
                 kind="model_unavailable",
             ) from exc
         return self._checked_generation(
@@ -511,13 +510,13 @@ class DashScopeClient:
                 payload,
                 attempts=self._generation_attempts,
                 secret=self.api_key,
-                label="画面理解模型",
+                label=msg("model.label.vision"),
             )
         except DashScopeError as exc:
-            if "model not exist" not in str(exc).casefold():
+            if "model not exist" not in exc.detail.casefold():
                 raise
             raise DashScopeError(
-                f"内置画面理解模型 {settings.vision_model} 已不可用。请在设置中关闭视频理解，或更新 Tidemark。",
+                msg("model.vision_model_unavailable", model=settings.vision_model),
                 kind="model_unavailable",
             ) from exc
         text, _sources, usage = self._checked_generation(
@@ -624,7 +623,7 @@ class DashScopeClient:
             if max_tokens is not None:
                 payload["generationConfig"] = {"maxOutputTokens": max_tokens}
         else:
-            raise DashScopeError("不支持的自定义模型请求格式")
+            raise DashScopeError(msg("model.custom_format_unsupported"))
         response = await self._post_generation(
             self._custom_endpoint(config.base_url, path),
             headers,
@@ -653,7 +652,7 @@ class DashScopeClient:
         *,
         attempts: int,
         secret: str,
-        label: str = "自定义模型",
+        label: Message = msg("model.label.custom"),
         stream: bool = False,
     ) -> httpx.Response:
         client = _generation_http_client()
@@ -676,20 +675,20 @@ class DashScopeClient:
                 # The request never reached the server, so nothing was billed.
                 if transport_attempt + 1 >= attempts:
                     raise DashScopeError(
-                        f"调用{label}时网络连接中断，已尝试 {attempts} 次：{exc.__class__.__name__}"
+                        msg("model.network_retries", model=label, attempts=attempts, error=exc.__class__.__name__)
                     ) from exc
                 await asyncio.sleep(0.5 * (2**transport_attempt))
                 transport_attempt += 1
                 continue
             except httpx.TransportError as exc:
                 # The model may already be generating and billing; the user retries by hand.
-                raise DashScopeError(f"调用{label}时网络连接中断：{exc.__class__.__name__}") from exc
+                raise DashScopeError(msg("model.network", model=label, error=exc.__class__.__name__)) from exc
             waited = await _status_retry_delay(response, status_retries, budget)
             if waited is None:
                 break
             budget -= waited
             status_retries += 1
-        self._ensure_success(response, f"调用{label}失败", secrets=(secret,))
+        self._ensure_success(response, msg("model.action.call", model=label), secrets=(secret,))
         return response
 
     @classmethod
@@ -739,11 +738,11 @@ class DashScopeClient:
         if data.get("status") == "failed":
             error = data.get("error")
             code = cls._reason_code(error.get("code") if isinstance(error, dict) else "")
-            raise DashScopeError(f"模型服务处理失败（{code}）" if code else "模型服务处理失败")
+            raise DashScopeError(msg("model.service_failed_code", code=code) if code else msg("model.service_failed"))
         feedback = data.get("promptFeedback")
         blocked = cls._reason_code(feedback.get("blockReason") if isinstance(feedback, dict) else "")
         if blocked and blocked != "BLOCK_REASON_UNSPECIFIED":
-            raise DashScopeError(f"模型服务按内容安全策略拒绝了本次请求（{blocked}）")
+            raise DashScopeError(msg("model.request_blocked", reason=blocked))
         output = data.get("output")
         choices = (output.get("choices") if isinstance(output, dict) else data.get("choices")) or []
         reasons = [item.get("finish_reason") for item in choices if isinstance(item, dict)]
@@ -760,15 +759,17 @@ class DashScopeClient:
             raise DashScopeError(_CONTEXT_LIMIT)
         filtered = next((reason for reason in reasons if reason in _FILTER_REASONS), None)
         if filtered:
-            raise DashScopeError(f"模型服务按内容安全策略中止了输出（{filtered}），内容不完整")
+            raise DashScopeError(msg("model.output_filtered", reason=filtered))
         if incomplete and not truncated:
             reason = cls._reason_code(reasons[-1])
-            raise DashScopeError(f"模型输出提前结束，内容不完整（{reason}）" if reason else "模型输出提前结束，内容不完整")
+            raise DashScopeError(
+                msg("model.output_incomplete_reason", reason=reason) if reason else msg("model.output_incomplete")
+            )
 
     @staticmethod
     def _choice_text(choices: list[dict[str, Any]]) -> str:
         if not choices:
-            raise DashScopeError("自定义模型未返回文本")
+            raise DashScopeError(msg("model.no_text"))
         content = (choices[0].get("message") or {}).get("content")
         if isinstance(content, list):
             content = "".join(
@@ -776,14 +777,14 @@ class DashScopeClient:
             )
         text = str(content or "").strip()
         if not text:
-            raise DashScopeError("自定义模型返回了空文本")
+            raise DashScopeError(msg("model.empty_text"))
         return text
 
     @staticmethod
     def _required_text(parts: Iterable[str]) -> str:
         text = "".join(parts).strip()
         if not text:
-            raise DashScopeError("自定义模型未返回文本")
+            raise DashScopeError(msg("model.no_text"))
         return text
 
     @classmethod
@@ -915,7 +916,7 @@ class DashScopeClient:
     @staticmethod
     def _ensure_success(
         response: httpx.Response,
-        prefix: str,
+        action: Message,
         *,
         secrets: tuple[str, ...] = (),
     ) -> None:
@@ -934,11 +935,14 @@ class DashScopeClient:
         for secret in secrets:
             if secret:
                 message = message.replace(secret, "<secret>")
-        suffix = f"：{message[:240]}" if message else f"（HTTP {response.status_code}）"
+        detail = message[:240]
         raise DashScopeError(
-            prefix + suffix,
+            msg("model.request_failed", action=action, detail=detail)
+            if detail
+            else msg("model.request_status", action=action, status=int(response.status_code)),
             status_code=int(response.status_code),
             retryable=_retryable_http_status(response.status_code),
+            detail=detail,
         )
 
 

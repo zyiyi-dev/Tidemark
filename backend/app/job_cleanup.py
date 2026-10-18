@@ -16,7 +16,8 @@ from app.database import (
     local_today_start,
     seconds_until_next_local_midnight,
 )
-from app.job_processor import cleanup_to_completion, safe_error
+from app.job_processor import cleanup_to_completion
+from app.messages import Message, MessageValueError, message_of, msg
 from app.models import ACTIVE_STATUSES
 
 if TYPE_CHECKING:
@@ -27,9 +28,9 @@ logger = logging.getLogger("app.pipeline")
 
 def raise_if_cleanup_busy(job: dict[str, Any], *, stale: bool = True) -> None:
     if job["cleanup_pending"] == 2:
-        raise ValueError("任务临时文件正在清理，请稍后重试")
+        raise MessageValueError(msg("job.cleanup_busy"))
     if stale:
-        raise ValueError("任务状态已变化，请刷新后重试")
+        raise MessageValueError(msg("job.state_changed"))
 
 
 def work_dir_for_job(jobs_root: Path, job: dict[str, Any]) -> Path:
@@ -40,7 +41,7 @@ def work_dir_for_job(jobs_root: Path, job: dict[str, Any]) -> Path:
             expected_job_id=str(job["id"]),
         )
     except CheckpointPathError as exc:
-        raise ValueError(str(exc)) from exc
+        raise MessageValueError(exc.message) from exc
 
 
 class JobCleanup:
@@ -69,7 +70,7 @@ class JobCleanup:
             job = self.db.get_job(job_id)
             raise_if_cleanup_busy(job, stale=False)
             if job["status"] not in {"failed", "needs_action", "cancelled"}:
-                raise ValueError("只能清理失败、需要处理或已取消任务的临时文件")
+                raise MessageValueError(msg("job.cleanup_only_finished"))
             work_dir = work_dir_for_job(self.jobs_root, job)
             claimed = self.db.claim_job_cleanup(job_id)
             if claimed is None:
@@ -83,11 +84,11 @@ class JobCleanup:
             return self._manual_cleanup_result(updated, error)
 
     @staticmethod
-    def _manual_cleanup_result(updated: dict[str, Any] | None, error: str) -> dict[str, Any]:
+    def _manual_cleanup_result(updated: dict[str, Any] | None, error: Message | None) -> dict[str, Any]:
         if updated is None:
-            raise ValueError("任务状态已变化，请刷新后重试")
-        if error:
-            raise ValueError(f"临时文件清理失败：{error}")
+            raise MessageValueError(msg("job.state_changed"))
+        if error is not None:
+            raise MessageValueError(msg("job.cleanup_failed", reason=error))
         return updated
 
     async def delete(self, job_id: str) -> dict[str, Any]:
@@ -99,11 +100,11 @@ class JobCleanup:
         if str(job.get("deleted_at") or ""):
             if job["status"] in {"succeeded", "cancelled", "failed"}:
                 return job
-            raise ValueError(self._delete_rejected_message(str(job["status"])))
+            raise MessageValueError(self._delete_rejected_message(str(job["status"])))
         if job["status"] == "succeeded":
             return self.db.mark_job_deleted(job_id)
         if job["status"] not in {"cancelled", "failed"}:
-            raise ValueError(self._delete_rejected_message(str(job["status"])))
+            raise MessageValueError(self._delete_rejected_message(str(job["status"])))
         raise_if_cleanup_busy(job, stale=False)
         work_dir = work_dir_for_job(self.jobs_root, job)
         claimed = self.db.claim_job_cleanup(job_id)
@@ -113,8 +114,8 @@ class JobCleanup:
                 return latest
             raise_if_cleanup_busy(latest)
 
-        async def record_cancelled_cleanup(error: str) -> None:
-            if error:
+        async def record_cancelled_cleanup(error: Message | None) -> None:
+            if error is not None:
                 await self._finish_manual_cleanup(claimed, error=error)
             else:
                 with suppress(ValueError):
@@ -123,7 +124,7 @@ class JobCleanup:
         error = await cleanup_to_completion(
             self.remove_work_dir, work_dir, on_cancelled=record_cancelled_cleanup
         )
-        if error:
+        if error is not None:
             updated = await self._finish_manual_cleanup(claimed, error=error)
             self._manual_cleanup_result(updated, error)
         return await self._hide_cleaned_job(claimed)
@@ -136,44 +137,44 @@ class JobCleanup:
         if hidden is not None:
             await self.broker.publish({"type": "reset"})
             return hidden
-        released = await self._finish_manual_cleanup(claimed, error="")
+        released = await self._finish_manual_cleanup(claimed, error=None)
         latest = released or self.db.get_job(job_id)
         if self._is_deleted_record(latest):
             await self.broker.publish({"type": "reset"})
             return latest
-        raise ValueError("任务状态已变化，请刷新后重试")
+        raise MessageValueError(msg("job.state_changed"))
 
     @staticmethod
     def _is_deleted_record(job: dict[str, Any]) -> bool:
         return job["status"] in {"cancelled", "failed"} and bool(str(job.get("deleted_at") or ""))
 
     @staticmethod
-    def _delete_rejected_message(status: str) -> str:
+    def _delete_rejected_message(status: str) -> Message:
         if status == "queued":
-            return "任务还在排队，请先取消再删除"
+            return msg("job.delete_queued")
         if status in ACTIVE_STATUSES:
-            return "任务正在处理，无法删除"
+            return msg("job.delete_processing")
         if status == "awaiting_confirmation":
-            return "待确认草稿请使用放弃草稿"
+            return msg("job.use_discard_draft")
         if status == "needs_action":
-            return "需处理的任务请清理临时文件，不能从工作台删除"
-        return "只能删除已取消、失败的任务或已成功录入的历史记录"
+            return msg("job.delete_needs_action")
+        return msg("job.delete_not_allowed")
 
     async def _finish_manual_cleanup(
         self,
         claimed: dict[str, Any],
         *,
-        error: str,
+        error: Message | None,
     ) -> dict[str, Any] | None:
         details = dict(claimed.get("details") or {})
-        details["temp_cleaned"] = not error
-        suffix = "（临时文件已清理）"
-        original_stage = str(claimed["stage"])
-        stage = original_stage if error or original_stage.endswith(suffix) else original_stage + suffix
+        details["temp_cleaned"] = error is None
+        stage = Message.from_dict(claimed["stage"])
+        if error is None and stage.code != "stage.temp_cleaned":
+            stage = msg("stage.temp_cleaned", stage=stage)
         updated = self.db.finish_job_cleanup_claim(
             str(claimed["id"]),
             str(claimed["status"]),
-            cleanup_pending=int(bool(error)),
+            cleanup_pending=int(error is not None),
             cleanup_error=error,
             stage=stage,
             details=details,
@@ -183,7 +184,7 @@ class JobCleanup:
         return updated
 
     def _record_cleanup_error(self, job_id: str, exc: Exception) -> None:
-        self.db.update_job(job_id, cleanup_pending=1, cleanup_error=safe_error(exc))
+        self.db.update_job(job_id, cleanup_pending=1, cleanup_error=message_of(exc))
 
     async def _remove_job_work_dir(self, job: dict[str, Any], temp_dir: str) -> bool:
         """Remove the job's work dir; on failure record the cleanup error and return False."""
@@ -245,12 +246,12 @@ class JobCleanup:
                     with suppress(Exception):
                         if job["status"] == "failed":
                             self.db.release_expired_failed_job_cleanup(
-                                job["id"], error=safe_error(exc)
+                                job["id"], error=message_of(exc)
                             )
                         else:
                             self._record_cleanup_error(job["id"], exc)
         except Exception as exc:
-            logger.warning("过期任务记录清理失败：%s", safe_error(exc))
+            logger.warning("过期任务记录清理失败：%s", message_of(exc))
             return
 
     async def _purge_one_expired_job(self, job: dict[str, Any], history_start: str) -> None:
@@ -260,16 +261,16 @@ class JobCleanup:
             )
             if claimed is None:
                 return
-            error = "过期记录清理中断"
+            error: Message | None = msg("cleanup.expired_interrupted")
             try:
                 work_dir = work_dir_for_job(self.jobs_root, claimed)
                 await to_thread_cancellation_safe(self.remove_work_dir, work_dir)
                 self.db.permanently_delete_expired_job(
                     job["id"], history_start=history_start
                 )
-                error = ""
+                error = None
             except Exception as exc:
-                error = safe_error(exc)
+                error = message_of(exc)
             finally:
                 self.db.release_expired_failed_job_cleanup(job["id"], error=error)
             return

@@ -10,6 +10,7 @@ import unicodedata
 
 from app.config import is_hidden_or_reserved_component
 from app.fs_utils import replace_synced_temp, write_synced_temp
+from app.messages import MessageValueError, msg
 
 
 MAX_MANIFEST_BYTES = 1_048_576
@@ -46,7 +47,7 @@ def discover_workspace_categories(vault_root: Path) -> list[WorkspaceCategory]:
             path = relative.as_posix()
             normalized = _row_identity(path)
             if normalized in normalized_seen:
-                raise ValueError(f"Vault 中存在规范化后重名的目录：{path}")
+                raise MessageValueError(msg("workspace.normalized_collision", path=path))
             normalized_seen.add(normalized)
             parent = relative.parent.as_posix() if relative.parent != Path(".") else ""
             result.append(
@@ -63,10 +64,10 @@ def _manifest_present(manifest: Path) -> bool:
 
 def _read_manifest(manifest: Path) -> dict:
     if manifest.stat().st_size > MAX_MANIFEST_BYTES:
-        raise ValueError("工作区配置过大")
+        raise MessageValueError(msg("workspace.manifest_too_large"))
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
-        raise ValueError("工作区配置版本无效")
+        raise MessageValueError(msg("workspace.manifest_version"))
     # Strict: the App always writes every field read here, so a missing one
     # fails the read instead of being filled in. A format change bumps
     # schema_version and adds an upgrade step.
@@ -82,7 +83,7 @@ def _read_manifest(manifest: Path) -> dict:
             for item in categories
         )
     ):
-        raise ValueError("工作区配置无效")
+        raise MessageValueError(msg("workspace.manifest_invalid"))
     return payload
 
 
@@ -132,7 +133,7 @@ def reconcile_workspace_manifest(
 ) -> list[WorkspaceCategory]:
     discovered = discover_workspace_categories(vault_root)
     if not any(item.path == fallback_path for item in discovered):
-        raise ValueError(f"低置信度目录不存在：{fallback_path}")
+        raise MessageValueError(msg("workspace.fallback_missing", path=fallback_path))
     if not _manifest_present(manifest):
         return discovered
     with _manifest_lock:
@@ -185,12 +186,12 @@ def _part_is_unsafe_only_after_nfkc(part: str) -> bool:
 
 def _manifest_category_path(raw: object) -> tuple[str, list[str]]:
     if not isinstance(raw, dict):
-        raise ValueError("工作区分类配置无效")
+        raise MessageValueError(msg("workspace.category_invalid"))
     # Keep the manifest's original spelling for the disk lookup.
     path = str(raw["path"]).strip(" /")
     parts = path.split("/") if path else []
     if not parts or any(_part_is_literally_unsafe(part) for part in parts):
-        raise ValueError("工作区分类路径无效")
+        raise MessageValueError(msg("workspace.category_path_invalid"))
     return path, parts
 
 
@@ -217,7 +218,7 @@ def load_workspace_categories(manifest: Path, vault_root: Path) -> list[Workspac
             continue
         normalized = _row_identity(path)
         if normalized in normalized_seen:
-            raise ValueError("工作区分类重复")
+            raise MessageValueError(msg("workspace.category_duplicate"))
         normalized_seen.add(normalized)
         if not _is_real_directory_in(vault, path):
             # The manifest is reconciled against the Vault, so a vanished folder is skipped.

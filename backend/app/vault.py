@@ -10,14 +10,15 @@ from pathlib import Path
 from app.categories import CategoryError, CategoryRegistry, category_directory
 from app.config import RESERVED_CATEGORY_NAMES, settings
 from app.fs_utils import write_synced_temp
+from app.messages import MessageRuntimeError, msg
 from app.models import OrganizedNote
 
 
-class FileCollisionError(RuntimeError):
+class FileCollisionError(MessageRuntimeError):
     pass
 
 
-class VaultWriteError(RuntimeError):
+class VaultWriteError(MessageRuntimeError):
     pass
 
 
@@ -27,7 +28,7 @@ INVALID_FILENAME = re.compile(r"[/:\\\x00-\x1f]")
 def sanitize_filename(title: str) -> str:
     cleaned = _sanitize_filename_fragment(title)
     if not cleaned:
-        raise VaultWriteError("整理结果没有可用标题")
+        raise VaultWriteError(msg("vault.no_title"))
     return cleaned
 
 
@@ -110,18 +111,18 @@ class VaultWriter:
             try:
                 self.category_registry.require_active(category)
             except CategoryError as exc:
-                raise VaultWriteError(str(exc)) from exc
+                raise VaultWriteError(exc.message) from exc
         elif self.allowed_paths is not None:
             if category not in self.allowed_paths or category in RESERVED_CATEGORY_NAMES:
-                raise VaultWriteError(f"目标分类未登记或禁止写入：{category}")
+                raise VaultWriteError(msg("vault.category_not_writable", path=category))
         else:
-            raise VaultWriteError("VaultWriter 缺少分类注册表")
+            raise VaultWriteError(msg("vault.no_registry"))
         try:
             target_dir = category_directory(self.vault_path, category)
         except CategoryError as exc:
-            raise VaultWriteError(str(exc)) from exc
+            raise VaultWriteError(exc.message) from exc
         if not target_dir.is_dir():
-            raise VaultWriteError(f"目标分类目录不存在：{category}")
+            raise VaultWriteError(msg("category.folder_missing", path=category))
         return target_dir
 
     def target_for(self, note: OrganizedNote) -> Path:
@@ -150,30 +151,30 @@ class VaultWriter:
     def _require_vault_markdown(self, target: Path) -> Path:
         try:
             if target.is_symlink():
-                raise VaultWriteError("该笔记路径是符号链接")
+                raise VaultWriteError(msg("vault.note_symlink"))
         except OSError as exc:
-            raise VaultWriteError("该笔记已移动或不在当前 Vault 中") from exc
+            raise VaultWriteError(msg("vault.note_moved")) from exc
         resolved = target.resolve()
         if not resolved.is_file() or not self._is_vault_markdown(resolved):
-            raise VaultWriteError("该笔记已移动或不在当前 Vault 中")
+            raise VaultWriteError(msg("vault.note_moved"))
         return resolved
 
     def require_written_note(self, path: Path, digest: str) -> Path:
         """Accept only a regular vault markdown file whose bytes match digest."""
         if not digest:
-            raise VaultWriteError("写入结果缺少内容摘要")
+            raise VaultWriteError(msg("vault.no_digest"))
         try:
             if path.is_symlink():
-                raise VaultWriteError("写入结果不得是符号链接")
+                raise VaultWriteError(msg("vault.result_symlink"))
             if not path.is_file():
-                raise VaultWriteError("写入未产生笔记文件")
+                raise VaultWriteError(msg("vault.no_file"))
             if _file_digest(path) != digest:
-                raise VaultWriteError("写入结果与整理内容不一致")
+                raise VaultWriteError(msg("vault.content_mismatch"))
         except OSError as exc:
-            raise VaultWriteError("写入未产生笔记文件") from exc
+            raise VaultWriteError(msg("vault.no_file")) from exc
         resolved = path.resolve()
         if not self._is_vault_markdown(resolved):
-            raise VaultWriteError("写入结果不在当前 Vault 中")
+            raise VaultWriteError(msg("vault.result_outside"))
         return resolved
 
     def movable_note(self, source: Path) -> Path:
@@ -184,9 +185,9 @@ class VaultWriter:
             for component in relative.parts[:-1]:
                 current /= component
                 if current.is_symlink():
-                    raise VaultWriteError("笔记目录不得是符号链接")
+                    raise VaultWriteError(msg("vault.note_dir_symlink"))
         except (ValueError, CategoryError) as exc:
-            raise VaultWriteError("笔记路径不在允许移动的 Vault 目录中") from exc
+            raise VaultWriteError(msg("vault.note_outside_movable")) from exc
         return self._require_vault_markdown(source)
 
     def relocate_note(
@@ -222,7 +223,7 @@ class VaultWriter:
                 candidate.unlink()
                 raise
             return candidate
-        raise FileCollisionError(f"目标目录存在同名笔记：{self._relative(target)}")
+        raise FileCollisionError(msg("vault.name_taken", path=self._relative(target)))
 
     def _matching_regular_vault_file(self, path: Path, digest: str) -> Path | None:
         try:
@@ -274,7 +275,7 @@ class VaultWriter:
         before the link and recovery can tell this note from anyone else's.
         """
         temp_name = write_synced_temp(target.parent, markdown, prefix=".tidemark-", suffix=".tmp")
-        collision = f"同名笔记已存在：{self._relative(target)}"
+        collision = msg("vault.note_exists", path=self._relative(target))
         try:
             if target.is_symlink() or target.exists():
                 raise FileCollisionError(collision)
@@ -320,9 +321,9 @@ class VaultWriter:
         target = self.target_for(note)
         digest = content_sha256(note.markdown)
         if expected_target is not None and expected_target.resolve() != target.resolve():
-            raise VaultWriteError("恢复写入的目标路径与整理结果不一致")
+            raise VaultWriteError(msg("vault.recovery_target_mismatch"))
         if expected_sha256 is not None and expected_sha256 != digest:
-            raise VaultWriteError("恢复写入的内容摘要与整理结果不一致")
+            raise VaultWriteError(msg("vault.recovery_digest_mismatch"))
         if claim is not None and claim.digest != digest:
             claim = None
         last_error: FileCollisionError | None = None
@@ -331,13 +332,13 @@ class VaultWriter:
                 return candidate
             if candidate.is_symlink() or candidate.exists():
                 same = self._matching_regular_vault_file(candidate, digest) is not None
-                message = "同名笔记已存在" if same else "同名笔记已存在且内容不同"
-                last_error = FileCollisionError(f"{message}：{self._relative(candidate)}")
+                code = "vault.note_exists" if same else "vault.note_exists_different"
+                last_error = FileCollisionError(msg(code, path=self._relative(candidate)))
                 continue
             try:
                 return self._atomic_create(candidate, note.markdown, digest, record_claim)
             except FileCollisionError as exc:
                 last_error = exc
         raise last_error or FileCollisionError(
-            f"同名笔记已存在且内容不同：{self._relative(target)}"
+            msg("vault.note_exists_different", path=self._relative(target))
         )

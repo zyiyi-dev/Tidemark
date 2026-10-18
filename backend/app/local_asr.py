@@ -28,10 +28,10 @@ from typing import Awaitable, Callable
 from app import media_tools
 from app.async_utils import await_cancellation_safe
 from app.config import settings
+from app.messages import MessageRuntimeError, msg
 from app.models import TranscriptSegment, TranscriptionResult
 
 
-LOCAL_ENGINE_LABELS = {"qwen3": "Qwen3-ASR", "apple": "Apple 语音识别"}
 QWEN3_MODEL_DIR_NAME = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
 _QWEN3_FILES = (
     "conv_frontend.onnx",
@@ -58,18 +58,13 @@ _MIN_SENTENCE_CHARS = 4
 _HELPER_LINE_LIMIT = 1024 * 1024
 _APPLE_LOCALES = {"zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR"}
 _TRADITIONAL_CHINESE = re.compile(r"^zh[-_](?:hant|tw|hk|mo)\b", re.IGNORECASE)
-_APPLE_ERRORS = {
-    "unsupported_locale": "Apple 语音识别不支持这个视频的语言（{locale}），请改用 Qwen3-ASR 或云端转写",
-    "assets_unavailable": "macOS 没能准备好该语言的语音模型，请检查网络后重试",
-    "unreadable_audio": "Apple 语音识别无法读取这段音频",
-    "not_authorized": "Tidemark 没有语音识别权限，请在“系统设置 > 隐私与安全性 > 语音识别”中允许，或改用其他转写方式",
-    "failed": "Apple 语音识别失败",
-}
+# The helper's error codes; anything else is reported as "failed".
+_APPLE_ERRORS = frozenset({"assets_unavailable", "unreadable_audio", "not_authorized", "failed"})
 
 Progress = Callable[[int], Awaitable[None]]
 
 
-class LocalAsrError(RuntimeError):
+class LocalAsrError(MessageRuntimeError):
     pass
 
 
@@ -113,14 +108,14 @@ async def transcribe_locally(
         return await _transcribe_with_qwen3(audio_path, hotwords, progress)
     if engine == "apple":
         return await _transcribe_with_apple(audio_path, language, hotwords, progress)
-    raise ValueError(f"不是本机转写引擎：{engine}")
+    raise ValueError(f"not an on-device transcription engine: {engine}")
 
 
 async def _transcribe_with_qwen3(
     audio_path: Path, hotwords: list[str], progress: Progress
 ) -> TranscriptionResult:
     if not qwen3_available():
-        raise LocalAsrError("本机 Qwen3-ASR 模型尚未安装；可在设置中安装，或改用其他转写方式")
+        raise LocalAsrError(msg("asr.qwen3_missing"))
     stop = threading.Event()
     fraction = [0.0]
     task = asyncio.ensure_future(
@@ -178,7 +173,7 @@ def _qwen3_transcribe(
     if stop.is_set():
         raise _Stopped()
     if not segments:
-        raise LocalAsrError("本机转写没有识别出语音")
+        raise LocalAsrError(msg("asr.no_speech"))
     return TranscriptionResult(text="\n".join(segment.text for segment in segments), segments=segments)
 
 
@@ -229,7 +224,7 @@ def _speech_windows(ffmpeg: str, audio_path: Path, stop: threading.Event):
             process.kill()
         process.wait()
     if not stop.is_set() and (process.returncode != 0 or not decoded_any):
-        raise LocalAsrError("无法读取音频，文件可能已损坏")
+        raise LocalAsrError(msg("asr.unreadable_audio"))
 
 
 def _energy(samples: array.array) -> float:
@@ -292,7 +287,7 @@ async def _transcribe_with_apple(
 ) -> TranscriptionResult:
     helper = apple_helper()
     if helper is None:
-        raise LocalAsrError("App 缺少 Apple 语音识别组件，请重新安装 Tidemark")
+        raise LocalAsrError(msg("asr.apple_helper_missing"))
     locale = apple_locale(language)
     # The request goes over stdin, so titles and paths stay off the command line.
     request = json.dumps(
@@ -350,8 +345,10 @@ async def _transcribe_with_apple(
             process.kill()
         await await_cancellation_safe(process.wait())
         raise
+    if failure == "unsupported_locale":
+        raise LocalAsrError(msg("asr.apple_unsupported_locale", locale=locale))
     if failure or returncode != 0:
-        raise LocalAsrError(_APPLE_ERRORS.get(failure, _APPLE_ERRORS["failed"]).format(locale=locale))
+        raise LocalAsrError(msg(f"asr.apple_{failure if failure in _APPLE_ERRORS else 'failed'}"))
     if not segments:
-        raise LocalAsrError("Apple 语音识别没有识别出语音")
+        raise LocalAsrError(msg("asr.apple_no_speech"))
     return TranscriptionResult(text="\n".join(segment.text for segment in segments), segments=segments)

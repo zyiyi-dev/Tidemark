@@ -6,6 +6,7 @@ import threading
 import pytest
 
 from app.database import Database
+from app.messages import msg
 from app.workspace import (
     WorkspaceCategory,
     append_confirmed_categories,
@@ -45,9 +46,9 @@ def test_workspace_manifest_rejects_other_schema_versions(tmp_path: Path, versio
     (vault / "待归类").mkdir(parents=True)
     manifest = tmp_path / "workspace.json"
     manifest.write_text(json.dumps({"schema_version": version, "categories": []}), encoding="utf-8")
-    with pytest.raises(ValueError, match="工作区配置版本无效"):
+    with pytest.raises(ValueError, match=r"workspace\.manifest_version"):
         load_workspace_categories(manifest, vault)
-    with pytest.raises(ValueError, match="工作区配置版本无效"):
+    with pytest.raises(ValueError, match=r"workspace\.manifest_version"):
         reconcile_workspace_manifest(manifest, vault)
 
 
@@ -269,7 +270,7 @@ def test_whitespace_variant_directories_are_a_configuration_error(tmp_path: Path
     for name in ("待归类", "AI 工具", "AI  工具"):
         (vault / name).mkdir()
 
-    with pytest.raises(ValueError, match="规范化后重名的目录"):
+    with pytest.raises(ValueError, match=r"workspace\.normalized_collision"):
         discover_workspace_categories(vault)
 
     manifest = tmp_path / "workspace.json"
@@ -277,7 +278,7 @@ def test_whitespace_variant_directories_are_a_configuration_error(tmp_path: Path
         workspace_manifest("AI 工具", "AI  工具"),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="工作区分类重复"):
+    with pytest.raises(ValueError, match=r"workspace\.category_duplicate"):
         load_workspace_categories(manifest, vault)
     assert (vault / "AI 工具").is_dir() and (vault / "AI  工具").is_dir()
 

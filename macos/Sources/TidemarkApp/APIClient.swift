@@ -1,19 +1,18 @@
 import CryptoKit
 import Foundation
 
-enum APIClientError: LocalizedError, Equatable, Sendable {
+enum APIClientError: AppTextError, Equatable, Sendable {
     case invalidResponse
-    case server(status: Int, detail: String)
+    case server(status: Int, detail: AppText)
     case identityMismatch
     case submissionsRejected(CreateJobsResponse)
 
-    var errorDescription: String? {
+    var text: AppText {
         switch self {
         case .invalidResponse: "服务返回了无法识别的响应"
         case .server(_, let detail): detail
         case .identityMismatch: "本地服务身份不匹配，已拒绝连接"
-        case .submissionsRejected(let response):
-            response.detail.isEmpty ? response.summaryBanner.message : response.detail
+        case .submissionsRejected(let response): response.detail ?? response.summaryBanner.message
         }
     }
 }
@@ -22,8 +21,8 @@ enum APIClientError: LocalizedError, Equatable, Sendable {
 enum RequestLimits {
     static let draftBodyMaxCharacters = 200_000
 
-    static var draftBodyTooLongMessage: String {
-        "草稿正文过长，最多 \(draftBodyMaxCharacters) 个字符。"
+    static var draftBodyTooLongMessage: AppText {
+        .localized("草稿正文过长，最多 {max} 个字符。", ["max": .number(draftBodyMaxCharacters)])
     }
 }
 
@@ -362,26 +361,32 @@ struct CategoryMoveResult: Decodable, Sendable {
     }
 }
 
-private func serverErrorDetail(status: Int, data: Data) -> String {
-    let raw = String(data: data, encoding: .utf8) ?? "请求失败（HTTP \(status)）"
-    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        return raw
+/// The worker's `detail` is a message; FastAPI's own request validation sends
+/// a list of field issues instead, and anything else is shown as is.
+private func serverErrorDetail(status: Int, data: Data) -> AppText {
+    struct Reply: Decodable { let detail: AppText }
+    if let reply = try? JSONDecoder().decode(Reply.self, from: data) {
+        return reply.detail
     }
-    if let text = object["detail"] as? String {
-        return text
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let detail = object["detail"] else {
+        return String(data: data, encoding: .utf8).map(AppText.verbatim)
+            ?? .localized("请求失败（HTTP {status}）", ["status": .number(status)])
     }
-    guard object["detail"] != nil else { return raw }
-    if let issues = object["detail"] as? [Any] {
-        let lines = issues.compactMap { item -> String? in
-            guard let issue = item as? [String: Any] else { return nil }
-            return validationMessage(from: issue)
-        }
-        if !lines.isEmpty { return lines.joined(separator: "；") }
+    if let text = detail as? String {
+        return .verbatim(text)
     }
-    return "请求参数不符合要求。"
+    let issues = (detail as? [Any] ?? []).compactMap { item in
+        (item as? [String: Any]).map(validationMessage(from:))
+    }
+    switch issues.count {
+    case 0: return "请求参数不符合要求。"
+    case 1: return issues[0]
+    default: return .list(issues)
+    }
 }
 
-private func validationMessage(from issue: [String: Any]) -> String {
+private func validationMessage(from issue: [String: Any]) -> AppText {
     let loc = issue["loc"] as? [Any] ?? []
     let field = loc.compactMap { $0 as? String }.last ?? ""
     let label = validationFieldLabel(field)
@@ -393,23 +398,22 @@ private func validationMessage(from issue: [String: Any]) -> String {
             if field == "body", max == RequestLimits.draftBodyMaxCharacters {
                 return RequestLimits.draftBodyTooLongMessage
             }
-            let gap = label.last?.isASCII == true ? " " : ""
-            return "\(label)\(gap)过长，最多 \(max) 个字符。"
+            return .localized("{field}过长，最多 {max} 个字符。", ["field": label, "max": .number(max)])
         }
-        return "\(label)过长。"
+        return .localized("{field}过长。", ["field": label])
     case "string_too_short":
         if let min = jsonInt(context?["min_length"]) {
-            return "\(label)过短，至少 \(min) 个字符。"
+            return .localized("{field}过短，至少 {min} 个字符。", ["field": label, "min": .number(min)])
         }
-        return "\(label)过短。"
+        return .localized("{field}过短。", ["field": label])
     case "missing":
-        return "\(label)不能为空。"
+        return .localized("{field}不能为空。", ["field": label])
     default:
-        return "\(label)不符合要求。"
+        return .localized("{field}不符合要求。", ["field": label])
     }
 }
 
-private func validationFieldLabel(_ name: String) -> String {
+private func validationFieldLabel(_ name: String) -> AppText {
     switch name {
     case "body": "草稿正文"
     case "text": "提交内容"
@@ -424,7 +428,7 @@ private func validationFieldLabel(_ name: String) -> String {
     case "note_language": "笔记语言"
     case "confirm_suggested_category": "确认建议分类"
     case "": "请求参数"
-    default: name
+    default: .verbatim(name)
     }
 }
 

@@ -309,7 +309,7 @@ struct WelcomeStoryboard: View {
             } else if !links.isEmpty {
                 HStack(spacing: 10) {
                     Button { showingLinks.toggle() } label: {
-                        Text(ClawdFeeding.holdingLine(links, state: state).localizedDisplay(for: appLanguage))
+                        Text(ClawdFeeding.holdingLine(links, state: state).resolved(appLanguage))
                             .font(.callout)
                             .underline(pattern: .dot)
                             .fixedSize()
@@ -673,55 +673,51 @@ enum JourneyLog {
             let kind = snapshot.kind(for: stage)
             let timings = job.details?.stageTimings ?? [:]
             let seconds = KnowledgeFlow.timingKeys(for: stage).compactMap { timings[$0] }.first { $0 > 0 }
-            return JourneyEntry(stage: stage, kind: kind, seconds: seconds, note: note(stage, kind: kind, job: job, language: language))
+            return JourneyEntry(stage: stage, kind: kind, seconds: seconds, note: note(stage, kind: kind, job: job, language: language).resolved(language))
         }
     }
 
     @MainActor
-    private static func note(_ stage: KnowledgeFlowStage, kind: KnowledgeFlowNodeKind, job: Job, language: AppLanguage) -> String {
-        let english = language == .english
-        func say(_ chinese: String, _ inEnglish: String) -> String { english ? inEnglish : chinese }
+    private static func note(_ stage: KnowledgeFlowStage, kind: KnowledgeFlowNodeKind, job: Job, language: AppLanguage) -> AppText {
         switch kind {
         case .pending:
-            return ""
+            return .verbatim("")
         case .cancelled:
-            return say("已取消", "Cancelled")
+            return "已取消"
         case .warning:
-            return say("在这一步停下了", "Stopped here")
+            return "在这一步停下了"
         case .current:
-            if job.status == .queued { return say("排队等待", "Waiting in the queue") }
-            return (job.stage ?? "进行中").localizedDisplay(for: language)
+            if job.status == .queued { return "排队等待" }
+            return job.stage ?? "进行中"
         case .complete:
             break
         }
         switch stage {
         case .acquire:
-            return say("视频已取回", "Video fetched")
+            return "视频已取回"
         case .transcribe:
             if let audio = job.asrSeconds, audio > 0 {
-                let length = AppLocalization.duration(audio, language: language)
-                return say("转写了 \(length) 的音频", "Transcribed \(length) of audio")
+                return .localized("转写了 {length} 的音频", ["length": .verbatim(AppLocalization.duration(audio, language: language))])
             }
-            return say("音频已转成文字", "Audio turned into text")
+            return "音频已转成文字"
         case .understand:
             if job.tokenTotal > 0 {
-                let tokens = JobDetail.compactCount(job.tokenTotal)
-                return say("读写了 \(tokens) tokens", "Read and wrote \(tokens) tokens")
+                return .localized("读写了 {tokens} tokens", ["tokens": .verbatim(JobDetail.compactCount(job.tokenTotal))])
             }
-            return say("要点已理清", "Key points sorted out")
+            return "要点已理清"
         case .verify:
             let research = job.researchState
             let searches = research.searchCount > 0 ? research.searchCount : (job.searchCount ?? 0)
             if searches > 0, research.readCount > 0 {
-                return say("搜索 \(searches) 次，读了 \(research.readCount) 页", "Searched \(searches) times, read \(research.readCount) pages")
+                return .localized("搜索 {searches} 次，读了 {pages} 页", ["searches": .number(searches), "pages": .number(research.readCount)])
             }
-            if searches > 0 { return say("搜索 \(searches) 次", "Searched \(searches) times") }
-            return say("核实完成", "Checked")
+            if searches > 0 { return .localized("搜索 {searches} 次", ["searches": .number(searches)]) }
+            return "核实完成"
         case .store:
             if let category = job.category, !category.isEmpty {
-                return say("放进了「\(category)」", "Filed in “\(category)”")
+                return .localized("放进了「{category}」", ["category": .verbatim(category)])
             }
-            return say("已写入知识库", "Written to the vault")
+            return "已写入知识库"
         }
     }
 }
@@ -766,8 +762,7 @@ struct JourneyLogView: View {
     }
 
     private func totalLabel(_ seconds: Double) -> String {
-        let length = AppLocalization.duration(seconds, language: appLanguage)
-        return appLanguage == .english ? "\(length) in all" : "共 \(length)"
+        "共 {length}".localizedDisplay(for: appLanguage, ["length": .verbatim(AppLocalization.duration(seconds, language: appLanguage))])
     }
 }
 
@@ -934,14 +929,14 @@ enum ClawdFeeding {
     }
 
     /// What he says while holding links.
-    @MainActor static func holdingLine(_ links: [String], state: AppState) -> String {
+    @MainActor static func holdingLine(_ links: [String], state: AppState) -> AppText {
         let refused = links.filter { failures(state)[$0] != nil }.count
-        if refused > 0 { return "有 \(refused) 条没被收下，点这里看看" }
-        return "举着 \(links.count) 条"
+        if refused > 0 { return .localized("有 {count} 条没被收下，点这里看看", ["count": .number(refused)]) }
+        return .localized("举着 {count} 条", ["count": .number(links.count)])
     }
 
     /// Why each refused link was refused.
-    @MainActor static func failures(_ state: AppState) -> [String: String] {
+    @MainActor static func failures(_ state: AppState) -> [String: AppText] {
         Dictionary(state.submissionFailures.map { ($0.url, $0.reason) }) { first, _ in first }
     }
 

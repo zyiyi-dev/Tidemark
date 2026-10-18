@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from app import note_unverified
+from app.messages import Message, msg
 from app.models import is_source_tag
 from app.note_language import (
     ABSTRACT_TITLES,
@@ -349,11 +350,6 @@ class NoteFormatter:
 
     _CALLOUT_HEADER = re.compile(r"^>\s*\[!(?P<kind>[\w-]+)\](?P<title>.*)$", re.IGNORECASE)
     _CALLOUT_LIMITS = {"tip": 4, "other": 2}
-    # Whole sentences, so the App can translate them.
-    _SUMMARY_HEADING_ERRORS = {
-        "zh": "必须且只能包含一个总结章节，标题固定为 `## 总结`",
-        "en": "必须且只能包含一个总结章节，标题固定为 `## Summary`",
-    }
 
     @staticmethod
     def _callout_limit_group(kind: str, title: str) -> str | None:
@@ -872,15 +868,15 @@ class NoteFormatter:
     # --- Validation --------------------------------------------------------------------------
 
     @staticmethod
-    def _invalid_tags(tags: Any) -> str | None:
+    def _invalid_tags(tags: Any) -> Message | None:
         if not isinstance(tags, list) or not 3 <= len(tags) <= 5:
-            return "YAML tags 必须包含 3–5 个主题标签"
+            return msg("note.tags_count")
         if any(not isinstance(tag, str) or not tag.strip() for tag in tags):
-            return "YAML tags 必须是非空字符串"
+            return msg("note.tags_empty")
         if len({tag.strip() for tag in tags}) != len(tags):
-            return "YAML tags 不得重复"
+            return msg("note.tags_duplicate")
         if any(is_source_tag(tag) for tag in tags):
-            return "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签"
+            return msg("note.tags_source")
         return None
 
     @classmethod
@@ -896,7 +892,7 @@ class NoteFormatter:
         cls,
         structural: str,
         allowed_wiki_targets: set[str] | None,
-    ) -> str | None:
+    ) -> Message | None:
         """Wiki links are allowed only to known vault notes, and never carry external links."""
         matches = list(cls._WIKI_LINK_PATTERN.finditer(structural))
         leftover = cls._WIKI_LINK_PATTERN.sub(" ", structural)
@@ -905,7 +901,7 @@ class NoteFormatter:
             return None
         allowed = {item.strip().strip("/") for item in (allowed_wiki_targets or set()) if item.strip()}
         if not allowed or has_stray:
-            return "不得包含 Wiki 链接"
+            return msg("note.wiki_link")
 
         def links_out(text: str) -> bool:
             return is_external_target(text) or contains_external_link(text)
@@ -915,7 +911,7 @@ class NoteFormatter:
             target = cls.wiki_target_key(inner)
             alias = inner.split("|", 1)[1].strip() if "|" in inner else ""
             if not target or links_out(target) or (alias and links_out(alias)) or target not in allowed:
-                return "不得包含 Wiki 链接"
+                return msg("note.wiki_link")
         return None
 
     @classmethod
@@ -927,9 +923,10 @@ class NoteFormatter:
         allowed_external_urls: set[str] | None = None,
         *,
         language: str,
-    ) -> list[str]:
-        """Reader-facing reasons the finished note breaks the note policy; empty when valid.
+    ) -> list[Message]:
+        """Why the finished note breaks the note policy; empty when valid.
 
+        The App shows each issue by its code; ``repair_feedback`` words them for the model.
         The summary heading must be the note language's; other structures are
         recognised in either language.
         """
@@ -946,15 +943,15 @@ class NoteFormatter:
         cls,
         markdown: str,
         expected_original_video_url: str,
-    ) -> tuple[list[str], str]:
+    ) -> tuple[list[Message], str]:
         """Errors from the YAML block, plus the valid YAML title ("" when unusable)."""
         yaml_data, errors = cls._parse_frontmatter_for_validation(markdown)
         raw_title = yaml_data.get("title")
         title = raw_title.strip() if isinstance(raw_title, str) else ""
         if raw_title is None or (isinstance(raw_title, str) and not title):
-            errors.append("YAML 必须包含 title")
+            errors.append(msg("note.title_missing"))
         elif not isinstance(raw_title, str):
-            errors.append("YAML title 必须是非空字符串")
+            errors.append(msg("note.title_not_text"))
         tag_error = cls._invalid_tags(yaml_data.get("tags") or [])
         if tag_error:
             errors.append(tag_error)
@@ -962,54 +959,54 @@ class NoteFormatter:
             key not in cls._TRACE_YAML_KEYS and yaml_value_contains_external_link(value)
             for key, value in yaml_data.items()
         ):
-            errors.append("YAML 仅允许 source 和 evidence 包含外部链接或域名")
+            errors.append(msg("note.yaml_external_link"))
         if (
             expected_original_video_url
             and str(yaml_data.get("source") or "").strip() != expected_original_video_url
         ):
-            errors.append("YAML 必须包含正确的 source 链接")
+            errors.append(msg("note.source_mismatch"))
         return errors, title
 
     @staticmethod
-    def _parse_frontmatter_for_validation(markdown: str) -> tuple[dict[str, Any], list[str]]:
+    def _parse_frontmatter_for_validation(markdown: str) -> tuple[dict[str, Any], list[Message]]:
         parsed = inner_frontmatter(markdown)
         if parsed is None:
             if not markdown.startswith("---\n"):
-                return {}, ["必须以 YAML frontmatter 开头"]
+                return {}, [msg("note.frontmatter_missing")]
             return {}, []
         if not parsed[0]:
             return {}, []
         try:
             return load_yaml_mapping(parsed[0]), []
         except DuplicateYamlKeyError:
-            return {}, ["YAML frontmatter 不得包含重复键"]
+            return {}, [msg("note.frontmatter_duplicate_key")]
         except (yaml.YAMLError, ValueError):
-            return {}, ["YAML frontmatter 必须可以被正确解析"]
+            return {}, [msg("note.frontmatter_unparsable")]
 
     @classmethod
-    def _structure_errors(cls, structural: str, title: str, language: str) -> list[str]:
+    def _structure_errors(cls, structural: str, title: str, language: str) -> list[Message]:
         """H1, abstract and summary: each exactly once, in that order."""
-        errors: list[str] = []
+        errors: list[Message] = []
         h1s = cls._H1_TEXT.findall(structural)
         if len(h1s) != 1:
-            errors.append("必须且只能包含一个 H1")
+            errors.append(msg("note.h1_count"))
         elif title and h1s[0].strip() != title:
-            errors.append("YAML title 必须与 H1 完全一致")
+            errors.append(msg("note.h1_title_mismatch"))
         if any(
             previous.lstrip().startswith(">")
             and re.match(r"^[ \t]{0,3}>[ \t]*\[![\w-]+\]", line)
             for previous, line in itertools.pairwise(structural.splitlines())
         ):
-            errors.append("Callout 标记必须位于引用块首行，不能在同一引用块内重复")
+            errors.append(msg("note.callout_marker"))
         abstract_headers = list(ABSTRACT_HEADER_LINE.finditer(structural))
         if len(abstract_headers) != 1:
-            errors.append("必须且只能包含一个核心摘要 Callout")
+            errors.append(msg("note.abstract_count"))
         elif not cls._abstract_is_well_formed(structural[abstract_headers[0].end() :]):
-            errors.append("核心摘要必须包含一句结论和 1–5 个要点")
+            errors.append(msg("note.abstract_shape"))
         summary_heading = wording(language).summary_heading
         summary_headers = list(re.finditer(rf"(?m)^{re.escape(summary_heading)}\s*$", structural))
         if len(summary_headers) != 1:
-            errors.append(cls._SUMMARY_HEADING_ERRORS[language])
+            errors.append(msg("note.summary_section", heading=summary_heading))
         if (
             len(h1s) == 1
             and len(abstract_headers) == 1
@@ -1019,7 +1016,7 @@ class NoteFormatter:
                 < summary_headers[0].start()
             )
         ):
-            errors.append("成品结构必须依次为 H1、核心摘要、正文和总结")
+            errors.append(msg("note.structure_order"))
         return errors
 
     @staticmethod
@@ -1047,41 +1044,87 @@ class NoteFormatter:
         allowed_wiki_targets: set[str] | None,
         allowed_external_urls: set[str] | None,
         language: str,
-    ) -> list[str]:
-        errors: list[str] = []
+    ) -> list[Message]:
+        errors: list[Message] = []
         prose = mask_inline_code(structural)
         wiki_error = cls._wiki_link_error(prose, allowed_wiki_targets)
         if wiki_error:
             errors.append(wiki_error)
         if re.search(r"\[\^[^\]]+\](?::)?", prose):
-            errors.append("最终笔记不得包含字幕脚注")
+            errors.append(msg("note.footnotes"))
         if len(re.findall(rf"(?m)^\s*{ORIGINAL_TITLE_LABEL}", markdown)) > 1:
-            errors.append("原视频标题不得重复")
+            errors.append(msg("note.original_title_repeated"))
         if "[!warning] 待核实" in markdown:
-            errors.append("成功笔记不得包含待核实项")
+            errors.append(msg("note.unverified_block"))
         if re.search(
             r"(?m)^##\s*(?:(?:原始)?(?:字幕(?:全文)?|转录(?:文本)?|逐字稿)|"
             r"(?i:(?:full\s+|raw\s+)?(?:transcript|subtitles|captions)))\s*$",
             structural,
         ):
-            errors.append("最终笔记不得附带原始字幕")
+            errors.append(msg("note.raw_transcript"))
         groups = [
             cls._callout_limit_group(match.group("kind"), match.group("title"))
             for match in map(cls._CALLOUT_HEADER.match, structural.splitlines())
             if match
         ]
         if groups.count("tip") > cls._CALLOUT_LIMITS["tip"]:
-            errors.append("补充 Callout 最多四个")
+            errors.append(msg("note.tip_callouts"))
         if groups.count("other") > cls._CALLOUT_LIMITS["other"]:
-            errors.append("非摘要 Callout 最多两个")
+            errors.append(msg("note.other_callouts"))
         if len(re.findall(r"==.+?==", structural)) > 2:
-            errors.append("高亮最多两处")
+            errors.append(msg("note.highlights"))
         errors += mermaid_errors(markdown)
         if re.search(rf"(?m)^{cls._REFERENCE_HEADING}\s*$", structural):
-            errors.append("不得包含参考资料章节")
+            errors.append(msg("note.references_section"))
         _, body = split_frontmatter_block(markdown)
         if body_contains_external_link(body, allowed_external_urls):
-            errors.append("正文不得包含未关联证据来源的链接")
+            errors.append(msg("note.unlinked_source"))
         if cls.body_has_timecode(markdown):
-            errors.append("正文不得标注口播时间或字幕时间码")
+            errors.append(msg("note.timecodes"))
         return errors
+
+
+# The model's wording for each validation issue, sent back in the repair prompt.
+# The App's wording for the same codes lives in Localizable.strings.
+_REPAIR_FEEDBACK = {
+    "note.tags_count": "YAML tags 必须包含 3–5 个主题标签",
+    "note.tags_empty": "YAML tags 必须是非空字符串",
+    "note.tags_duplicate": "YAML tags 不得重复",
+    "note.tags_source": "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签",
+    "note.wiki_link": "不得包含 Wiki 链接",
+    "note.title_missing": "YAML 必须包含 title",
+    "note.title_not_text": "YAML title 必须是非空字符串",
+    "note.yaml_external_link": "YAML 仅允许 source 和 evidence 包含外部链接或域名",
+    "note.source_mismatch": "YAML 必须包含正确的 source 链接",
+    "note.frontmatter_missing": "必须以 YAML frontmatter 开头",
+    "note.frontmatter_duplicate_key": "YAML frontmatter 不得包含重复键",
+    "note.frontmatter_unparsable": "YAML frontmatter 必须可以被正确解析",
+    "note.h1_count": "必须且只能包含一个 H1",
+    "note.h1_title_mismatch": "YAML title 必须与 H1 完全一致",
+    "note.callout_marker": "Callout 标记必须位于引用块首行，不能在同一引用块内重复",
+    "note.abstract_count": "必须且只能包含一个核心摘要 Callout",
+    "note.abstract_shape": "核心摘要必须包含一句结论和 1–5 个要点",
+    "note.summary_section": "必须且只能包含一个总结章节，标题固定为 `{heading}`",
+    "note.structure_order": "成品结构必须依次为 H1、核心摘要、正文和总结",
+    "note.footnotes": "最终笔记不得包含字幕脚注",
+    "note.original_title_repeated": "原视频标题不得重复",
+    "note.unverified_block": "成功笔记不得包含待核实项",
+    "note.raw_transcript": "最终笔记不得附带原始字幕",
+    "note.tip_callouts": "补充 Callout 最多四个",
+    "note.other_callouts": "非摘要 Callout 最多两个",
+    "note.highlights": "高亮最多两处",
+    "note.references_section": "不得包含参考资料章节",
+    "note.unlinked_source": "正文不得包含未关联证据来源的链接",
+    "note.timecodes": "正文不得标注口播时间或字幕时间码",
+    "note.mermaid_count": "Mermaid 最多三张",
+    "note.mermaid_unclosed": "Mermaid 图的代码块没有闭合，请在图的末尾单独一行补上 ```",
+    "note.mermaid_empty": "Mermaid 图是空的，请写出图的内容或删掉这个代码块",
+    "note.mermaid_type": "Mermaid 图第一行必须是图类型，例如 flowchart TD、sequenceDiagram、mindmap",
+    "note.mermaid_no_nodes": "Mermaid 图只有图类型，没有节点，请补上内容或删掉这个代码块",
+    "note.mermaid_parentheses": 'Mermaid 图的节点文字含半角括号，必须用双引号包住，例如 A["文字(说明)"]',
+}
+
+
+def repair_feedback(issues: list[Message]) -> list[str]:
+    # Only text parameters reach this wording (the summary heading).
+    return [_REPAIR_FEEDBACK[issue.code].format_map(issue.params) for issue in issues]

@@ -12,6 +12,7 @@ import pytest
 
 from app import main
 from app.config import _note_language_from_environment, note_output
+from app.messages import msg
 from app.note_format import NoteFormatter
 from app.note_language import CHINESE, ENGLISH, wording
 from app.note_markdown import inner_frontmatter, load_yaml_mapping
@@ -143,11 +144,11 @@ def test_english_evidence_labels_cover_every_status() -> None:
 
 
 def test_english_note_needs_the_english_summary_heading() -> None:
-    assert not any("总结章节" in error for error in NoteFormatter.validate_markdown(ENGLISH_RENDER, SOURCE, language="en"))
+    assert not any(error.code == "note.summary_section" for error in NoteFormatter.validate_markdown(ENGLISH_RENDER, SOURCE, language="en"))
     errors = NoteFormatter.validate_markdown(ENGLISH_RENDER, SOURCE, language="zh")
-    assert "必须且只能包含一个总结章节，标题固定为 `## 总结`" in errors
+    assert msg("note.summary_section", heading="## 总结") in errors
     chinese = ENGLISH_RENDER.replace("## Summary", "## 总结")
-    assert "必须且只能包含一个总结章节，标题固定为 `## Summary`" in NoteFormatter.validate_markdown(
+    assert msg("note.summary_section", heading="## Summary") in NoteFormatter.validate_markdown(
         chinese, SOURCE, language="en"
     )
 

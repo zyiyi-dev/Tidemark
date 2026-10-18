@@ -346,14 +346,14 @@ private struct IngestLane: View {
             }
             .help(ClawdFeeding.hint.localizedDisplay(for: appLanguage))
             HStack(alignment: .center, spacing: 6) {
-                Text((hungry ? "松手，喂给 Clawd" : summary).localizedDisplay(for: appLanguage))
+                Text((hungry ? "松手，喂给 Clawd" : summary).resolved(appLanguage))
                     .contentTransition(.opacity)
                 Spacer(minLength: 8)
                 if storedToday > 0 {
                     Text("今天".localizedDisplay(for: appLanguage))
                     InkTally(count: min(storedToday, Self.tallyLimit), size: 10)
                         .accessibilityElement()
-                        .accessibilityLabel("今天录入 \(storedToday) 条".localizedDisplay(for: appLanguage))
+                        .accessibilityLabel("今天录入 {count} 条".localizedDisplay(for: appLanguage, ["count": .number(storedToday)]))
                 }
             }
             .font(.caption)
@@ -397,9 +397,9 @@ private struct IngestLane: View {
         return queued > 0 ? .idle : .sleeping
     }
 
-    private var summary: String {
-        if processing > 0 { return "正在录入 \(processing) 个视频" }
-        if queued > 0 { return "\(queued) 个视频排队中" }
+    private var summary: AppText {
+        if processing > 0 { return .localized("正在录入 {count} 个视频", ["count": .number(processing)]) }
+        if queued > 0 { return .localized("{count} 个视频排队中", ["count": .number(queued)]) }
         return "空闲"
     }
 

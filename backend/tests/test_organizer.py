@@ -10,6 +10,7 @@ from app.categories import CategoryRegistry
 from app.config import FALLBACK_CATEGORY_PATH, INITIAL_CATEGORIES, settings
 from app.dashscope_client import DashScopeError
 from app.database import Database
+from app.messages import Message, msg
 from app.models import (
     Analysis,
     CategoryDecision,
@@ -46,7 +47,7 @@ from tests.fakes import (
     write_note_policy,
 )
 
-TRUNCATED = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
+TRUNCATED = msg("model.length_limit")
 CLAIM_TEXT = "需要核实的观点。这是一段足够长的测试字幕，用来驱动恢复流程。"
 
 
@@ -92,7 +93,7 @@ def conflict(unit_id: str = "u1", **fields) -> Evidence:
     return Evidence("核实项", "确认事实", "公开来源与视频说法不一致", status="conflicted", unit_ids=[unit_id], **fields)
 
 
-def billed_rejection(message: str, input_tokens: int, output_tokens: int) -> DashScopeError:
+def billed_rejection(message: Message, input_tokens: int, output_tokens: int) -> DashScopeError:
     error = DashScopeError(message)
     error.usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens)
     return error
@@ -108,7 +109,7 @@ async def run(organizer: TranscriptOrganizer, text: str | None = None, progress=
 @pytest.mark.parametrize("raw", ['{"proposed_title":]}', '{"proposed_title":"标题","content_units":7}',
                                  '{"proposed_title":"标题","verification_queries":7}'])
 def test_unparseable_analysis_keeps_raw_response_for_the_job_checkpoint(raw: str) -> None:
-    with pytest.raises(AnalysisParseError, match="分析 JSON 无法解析") as exc_info:
+    with pytest.raises(AnalysisParseError, match=r"organize\.analysis_unparsable") as exc_info:
         TranscriptOrganizer._parse_analysis_response(raw)
     assert exc_info.value.raw_response == raw
 
@@ -127,7 +128,7 @@ async def test_empty_ledger_retries_analysis_once(tmp_path: Path, recovers: bool
     organizer = TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh")
 
     if not recovers:
-        with pytest.raises(AnalysisParseError, match="分析未抽出内容账本") as exc_info:
+        with pytest.raises(AnalysisParseError, match=r"organize\.no_ledger") as exc_info:
             await run(organizer)
         assert "content_units" in exc_info.value.raw_response
     else:
@@ -144,7 +145,7 @@ async def test_fabricated_analysis_retries_once_then_reports_alignment_failure(t
     fake.content_units[0].source_segment_ids = ["invented"]
     client = StageClient(analysis=asdict(fake))
 
-    with pytest.raises(AnalysisParseError, match="对齐"):
+    with pytest.raises(AnalysisParseError, match=r"organize\.unaligned"):
         await run(
             TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"),
             "这是一段真实的测试字幕，只说明如何记录当天观察到的天气情况。",
@@ -249,15 +250,15 @@ async def test_authors_usual_category_goes_to_analysis_and_not_to_the_writer(tmp
 
 @pytest.mark.asyncio
 async def test_truncated_analysis_tokens_reach_the_job_record(tmp_path: Path) -> None:
-    reports: list[tuple[str, int, dict]] = []
+    reports: list[tuple[Message, int, dict]] = []
 
     async def progress(stage, value, extra):
         reports.append((stage, value, dict(extra)))
 
     client = StageClient(analysis=billed_rejection(TRUNCATED, 9000, 8000))
-    with pytest.raises(DashScopeError, match="长度上限"):
+    with pytest.raises(DashScopeError, match=r"model\.length_limit"):
         await run(TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"), progress=progress)
-    assert reports[-1] == ("分析字幕与核实需求", 58, {"input_tokens": 9000, "output_tokens": 8000})
+    assert reports[-1] == (msg("stage.analyzing_needs"), 58, {"input_tokens": 9000, "output_tokens": 8000})
 
 
 # Rendering, Vault context and the unverified rule
@@ -342,7 +343,10 @@ async def test_vault_context_search_does_not_block_event_loop() -> None:
 async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retries_without_it(tmp_path: Path, request_format, render_flags) -> None:
     def render(_messages, *, enable_thinking=False, **_kwargs):
         if enable_thinking:
-            return DashScopeError("调用DeepSeek失败：enable_thinking is not supported", status_code=400)
+            return DashScopeError(
+                msg("model.request_failed", action=msg("model.action.call", model="DeepSeek"), detail="enable_thinking is not supported"),
+                status_code=400, detail="enable_thinking is not supported",
+            )
         return VALID.replace("正文内容。", "作者声称准确率为 99%。")
 
     client = StageClient(
@@ -375,7 +379,7 @@ async def test_truncated_render_tokens_reach_the_research_checkpoint(tmp_path: P
     async def checkpoint(_analysis, _evidence, usage):
         saved.append((usage.input_tokens, usage.output_tokens))
 
-    with pytest.raises(DashScopeError, match="长度上限"):
+    with pytest.raises(DashScopeError, match=r"model\.length_limit"):
         await TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh").organize(
             video_metadata(), TranscriptionResult(line, [TranscriptSegment("s1", 0, 1, line)]), idle_progress,
             checkpoint=checkpoint,
@@ -775,7 +779,7 @@ async def test_final_validation_failure_does_not_create_category_directory(tmp_p
         ),
     )
 
-    with pytest.raises(QualityGateError, match="带质量提示的成品未通过机械验收"):
+    with pytest.raises(QualityGateError, match=r"organize\.final_validation_failed"):
         await run(organizer, initial_analysis=analysis)
 
     assert not (vault / "软件工程").exists()

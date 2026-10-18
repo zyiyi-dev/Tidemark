@@ -93,7 +93,7 @@ async def test_every_bailian_request_stops_before_sending_without_a_key(monkeypa
     for call in calls:
         with pytest.raises(DashScopeError) as missing:
             await call
-        assert (str(missing.value), missing.value.kind, missing.value.status_code) == (
+        assert (missing.value.message, missing.value.kind, missing.value.status_code) == (
             BAILIAN_KEY_MISSING, "credential_missing", None,
         )
 
@@ -112,7 +112,7 @@ async def test_a_custom_model_writes_without_a_bailian_key(monkeypatch) -> None:
     assert (await client.generate([{"role": "user", "content": "整理"}]))[0] == "完成"
     assert sent[0]["model"] == "custom"
     # Search still runs on Bailian only.
-    with pytest.raises(DashScopeError, match="没有阿里云百炼 API Key"):
+    with pytest.raises(DashScopeError, match=r"model\.bailian_key_missing"):
         await client.generate([{"role": "user", "content": "查询"}], enable_search=True)
 
 
@@ -125,5 +125,5 @@ async def test_bailian_search_check_names_the_missing_key(monkeypatch) -> None:
     monkeypatch.setattr("app.runtime_credentials.runtime_credentials", store)
 
     assert await search_tools.test_search_connection("bailian") == {
-        "ok": False, "provider": "bailian", "message": BAILIAN_KEY_MISSING,
+        "ok": False, "provider": "bailian", "message": BAILIAN_KEY_MISSING.to_dict(),
     }

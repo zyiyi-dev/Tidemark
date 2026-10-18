@@ -34,13 +34,14 @@ func testMultipleDataLines() throws {
 func testResearchStateModelsAndDefaults() throws {
     let job = try JSONDecoder().decode(
         Job.self,
-        from: Data(#"{"id":"research","status":"needs_action","details":{"research_state":{"provider":"firecrawl","status":"paused","search_count":7,"read_count":3,"elapsed_seconds":12.5,"current_query":"官方定义","stop_reason":"stall","actions":["换检索方向"]},"research_findings":[{"query":"官方定义","status":"verified","summary":"正文支持","sources":[{"title":"官方文档","url":"https://official.example/doc"}]}]}}"#.utf8)
+        from: Data(#"{"id":"research","status":"needs_action","details":{"research_state":{"provider":"firecrawl","status":"paused","search_count":7,"read_count":3,"elapsed_seconds":12.5,"current_query":"官方定义","stop_reason":{"code":"research.no_progress","params":{}},"actions":["换检索方向"]},"research_findings":[{"query":"官方定义","status":"verified","summary":"正文支持","sources":[{"title":"官方文档","url":"https://official.example/doc"}]}]}}"#.utf8)
     )
     try expect(job.researchState.provider == "firecrawl", "任务应解码研究服务")
     try expect(job.researchState.status == "paused", "暂停状态应从 details.research_state 解码")
     try expect(job.researchState.searchCount == 7 && job.researchState.readCount == 3, "研究调用计数解码错误")
     try expect(job.researchFindings.count == 1, "任务应解码 research_findings")
     try expect(job.researchFindings[0].status == "verified" && job.researchFindings[0].sources[0].url == "https://official.example/doc", "研究 finding 字段解码错误")
+    try expect(job.researchState.stopReason == .localized("research.no_progress"), "停止原因应解码为消息代码")
     try expect(job.isResearchPaused && job.canControlPausedResearch, "暂停任务应允许继续控制")
     try expect(!job.canStopResearch && !job.canRefreshResearch, "暂停任务不得显示停止或刷新入口")
 
@@ -129,7 +130,7 @@ func testResearchControlAndSearchTestAPIContracts() async throws {
         }
         try expect(request.url?.path == "/api/search/test", "搜索测试必须使用固定 API 路径")
         captured.append(body, to: "search")
-        let payload = #"{"ok":true,"provider":"firecrawl","message":"连接成功"}"#
+        let payload = #"{"ok":true,"provider":"firecrawl","message":{"code":"search_test.firecrawl_ok","params":{}}}"#
         return (response(for: request), [Data(payload.utf8)])
     }
     defer { MockURLProtocol.handler = nil }
@@ -172,23 +173,23 @@ func testAPIResponses() async throws {
     try expect(!moved.indexSyncNeeded, "响应没有 index_sync_needed 时视为索引已跟上")
 
     MockURLProtocol.handler = { request in
-        let payload = #"{"jobs":[{"id":"new","status":"queued"}],"skipped":[{"url":"duplicate","reason":"该链接已在处理中，已跳过"}],"failed":[{"url":"bad","reason":"temporary error"}]}"#
+        let payload = #"{"jobs":[{"id":"new","status":"queued"}],"skipped":[{"url":"duplicate","reason":{"code":"submission.duplicate_processing","params":{}}}],"failed":[{"url":"bad","reason":{"code":"error.unexpected","params":{"detail":"temporary error"}}}]}"#
         return (response(for: request, status: 202), [Data(payload.utf8)])
     }
     let created = try await client.createJobs(text: "https://v.douyin.com/new/")
     try expect(created.jobs.first?.id == "new" && created.skipped.count == 1 && created.failed.count == 1,
                "部分成功的 202 响应应同时解码 jobs/skipped/failed")
-    try expect(created.skipped.first?.url == "duplicate" && created.failed.first?.reason == "temporary error",
+    try expect(created.skipped.first?.url == "duplicate" && created.failed.first?.reason == .localized("error.unexpected", ["detail": .verbatim("temporary error")]),
                "skipped/failed 必须解码为结构体而不是 JSONValue")
 
     MockURLProtocol.handler = { request in
-        (response(for: request, status: 422), [Data(#"{"detail":"没有找到有效的抖音公开链接"}"#.utf8)])
+        (response(for: request, status: 422), [Data(#"{"detail":{"code":"submission.no_links","params":{}}}"#.utf8)])
     }
     do {
         _ = try await client.createJobs(text: "invalid")
         throw ContractFailure.failed("非 2xx 响应必须失败")
     } catch let error as APIClientError {
-        try expect(error == .server(status: 422, detail: "没有找到有效的抖音公开链接"), "应保留中文 detail")
+        try expect(error == .server(status: 422, detail: .localized("submission.no_links")), "应解码 worker 的消息代码")
     }
 
     MockURLProtocol.handler = { request in
@@ -198,7 +199,7 @@ func testAPIResponses() async throws {
         _ = try await client.jobs(view: .current)
         throw ContractFailure.failed("非 JSON 错误响应必须失败")
     } catch let error as APIClientError {
-        try expect(error == .server(status: 500, detail: "plain upstream error"), "应保留非 JSON 错误正文")
+        try expect(error == .server(status: 500, detail: .verbatim("plain upstream error")), "应保留非 JSON 错误正文")
     }
 
     MockURLProtocol.handler = { request in
@@ -214,7 +215,7 @@ func testAPIResponses() async throws {
     let reconcile = CapturedHTTPRequest()
     MockURLProtocol.handler = { request in
         reconcile.store(request)
-        let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":2,"last_sync_at":"now","last_error":"","changes":1}"#
+        let payload = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":2,"last_sync_at":"now","last_error":null,"changes":1}"#
         return (response(for: request), [Data(payload.utf8)])
     }
     let synchronized = try await client.reconcileWorkspace()
@@ -435,7 +436,7 @@ func testSSEParserDropsUnboundedLineWithoutNewline() throws {
 }
 
 func testJobEventEnvelopeDecodesWorkspaceSync() throws {
-    let payload = Data(#"{"type":"workspace_sync","vault_sync":{"state":"idle","note_count":2,"last_sync_at":"now","last_error":"","changes":1}}"#.utf8)
+    let payload = Data(#"{"type":"workspace_sync","vault_sync":{"state":"idle","note_count":2,"last_sync_at":"now","last_error":null,"changes":1}}"#.utf8)
     let envelope = try JSONDecoder().decode(JobEventEnvelope.self, from: payload)
     try expect(envelope.type == "workspace_sync", "workspace_sync 事件类型应可解码")
     try expect(envelope.vaultSync?.state == "idle" && envelope.vaultSync?.noteCount == 2, "vault_sync 不得因为默认值被合成解码丢掉")
@@ -443,7 +444,7 @@ func testJobEventEnvelopeDecodesWorkspaceSync() throws {
 
 func testSettingsStatusDecodesVaultSync() throws {
     let vaultSync: [String: Any] = [
-        "state": "idle", "note_count": 4, "last_sync_at": "now", "last_error": "", "changes": 2,
+        "state": "idle", "note_count": 4, "last_sync_at": "now", "last_error": NSNull(), "changes": 2,
         "directory_sync_at": "dir", "index_sync_at": "idx",
     ]
     let status = try JSONDecoder().decode(SettingsStatus.self, from: settingsStatusJSON(fields: ["vault_sync": vaultSync]))
@@ -490,19 +491,19 @@ func testJobRepliesRequireRevision() throws {
     let list = try decoder.decode(JobListResponse.self, from: Data(#"{"jobs":[],"revision":4}"#.utf8))
     let action = try decoder.decode(JobActionResponse.self, from: Data(#"{"id":"a","status":"queued","revision":5}"#.utf8))
     try expect(list.revision == 4 && action.revision == 5, "revision 必须原样解码")
-    let allFailed = try decoder.decode(CreateJobsResponse.self, from: Data(#"{"jobs":[],"skipped":[],"failed":[{"url":"x","reason":"y"}],"detail":"全部失败"}"#.utf8))
+    let allFailed = try decoder.decode(CreateJobsResponse.self, from: Data(#"{"jobs":[],"skipped":[],"failed":[{"url":"x","reason":{"code":"error.unexpected","params":{"detail":"y"}}}],"detail":{"code":"submission.all_failed","params":{"failed":1,"first":{"code":"error.unexpected","params":{"detail":"y"}}}}}"#.utf8))
     try expect(allFailed.revision == nil, "全部创建失败时后端不返回 revision，仍须可读")
 }
 
 func testSearchTestResultRequiresEveryField() throws {
     let decoder = JSONDecoder()
-    let failed = try decoder.decode(SearchTestResult.self, from: Data(#"{"ok":false,"provider":"firecrawl","message":"未配置 Firecrawl API Key"}"#.utf8))
-    try expect(failed == SearchTestResult(ok: false, provider: "firecrawl", message: "未配置 Firecrawl API Key"), "完整的失败结果必须正常解码")
-    for payload in [#"{"provider":"bailian","message":""}"#, #"{"ok":true,"message":""}"#, #"{"ok":true,"provider":"bailian"}"#] {
+    let failed = try decoder.decode(SearchTestResult.self, from: Data(#"{"ok":false,"provider":"firecrawl","message":{"code":"search_test.firecrawl_key_missing","params":{}}}"#.utf8))
+    try expect(failed == SearchTestResult(ok: false, provider: "firecrawl", message: .localized("search_test.firecrawl_key_missing")), "完整的失败结果必须正常解码")
+    for payload in [#"{"provider":"bailian","message":{"code":"search_test.bailian_ok","params":{}}}"#, #"{"ok":true,"message":{"code":"search_test.bailian_ok","params":{}}}"#, #"{"ok":true,"provider":"bailian"}"#, #"{"ok":true,"provider":"bailian","message":"可用"}"#] {
         try expect((try? decoder.decode(SearchTestResult.self, from: Data(payload.utf8))) == nil, "缺字段的搜索测试结果必须解码失败：\(payload)")
     }
     try expect(
-        (try? decoder.decode(SearchTestResult.self, from: Data(#"{"ok":"yes","provider":"bailian","message":""}"#.utf8))) == nil,
+        (try? decoder.decode(SearchTestResult.self, from: Data(#"{"ok":"yes","provider":"bailian","message":{"code":"search_test.bailian_ok","params":{}}}"#.utf8))) == nil,
         "类型错误的搜索测试结果必须解码失败"
     )
 }

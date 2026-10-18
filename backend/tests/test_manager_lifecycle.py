@@ -11,6 +11,7 @@ from app.database import Database
 from app.downloader import DownloadResult
 from app.models import VideoMetadata
 from app.pipeline import JobManager
+from app.messages import msg
 from app.service_instance_lock import ServiceInstanceLock
 from tests.fakes import cleanup_raises_busy, seed_job
 
@@ -24,7 +25,7 @@ def make_terminal_job(tmp_path: Path, status: str = "failed") -> tuple[Database,
     database = Database(tmp_path / "jobs.sqlite3")
     database.initialize()
     seed_job(database, "job-1", "https://v.douyin.com/job", str(work_dir))
-    database.update_job("job-1", status=status, stage="处理失败")
+    database.update_job("job-1", status=status, stage=msg("stage.analyzing"))
     (work_dir / "checkpoint.json").write_text("{}", encoding="utf-8")
     return database, "job-1", work_dir
 
@@ -53,7 +54,7 @@ async def test_running_cleanup_blocks_retry_cleanup_and_delete(tmp_path: Path, m
     try:
         assert await asyncio.to_thread(started.wait, 1)
         assert database.get_job(job_id)["cleanup_pending"] == 2
-        with pytest.raises(ValueError, match="正在清理"):
+        with pytest.raises(ValueError, match=r"job\.cleanup_busy"):
             await manager.retry(job_id)
     finally:
         release.set()
@@ -70,7 +71,7 @@ async def test_retry_keeps_checkpoints_and_rejects_later_cleanup(tmp_path: Path)
     manager = JobManager(database, jobs_root=tmp_path / "jobs")
 
     retried = await manager.retry(job_id)
-    with pytest.raises(ValueError, match="只能清理"):
+    with pytest.raises(ValueError, match=r"job\.cleanup_only_finished"):
         await manager.cleanup.cleanup_failed(job_id)
 
     assert retried["status"] == "queued"
@@ -81,7 +82,7 @@ async def test_retry_keeps_checkpoints_and_rejects_later_cleanup(tmp_path: Path)
 async def test_retry_directory_failure_leaves_job_untouched(tmp_path: Path, monkeypatch) -> None:
     database, job_id, work_dir = make_terminal_job(tmp_path)
     shutil.rmtree(work_dir)
-    database.update_job(job_id, cleanup_pending=1, cleanup_error="旧清理提示")
+    database.update_job(job_id, cleanup_pending=1, cleanup_error=msg("cleanup.interrupted"))
     manager = JobManager(database, jobs_root=tmp_path / "jobs")
     original_mkdir = Path.mkdir
 
@@ -91,11 +92,11 @@ async def test_retry_directory_failure_leaves_job_untouched(tmp_path: Path, monk
         original_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", fail_target_mkdir)
-    with pytest.raises(ValueError, match="目录不可写"):
+    with pytest.raises(ValueError, match=r"job\.temp_dir_unavailable .*目录不可写"):
         await manager.retry(job_id)
 
     job = database.get_job(job_id)
-    assert (job["status"], job["cleanup_pending"], job["cleanup_error"]) == ("failed", 1, "旧清理提示")
+    assert (job["status"], job["cleanup_pending"], job["cleanup_error"]) == ("failed", 1, msg("cleanup.interrupted").to_dict())
     assert manager.queue.empty()
 
 
@@ -105,11 +106,11 @@ async def test_cleanup_failure_keeps_status_and_records_error(tmp_path: Path, mo
     manager = JobManager(database, jobs_root=tmp_path / "jobs")
     monkeypatch.setattr(manager.cleanup, "remove_work_dir", cleanup_raises_busy)
 
-    with pytest.raises(ValueError, match="目录正被占用"):
+    with pytest.raises(ValueError, match=r"job\.cleanup_failed .*目录正被占用"):
         await manager.cleanup.cleanup_failed(job_id)
 
     job = database.get_job(job_id)
-    assert (job["status"], job["cleanup_pending"], job["cleanup_error"]) == ("needs_action", 1, "目录正被占用")
+    assert (job["status"], job["cleanup_pending"], job["cleanup_error"]) == ("needs_action", 1, msg("error.unexpected", detail="目录正被占用").to_dict())
     assert work_dir.exists()
 
 
@@ -118,7 +119,7 @@ async def test_failed_delete_keeps_record_on_cleanup_failure_and_rejects_unsafe_
     database, job_id, work_dir = make_terminal_job(tmp_path)
     manager = JobManager(database, jobs_root=tmp_path / "jobs")
     monkeypatch.setattr(manager.cleanup, "remove_work_dir", cleanup_raises_busy)
-    with pytest.raises(ValueError, match="临时文件清理失败"):
+    with pytest.raises(ValueError, match=r"job\.cleanup_failed"):
         await manager.cleanup.delete(job_id)
     assert database.get_job(job_id)["deleted_at"] == ""
     assert database.get_job(job_id)["cleanup_pending"] == 1
@@ -135,15 +136,15 @@ async def test_failed_delete_keeps_record_on_cleanup_failure_and_rejects_unsafe_
 
 def test_initialize_recovers_interrupted_work_only_when_asked(tmp_path: Path) -> None:
     database, job_id, _ = make_terminal_job(tmp_path)
-    database.update_job(job_id, status="downloading", stage="下载中", cleanup_pending=2)
+    database.update_job(job_id, status="downloading", stage=msg("stage.waiting_download"), cleanup_pending=2)
 
     database.initialize()
     assert database.get_job(job_id)["status"] == "downloading"
 
     database.initialize(recover_interrupted_jobs=True)
     recovered = database.get_job(job_id)
-    assert (recovered["status"], recovered["stage"], recovered["cleanup_pending"]) == ("queued", "等待恢复", 1)
-    assert "中断" in recovered["cleanup_error"]
+    assert (recovered["status"], recovered["stage"], recovered["cleanup_pending"]) == ("queued", msg("stage.recovering").to_dict(), 1)
+    assert recovered["cleanup_error"] == msg("cleanup.interrupted").to_dict()
 
 
 def test_service_instance_lock_is_exclusive_and_reusable(tmp_path: Path) -> None:
@@ -168,7 +169,7 @@ async def test_second_manager_cannot_start_or_requeue_active_jobs(tmp_path: Path
         work_dir = tmp_path / "jobs" / "active"
         work_dir.mkdir(parents=True)
         seed_job(first.db, "active", "https://v.douyin.com/active", str(work_dir))
-        first.db.update_job("active", status="downloading", stage="下载中")
+        first.db.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
 
         with pytest.raises(RuntimeError, match=LOCK_HELD):
             await second.start()

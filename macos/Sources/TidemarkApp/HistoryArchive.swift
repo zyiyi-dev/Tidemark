@@ -63,21 +63,20 @@ struct HistoryDayBucket: Identifiable, Equatable, Sendable {
     }
 
     func menuTitle(calendar: Calendar = .autoupdatingCurrent, language: AppLanguage = .chinese) -> String {
-        if language == .english { return "\(shortDateText(calendar: calendar, language: language)) · \(count) entries" }
-        return "\(shortDateText(calendar: calendar)) · \(count) 条"
+        "{date} · {count} 条".localizedDisplay(for: language, counted(shortDateText(calendar: calendar, language: language)))
     }
 
     func helpText(calendar: Calendar = .autoupdatingCurrent, language: AppLanguage = .chinese) -> String {
-        if language == .english { return "\(fullDateText(calendar: calendar, language: language)) · \(count) entries" }
-        return "\(fullDateText(calendar: calendar)) · \(count) 条录入"
+        "{date} · {count} 条录入".localizedDisplay(for: language, counted(fullDateText(calendar: calendar, language: language)))
     }
 
     func accessibilityLabel(isSelected: Bool, calendar: Calendar = .autoupdatingCurrent, language: AppLanguage = .chinese) -> String {
-        if language == .english {
-            return "\(fullDateText(calendar: calendar, language: language)), \(count) entries\(isSelected ? ", selected" : "")"
-        }
-        let selected = isSelected ? "，已选择" : ""
-        return "\(fullDateText(calendar: calendar))，\(count) 条录入\(selected)"
+        (isSelected ? "{date}，{count} 条录入，已选择" : "{date}，{count} 条录入")
+            .localizedDisplay(for: language, counted(fullDateText(calendar: calendar, language: language)))
+    }
+
+    private func counted(_ date: String) -> [String: AppText] {
+        ["date": .verbatim(date), "count": .number(count)]
     }
 }
 

@@ -10,7 +10,8 @@ from app.config import note_output, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
 from app.job_cleanup import raise_if_cleanup_busy, work_dir_for_job
-from app.job_processor import JobProcessor, job_note_language, safe_error, token_totals
+from app.job_processor import JobProcessor, job_note_language, token_totals
+from app.messages import MessageValueError, message_of, msg
 from app.models import Analysis, OrganizedNote, Usage
 from app.note_format import NoteFormatter
 from app.organizer import evidence_trace, verification_label
@@ -75,15 +76,15 @@ class ResearchRefresh:
         job = self.db.get_job(job_id)
         raise_if_cleanup_busy(job, stale=False)
         if provider not in {None, "bailian", "firecrawl"}:
-            raise ValueError("未知搜索服务")
+            raise MessageValueError(msg("research.unknown_provider"))
         if action != "finish" and provider == "firecrawl" and not credentials.get_firecrawl_api_key():
-            raise ValueError("请先配置 Firecrawl API Key")
+            raise MessageValueError(msg("research.firecrawl_key_required"))
         control = self.controls.get(job_id)
         if action == "finish" and control is not None and job["status"] in {"analyzing", "verifying"}:
             control.finish_requested.set()
             return job
         if job_id in self._inflight or control is not None:
-            raise ValueError("任务正在处理，请稍后重试")
+            raise MessageValueError(msg("job.busy"))
         details = dict(job.get("details") or {})
         state = dict(details.get("research_state") or {})
         self._require_research_action(action, str(job["status"]), state)
@@ -101,12 +102,12 @@ class ResearchRefresh:
     def _require_research_action(action: str, status: str, state: dict[str, Any]) -> None:
         if action == "refresh":
             if status != "awaiting_confirmation":
-                raise ValueError("只能重新核实未保存草稿")
+                raise MessageValueError(msg("research.refresh_only_draft"))
         elif action in {"resume", "finish"}:
             if state.get("status") != "paused" or status not in {"needs_action", "awaiting_confirmation"}:
-                raise ValueError("当前任务没有暂停的检索")
+                raise MessageValueError(msg("research.not_paused"))
         else:
-            raise ValueError("未知检索操作")
+            raise MessageValueError(msg("research.unknown_action"))
 
     async def _start_refresh(
         self,
@@ -126,7 +127,7 @@ class ResearchRefresh:
         details["research_state"] = {**(details.get("research_state") or {}), "status": "idle"}
         try:
             updated = await self._update(
-                job_id, status="verifying", stage="重新核实草稿", error="", details_json=details
+                job_id, status="verifying", stage=msg("stage.draft_reverifying"), error=None, details_json=details
             )
             self.tasks[job_id] = asyncio.create_task(
                 self.refresh(
@@ -166,7 +167,7 @@ class ResearchRefresh:
                 inflight_held = True
 
             async def mark_waiting_organize() -> None:
-                await self._update(job_id, stage="等待整理")
+                await self._update(job_id, stage=msg("stage.waiting_organize"))
 
             await self.stages.acquire("organize", notify=mark_waiting_organize)
             organize_held = True
@@ -174,15 +175,15 @@ class ResearchRefresh:
             checkpoints = JobCheckpointStore(self.jobs_root, work_dir_for_job(self.jobs_root, job), expected_job_id=job_id)
             transcription = checkpoints.load_material()
             if transcription is None:
-                raise ValueError("转写检查点已缺失，无法重新核实")
+                raise MessageValueError(msg("research.transcript_checkpoint_missing"))
             restored = checkpoints.load_research(transcription.text)
             evidence = []
             if restored:
                 analysis, evidence, usage = restored
             if align_analysis_sources(analysis, transcription):
-                raise ValueError("字幕原句无法对齐，已保留草稿；请重新整理字幕后核实")
+                raise MessageValueError(msg("research.unaligned"))
             state = dict(usage.research_state)
-            state.update(status="idle", stop_reason="")
+            state.update(status="idle", stop_reason=None)
             usage.research_state = state
 
             async def save(saved_analysis, saved_evidence, saved_usage):
@@ -224,33 +225,37 @@ class ResearchRefresh:
             )
             details["research_state"] = JobProcessor._research_summary(usage.research_state)
             await self._update(
-                job_id, status="awaiting_confirmation", stage="核实完成，正文编辑已保留", error="",
+                job_id, status="awaiting_confirmation", stage=msg("stage.draft_reverified"), error=None,
                 details_json=details, **token_totals(usage, details),
             )
         except ResearchPaused as exc:
             details["research_state"] = JobProcessor._research_summary(exc.state)
             await self._update(
-                job_id, status="awaiting_confirmation", stage="检索已暂停，草稿已保留",
-                error=safe_error(exc), details_json=details,
+                job_id, status="awaiting_confirmation", stage=msg("stage.draft_research_paused"),
+                error=exc.message, details_json=details,
                 **(token_totals(usage, details) if usage is not None else {}),
             )
         except asyncio.CancelledError:
             details["research_state"] = {
                 **details.get("research_state", {}),
                 "status": "paused",
-                "stop_reason": "服务退出，草稿与已取得的证据已保留",
+                "stop_reason": msg("research.service_exited").to_dict(),
             }
             await self._update(
-                job_id, status="awaiting_confirmation", stage="检索已暂停，草稿已保留",
+                job_id, status="awaiting_confirmation", stage=msg("stage.draft_research_paused"),
                 details_json=details,
                 **(token_totals(usage, details) if usage is not None else {}),
             )
             raise
         except Exception as exc:
-            details["research_state"] = {**details.get("research_state", {}), "status": "paused", "stop_reason": "service_error"}
+            details["research_state"] = {
+                **details.get("research_state", {}),
+                "status": "paused",
+                "stop_reason": msg("research.service_error").to_dict(),
+            }
             await self._update(
-                job_id, status="awaiting_confirmation", stage="重新核实未完成，草稿已保留",
-                error=safe_error(exc), details_json=details,
+                job_id, status="awaiting_confirmation", stage=msg("stage.draft_reverify_failed"),
+                error=message_of(exc), details_json=details,
                 **(token_totals(usage, details) if usage is not None else {}),
             )
         finally:

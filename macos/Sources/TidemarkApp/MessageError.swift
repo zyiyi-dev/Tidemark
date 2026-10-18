@@ -1,7 +1,7 @@
 import Foundation
 
-/// An error whose only payload is the user-facing message it shows.
-enum MessageError: LocalizedError {
-    case message(String)
-    var errorDescription: String? { if case .message(let value) = self { value } else { nil } }
+/// An error whose only payload is the message it shows.
+enum MessageError: AppTextError {
+    case message(AppText)
+    var text: AppText { switch self { case .message(let value): value } }
 }

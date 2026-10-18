@@ -36,7 +36,7 @@ extension AppState {
             guard await inspectVault(url) else { return false }
             openVaultSetupInObsidian()
             return true
-        } catch { show(error.localizedDescription); return false }
+        } catch { show(AppText(error)); return false }
     }
 
     func openVaultSetupInObsidian() {
@@ -130,7 +130,7 @@ extension AppState {
                 }
                 guard epoch == sessionEpoch else { return }
                 _ = await launchBackend()
-            } catch { show(error.localizedDescription) }
+            } catch { show(AppText(error)) }
         }
     }
 
@@ -198,7 +198,7 @@ extension AppState {
                 return await launchBackend()
             }
         } catch {
-            show(error.localizedDescription)
+            show(AppText(error))
             return false
         }
     }
@@ -225,7 +225,7 @@ extension AppState {
         do {
             guard try await inCurrentSession({ try await api.rebuildVaultIndex() }) != nil else { return }
             show("本地索引已完整重建", kind: .success)
-        } catch { show(error.localizedDescription) }
+        } catch { show(AppText(error)) }
     }
 
     func restoreFallbackDirectory() async {
@@ -243,7 +243,7 @@ extension AppState {
                 setupIssue = nil
                 await reevaluateReadiness()
             }
-        } catch { show(error.localizedDescription) }
+        } catch { show(AppText(error)) }
     }
 
     @discardableResult
@@ -305,7 +305,7 @@ extension AppState {
                 )
             }.value
         } catch {
-            let reason = "工作区扫描失败：\(error.localizedDescription)"
+            let reason = AppText.localized("工作区扫描失败：{reason}", ["reason": AppText(error)])
             health = nil
             setupIssue = .vaultUnavailable(workspace: original.name, reason: reason)
             show(reason)
@@ -313,7 +313,10 @@ extension AppState {
         }
         var discovered = snapshot.categories
         guard discovered.contains(where: { $0.path == original.fallbackPath }) else {
-            let reason = "低置信度目录“\(original.fallbackPath)”已被删除；请恢复目录或重新配置工作区。"
+            let reason = AppText.localized(
+                "低置信度目录“{path}”已被删除；请恢复目录或重新配置工作区。",
+                ["path": .verbatim(original.fallbackPath)]
+            )
             health = nil
             setupIssue = .fallbackMissing(
                 workspace: original.name,
@@ -361,7 +364,7 @@ extension AppState {
             profile.lastSyncError = error.localizedDescription
             try? saveReconciledProfile(profile, workerOwned: backend.ownership == .owned)
             activeWorkspace = profile
-            show("工作区同步失败：\(error.localizedDescription)")
+            show(.localized("工作区同步失败：{reason}", ["reason": AppText(error)]))
             return false
         }
     }
@@ -414,7 +417,7 @@ extension AppState {
             try workspaceStore.saveProfileState(profile)
             activeWorkspace = profile
         } catch {
-            show("本地工作区状态更新失败：\(error.localizedDescription)")
+            show(.localized("本地工作区状态更新失败：{reason}", ["reason": AppText(error)]))
             activeCycleNeedsReconcile = true
         }
     }

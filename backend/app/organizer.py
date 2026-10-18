@@ -22,6 +22,7 @@ from app.config import (
     settings,
 )
 from app.dashscope_client import DashScopeClient, DashScopeError
+from app.messages import Message, MessageRuntimeError, msg
 from app.page_fetcher import SafePageFetcher
 from app.models import (
     Analysis,
@@ -35,7 +36,7 @@ from app.models import (
     Usage,
     VideoMetadata,
 )
-from app.note_format import NoteFormatter
+from app.note_format import NoteFormatter, repair_feedback
 from app.note_language import wording
 from app.note_quality_warnings import (
     content_unresolved_warnings,
@@ -70,11 +71,11 @@ from app.search_tools import ResearchLedger, normalize_url, unique_by_url, url_i
 from app.vault_index import RetrievedNote, VaultIndex
 
 
-ProgressCallback = Callable[[str, int, dict[str, Any]], Awaitable[None]]
+ProgressCallback = Callable[[Message, int, dict[str, Any]], Awaitable[None]]
 ResearchCheckpoint = Callable[[Analysis, list[Evidence], Usage], Awaitable[None]]
 DraftCheckpoint = Callable[[str], Awaitable[None]]
 
-_ANALYSIS_STAGE = "分析字幕与核实需求"
+_ANALYSIS_STAGE = msg("stage.analyzing_needs")
 # One alignment retry, and each of those two requests is one `_complete` call
 # of at most 3 requests. One analysis therefore calls the model at most 6 times.
 _ANALYSIS_RETRY_RULE = (
@@ -87,18 +88,18 @@ _REVIEW_RETRY_RULE = "\n\n上次的回复不是有效的 JSON。请重新复核�
 _OUTPUT_LIMIT_ERROR = re.compile(r"max_(?:completion_)?tokens|output tokens|\[\s*1\s*,\s*\d+\s*\]", re.IGNORECASE)
 
 
-class OrganizerError(RuntimeError):
+class OrganizerError(MessageRuntimeError):
     pass
 
 
 class AnalysisParseError(OrganizerError):
-    def __init__(self, message: str, raw_response: str) -> None:
+    def __init__(self, message: Message, raw_response: str) -> None:
         super().__init__(message)
         self.raw_response = raw_response
 
 
 class QualityGateError(OrganizerError):
-    def __init__(self, message: str, *, usage: Usage | None = None) -> None:
+    def __init__(self, message: Message, *, usage: Usage | None = None) -> None:
         super().__init__(message)
         self.usage = usage
 
@@ -194,7 +195,7 @@ class _OrganizeRun:
             markdown, self.analysis, self.metadata, self.evidence, language=self.language
         )
 
-    def validate(self, markdown: str) -> list[str]:
+    def validate(self, markdown: str) -> list[Message]:
         return TranscriptOrganizer._validate_markdown(
             markdown, self.metadata, self.related_notes, self.evidence, language=self.language
         )
@@ -315,7 +316,7 @@ class TranscriptOrganizer:
         evidence: list[Evidence] | None = None,
         *,
         language: str,
-    ) -> list[str]:
+    ) -> list[Message]:
         return NoteFormatter.validate_markdown(
             markdown,
             expected_original_video_url=metadata.canonical_url or metadata.source_url,
@@ -433,7 +434,7 @@ class TranscriptOrganizer:
         preferred_category: str,
     ) -> _OrganizeRun:
         if len(transcription.text.strip()) < 20:
-            raise OrganizerError("字幕内容过短，无法可靠整理")
+            raise OrganizerError(msg("organize.transcript_too_short"))
         note_policy = self.note_policy_path.read_text(encoding="utf-8")
         categories = self._category_specs()
         material = video_material(metadata, transcription)
@@ -496,8 +497,8 @@ class TranscriptOrganizer:
         analysis = self._parse_analysis_response(retry_text)
         invalid_sources = align_analysis_sources(analysis, run.transcription, recover_segments=True)
         if not analysis.content_units or invalid_sources:
-            message = "分析未抽出内容账本" if not analysis.content_units else "字幕原句无法对齐"
-            raise AnalysisParseError(message, retry_text)
+            code = "organize.no_ledger" if not analysis.content_units else "organize.unaligned"
+            raise AnalysisParseError(msg(code), retry_text)
         return analysis, not fresh
 
     async def _request_analysis(self, run: _OrganizeRun, system_prompt: str) -> str:
@@ -557,7 +558,7 @@ class TranscriptOrganizer:
         ]
 
     async def _render(self, run: _OrganizeRun, search_attempts: int) -> str:
-        await run.progress("生成知识文章", 84, {"search_count": search_attempts})
+        await run.progress(msg("stage.writing"), 84, {"search_count": search_attempts})
         markdown = await self._complete_saving_usage(
             run,
             self._render_messages(run),
@@ -587,7 +588,7 @@ class TranscriptOrganizer:
                     "role": "user",
                     "content": (
                         "系统检查发现这篇文章有以下问题：\n- "
-                        + "\n- ".join(errors)
+                        + "\n- ".join(repair_feedback(errors))
                         + "\n\n只改这些问题，事实、内容和其它结构都不变。"
                         "直接从第一行 `---` 开始输出改好后的完整文章，前面不加任何说明。"
                     ),
@@ -596,13 +597,13 @@ class TranscriptOrganizer:
             max_tokens=self._output_budget(run, "render"),
         )
         run.usage.repair_used = True
-        run.usage.repair_reasons = list(errors)
+        run.usage.repair_reasons = repair_feedback(errors)
         await run.save_research()
         markdown = run.finalize(markdown)
         await run.save_draft(markdown)
         remaining = run.validate(markdown)
         if remaining:
-            raise QualityGateError("整理结果未通过验收：" + "；".join(remaining))
+            raise QualityGateError(msg("organize.validation_failed", issues=remaining))
         return markdown
 
     async def _review(
@@ -612,7 +613,7 @@ class TranscriptOrganizer:
         search_attempts: int,
     ) -> tuple[str, list[str]]:
         """Semantic review; returns the (possibly corrected) markdown and reader warnings."""
-        await run.progress("复核争议表述", 91, {"search_count": search_attempts})
+        await run.progress(msg("stage.reviewing"), 91, {"search_count": search_attempts})
         analysis, evidence = run.analysis, run.evidence
         try:
             review, review_usage = await self._quality_review(
@@ -679,7 +680,7 @@ class TranscriptOrganizer:
         await run.save_research()
         final_errors = run.validate(markdown)
         if final_errors:
-            raise QualityGateError("带质量提示的成品未通过机械验收：" + "；".join(final_errors))
+            raise QualityGateError(msg("organize.final_validation_failed", issues=final_errors))
         return markdown
 
     def _confirm_category(self, analysis: Analysis, decision: CategoryDecision) -> CategoryDecision:
@@ -694,7 +695,7 @@ class TranscriptOrganizer:
             try:
                 self.category_registry.require_active(decision.path)
             except CategoryError as exc:
-                raise QualityGateError(str(exc)) from exc
+                raise QualityGateError(exc.message) from exc
         return decision
 
     @staticmethod
@@ -899,7 +900,7 @@ class TranscriptOrganizer:
             try:
                 return QualityReview.from_dict(extract_json(retry_raw))
             except (JsonObjectError, ModelReplyError) as exc:
-                raise QualityGateError("语义复核没有返回有效 JSON", usage=usage) from exc
+                raise QualityGateError(msg("organize.review_invalid_json"), usage=usage) from exc
 
     async def _complete(
         self,
@@ -937,7 +938,7 @@ class TranscriptOrganizer:
                 if exc.usage:
                     usage.add(exc.usage)
                 budget_rejected = bool(
-                    limit_retry and max_tokens and _OUTPUT_LIMIT_ERROR.search(str(exc))
+                    limit_retry and max_tokens and _OUTPUT_LIMIT_ERROR.search(exc.detail)
                 )
                 if enable_thinking and exc.status_code == 400 and not budget_rejected:
                     enable_thinking = False
@@ -948,7 +949,7 @@ class TranscriptOrganizer:
                     truncated = (exc, max_tokens)
                     retry_at = expanded_output_tokens(max_tokens, request_format)
                 elif limit_retry and max_tokens and exc.status_code == 400:
-                    retry_at = lowered_output_tokens(max_tokens, str(exc))
+                    retry_at = lowered_output_tokens(max_tokens, exc.detail)
                     if retry_at is not None:
                         length_retry = limit_retry = False
                         if truncated is not None and retry_at <= truncated[1]:
@@ -989,7 +990,5 @@ class TranscriptOrganizer:
     def _parse_analysis_response(cls, text: str) -> Analysis:
         try:
             return normalize_analysis(Analysis.from_dict(extract_json(text)))
-        except JsonObjectError as exc:
-            raise AnalysisParseError(str(exc), text) from exc
-        except ModelReplyError as exc:
-            raise AnalysisParseError("分析 JSON 无法解析", text) from exc
+        except (JsonObjectError, ModelReplyError) as exc:
+            raise AnalysisParseError(msg("organize.analysis_unparsable"), text) from exc

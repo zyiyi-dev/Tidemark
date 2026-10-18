@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from app.messages import msg
+
 from tests.fakes import bootstrap_fields
 
 
@@ -272,7 +274,6 @@ def test_visual_checkpoint_missing_any_field_is_ignored(tmp_path: Path) -> None:
     store.save_visual(spoken.text, VisualReading(findings=[VisualFinding("v1", 0, 1000, "屏幕文字", "标题")]))
     fields = _assert_each_missing_field_voids(store.visual_path, lambda: store.load_visual(spoken))
     assert ("findings", 0, "kind") in fields
-    assert ("error",) in fields
 
 
 def test_structured_transcript_missing_any_field_is_ignored(tmp_path: Path) -> None:
@@ -322,6 +323,35 @@ def test_every_older_database_version_has_an_upgrade_step() -> None:
     from app.database_migrations import STEPS
 
     assert sorted(STEPS) == list(range(1, SCHEMA_VERSION))
+
+
+def test_only_upgrades_read_old_sentences() -> None:
+    """The old-text table converts stored data once; reads never fall back to it."""
+    import ast
+
+    backend = Path(__file__).resolve().parents[1]
+    users: dict[str, set[str]] = {}
+    for source in [*sorted((backend / "app").glob("*.py")), backend / "run.py"]:
+        if source.name == "legacy_messages.py":
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        imports = {
+            node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        } | {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        if "app.legacy_messages" not in imports:
+            continue
+        users[source.name] = {
+            function.name
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef)
+            and any(isinstance(node, ast.Name) and node.id == "legacy_message" for node in ast.walk(function))
+        }
+    assert users == {
+        "database_migrations.py": {"_messages_from_text", "_encoded", "_column"},
+        "checkpoints.py": {"_load_research_payload"},
+    }
+    swift = backend.parent / "macos" / "Sources"
+    assert not [path for path in swift.rglob("*.swift") if "legacy" in path.read_text(encoding="utf-8").lower()]
 
 
 def test_version_1_database_upgrades_in_place_and_keeps_its_records(tmp_path: Path) -> None:
@@ -376,8 +406,9 @@ def test_version_2_upgrade_renames_only_the_old_writing_stage_label(tmp_path: Pa
     database = Database(path)
     database.initialize()
 
-    assert database.get_job("old")["stage"] == "生成知识文章"
-    assert database.get_job("other")["stage"] == "联网核实 按 Skill 生成知识文章"
+    # The later upgrade to messages carries the renamed label into its code.
+    assert database.get_job("old")["stage"] == msg("stage.writing").to_dict()
+    assert database.get_job("other")["stage"] == msg("stage.verifying_query", query="按 Skill 生成知识文章").to_dict()
 
 
 def test_version_3_upgrade_renames_only_the_old_download_stage_label(tmp_path: Path) -> None:
@@ -400,8 +431,65 @@ def test_version_3_upgrade_renames_only_the_old_download_stage_label(tmp_path: P
     database = Database(path)
     database.initialize()
 
-    assert database.get_job("old")["stage"] == "获取抖音视频"
-    assert database.get_job("other")["stage"] == "等待下载"
+    assert database.get_job("old")["stage"] == msg("stage.fetching_video", platform=msg("platform.douyin")).to_dict()
+    assert database.get_job("other")["stage"] == msg("stage.waiting_download").to_dict()
+
+
+def test_version_5_upgrade_turns_stored_sentences_into_messages(tmp_path: Path) -> None:
+    import json
+    import sqlite3
+
+    from app.database import SCHEMA, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    details = {
+        "visual_error": "画面理解模型的回复不是有效 JSON",
+        "index_error": "",
+        "research_state": {"status": "paused", "stop_reason": "检索服务连续三次临时失败，未切换其他服务"},
+        "category": "待归类",
+        "note_language": "zh",
+    }
+    rows = (
+        ("known", "确认写入草稿", "", "临时文件清理失败：目录正被占用", details),
+        ("pattern", "理解画面：细看 4/8 处", "同名笔记已存在且内容不同：Java/笔记.md", "",
+         {"research_state": {"stop_reason": ""}, "note_language": "en"}),
+        ("unknown", "某个旧版阶段", "Connection reset by peer", "", {"note_language": "zh"}),
+        ("not-an-object", "等待下载", "", "", ["visual_error"]),
+    )
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+        for job_id, stage, error, cleanup_error, job_details in rows:
+            conn.execute(
+                "INSERT INTO jobs (id, source_url, status, stage, error, cleanup_error, details_json, created_at, updated_at) "
+                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, ?, ?, ?, 't0', 't0')",
+                (job_id, stage, error, cleanup_error, json.dumps(job_details, ensure_ascii=False)),
+            )
+        conn.execute("PRAGMA user_version=5")
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    known = database.get_job("known")
+    assert (known["stage"], known["error"]) == (msg("stage.awaiting_confirmation").to_dict(), None)
+    assert known["cleanup_error"] == msg("job.cleanup_failed", reason=msg("legacy.text", text="目录正被占用")).to_dict()
+    assert known["details"] == {
+        "visual_error": msg("vision.invalid_reply").to_dict(),
+        "index_error": None,
+        "research_state": {"status": "paused", "stop_reason": msg("research.temporary_failures").to_dict()},
+        "category": "待归类",
+        "note_language": "zh",
+    }
+    pattern = database.get_job("pattern")
+    assert pattern["stage"] == msg("stage.vision_look", done=4, total=8).to_dict()
+    assert pattern["error"] == msg("vault.note_exists_different", path="Java/笔记.md").to_dict()
+    assert pattern["details"] == {"research_state": {"stop_reason": None}, "note_language": "en"}
+    # Text no release step knows is kept whole for the App to show as is.
+    unknown = database.get_job("unknown")
+    assert unknown["stage"] == msg("legacy.text", text="某个旧版阶段").to_dict()
+    assert unknown["error"] == msg("legacy.text", text="Connection reset by peer").to_dict()
+    # Details that are not an object stay as stored; the columns are still upgraded.
+    assert database.get_job("not-an-object")["stage"] == msg("stage.waiting_download").to_dict()
 
 
 def test_version_4_upgrade_marks_only_jobs_without_a_note_language_as_chinese(tmp_path: Path) -> None:
@@ -623,7 +711,7 @@ def test_workspace_manifest_missing_any_field_fails(tmp_path: Path, reader: str,
     manifest, vault = _workspace(tmp_path)
     _drop_manifest_field(manifest, field)
     before = manifest.read_bytes()
-    with pytest.raises(ValueError, match="工作区配置"):
+    with pytest.raises(ValueError, match=r"workspace\.manifest_"):
         _workspace_readers(manifest, vault)[reader]()
     assert manifest.read_bytes() == before
 
@@ -634,7 +722,7 @@ def test_workspace_category_missing_field_fails(tmp_path: Path, field: str) -> N
 
     manifest, vault = _workspace(tmp_path)
     _drop_manifest_field(manifest, "categories", 1, field)
-    with pytest.raises(ValueError, match="工作区"):
+    with pytest.raises(ValueError, match=r"workspace\."):
         workspace.load_workspace_categories(manifest, vault)
-    with pytest.raises(ValueError, match="工作区"):
+    with pytest.raises(ValueError, match=r"workspace\."):
         workspace.reconcile_workspace_manifest(manifest, vault)

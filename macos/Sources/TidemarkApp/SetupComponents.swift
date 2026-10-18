@@ -123,7 +123,7 @@ struct LocalDependenciesSection: View {
                 .frame(width: 14, height: 14)
                 .frame(width: 24, height: 24)
                 .accessibilityElement()
-                .accessibilityLabel("正在检查\(item.kind.rawValue)".localizedDisplay(for: appLanguage))
+                .accessibilityLabel("正在检查{item}".localizedDisplay(for: appLanguage, ["item": .localized(item.kind.rawValue)]))
         } else {
             Button {
                 Task { await state.recheckDependency(item.kind) }
@@ -134,8 +134,8 @@ struct LocalDependenciesSection: View {
             .buttonBorderShape(.circle)
             .controlSize(.small)
             .disabled(state.dependencyCheckActivity != .idle)
-            .help("检查\(item.kind.rawValue)".localizedDisplay(for: appLanguage))
-            .accessibilityLabel("检查\(item.kind.rawValue)".localizedDisplay(for: appLanguage))
+            .help("检查{item}".localizedDisplay(for: appLanguage, ["item": .localized(item.kind.rawValue)]))
+            .accessibilityLabel("检查{item}".localizedDisplay(for: appLanguage, ["item": .localized(item.kind.rawValue)]))
         }
     }
 

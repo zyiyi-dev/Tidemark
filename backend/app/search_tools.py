@@ -13,6 +13,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import Evidence, SearchSource
 
 if TYPE_CHECKING:
@@ -39,9 +40,9 @@ class FinishRequested(Exception):
         self.in_flight = in_flight
 
 
-class FirecrawlError(RuntimeError):
+class FirecrawlError(MessageRuntimeError):
     def __init__(
-        self, message: str, *, status_code: int = 0, kind: str = "other", code: str = ""
+        self, message: Message, *, status_code: int = 0, kind: str = "other", code: str = ""
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -148,6 +149,7 @@ _AUTH_MARKERS = (
 )
 _TEMP_MARKERS = (
     "timeout", "timed out", "temporarily", "transport", "网络", "连接", "429", "502", "503", "504",
+    "model.network",
 )
 
 
@@ -550,7 +552,7 @@ async def firecrawl_scrape(api_key: str, url: str, *, limit: int = EXCERPT_LIMIT
     )
     body = data.get("data")
     if not isinstance(body, dict):
-        raise FirecrawlError("Firecrawl 页面结果无效", kind="temp")
+        raise FirecrawlError(msg("firecrawl.invalid_page"), kind="temp")
     markdown = str(body.get("markdown") or "").strip()
     metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
     title = str(metadata.get("title") or "").strip()
@@ -614,28 +616,28 @@ def search_hit_item(hit: SearchHit) -> dict[str, str]:
     return {"title": hit.title or hit.url, "url": hit.url, "snippet": hit.snippet}
 
 
-async def test_search_connection(provider: str) -> dict[str, str | bool]:
+async def test_search_connection(provider: str) -> dict[str, Any]:
     name = str(provider or "").strip().lower()
     if name not in {"bailian", "firecrawl"}:
-        return _connection_result(False, str(provider or "").strip(), "不支持的搜索服务")
+        return _connection_result(False, str(provider or "").strip(), msg("search_test.unsupported"))
     if name == "firecrawl":
         return await _probe_firecrawl()
     return await _probe_bailian()
 
 
-async def _probe_firecrawl() -> dict[str, str | bool]:
+async def _probe_firecrawl() -> dict[str, Any]:
     # Only the saved Key, injected over stdin and already registered for redaction.
     key = get_firecrawl_api_key()
     if not key:
-        return _connection_result(False, "firecrawl", "未配置 Firecrawl API Key")
+        return _connection_result(False, "firecrawl", msg("search_test.firecrawl_key_missing"))
     try:
         await firecrawl_search(key, PUBLIC_PROBE_QUERY, limit=1)
     except Exception as exc:
         return _connection_result(False, "firecrawl", _probe_error_message(exc))
-    return _connection_result(True, "firecrawl", "Firecrawl 搜索可用")
+    return _connection_result(True, "firecrawl", msg("search_test.firecrawl_ok"))
 
 
-async def _probe_bailian() -> dict[str, str | bool]:
+async def _probe_bailian() -> dict[str, Any]:
     from app.dashscope_client import client_from_credentials
     from app.runtime_credentials import runtime_credentials
 
@@ -654,32 +656,32 @@ async def _probe_bailian() -> dict[str, str | bool]:
         )
     except Exception as exc:
         return _connection_result(False, "bailian", _probe_error_message(exc))
-    return _connection_result(True, "bailian", "百炼联网搜索可用")
+    return _connection_result(True, "bailian", msg("search_test.bailian_ok"))
 
 
-_PROBE_ERROR_MESSAGES = {"auth": "认证或额度失败", "temp": "服务暂时不可用", "invalid": "搜索请求无效"}
+_PROBE_ERROR_CODES = {"auth": "search_test.auth", "temp": "search_test.temporary", "invalid": "search_test.invalid"}
 
 
-def _probe_error_message(exc: Exception) -> str:
-    if getattr(exc, "kind", "") in {"model_unavailable", "credential_missing"}:
-        return str(exc)
-    return _PROBE_ERROR_MESSAGES.get(classify_exception(exc), "搜索服务调用失败")
+def _probe_error_message(exc: Exception) -> Message:
+    if isinstance(exc, MessageRuntimeError) and getattr(exc, "kind", "") in {"model_unavailable", "credential_missing"}:
+        return exc.message
+    return msg(_PROBE_ERROR_CODES.get(classify_exception(exc), "search_test.failed"))
 
 
-def _connection_result(ok: bool, provider: str, message: str) -> dict[str, str | bool]:
-    # Messages are fixed Chinese strings; provider errors and keys never reach them.
-    return {"ok": ok, "provider": provider, "message": message}
+def _connection_result(ok: bool, provider: str, message: Message) -> dict[str, Any]:
+    # Fixed messages only; provider errors and keys never reach them.
+    return {"ok": ok, "provider": provider, "message": message.to_dict()}
 
 
 def _firecrawl_web_results(data: dict[str, Any]) -> list[Any]:
     body = data.get("data")
     if not isinstance(body, dict):
-        raise FirecrawlError("Firecrawl 搜索结果格式无效", kind="temp")
+        raise FirecrawlError(msg("firecrawl.invalid_results"), kind="temp")
     rows = body.get("web")
     if rows is None:
         return []
     if not isinstance(rows, list):
-        raise FirecrawlError("Firecrawl 搜索结果格式无效", kind="temp")
+        raise FirecrawlError(msg("firecrawl.invalid_results"), kind="temp")
     return rows
 
 
@@ -702,22 +704,22 @@ async def _firecrawl_post(
                 json=payload,
             )
     except httpx.TimeoutException as exc:
-        raise FirecrawlError("Firecrawl 请求超时", kind="temp") from exc
+        raise FirecrawlError(msg("firecrawl.timeout"), kind="temp") from exc
     except httpx.TransportError as exc:
-        raise FirecrawlError("Firecrawl 网络中断", kind="temp") from exc
+        raise FirecrawlError(msg("firecrawl.network"), kind="temp") from exc
     status = response.status_code
     if status in {401, 402, 403}:
-        raise FirecrawlError("Firecrawl 认证或额度失败", status_code=status, kind="auth")
+        raise FirecrawlError(msg("firecrawl.auth"), status_code=status, kind="auth")
     if status == 429 or status >= 500:
-        raise FirecrawlError("Firecrawl 暂时不可用", status_code=status, kind="temp")
+        raise FirecrawlError(msg("firecrawl.unavailable"), status_code=status, kind="temp")
     if status >= 400:
-        raise FirecrawlError("Firecrawl 请求失败", status_code=status, kind="invalid")
+        raise FirecrawlError(msg("firecrawl.request_failed"), status_code=status, kind="invalid")
     try:
         data = response.json()
     except ValueError as exc:
-        raise FirecrawlError("Firecrawl 响应无效", kind="temp") from exc
+        raise FirecrawlError(msg("firecrawl.invalid_response"), kind="temp") from exc
     if not isinstance(data, dict):
-        raise FirecrawlError("Firecrawl 响应无效", kind="temp")
+        raise FirecrawlError(msg("firecrawl.invalid_response"), kind="temp")
     if data.get("success") is False:
         raise _firecrawl_business_error(data)
     return data
@@ -785,13 +787,13 @@ def _firecrawl_error_code(data: dict[str, Any]) -> str:
 def _firecrawl_business_error(data: dict[str, Any]) -> FirecrawlError:
     code = _firecrawl_error_code(data)
     if code in _FIRECRAWL_AUTH_CODES:
-        return FirecrawlError("Firecrawl 认证或额度失败", kind="auth", code=code)
+        return FirecrawlError(msg("firecrawl.auth"), kind="auth", code=code)
     if code in _FIRECRAWL_TEMP_CODES:
-        return FirecrawlError("Firecrawl 暂时不可用", kind="temp", code=code)
+        return FirecrawlError(msg("firecrawl.unavailable"), kind="temp", code=code)
     if code in _FIRECRAWL_INVALID_CODES:
-        return FirecrawlError("Firecrawl 请求失败", kind="invalid", code=code)
-    suffix = f"（{code}）" if code else ""
-    return FirecrawlError(f"Firecrawl 调用失败{suffix}", kind="other", code=code)
+        return FirecrawlError(msg("firecrawl.request_failed"), kind="invalid", code=code)
+    message = msg("firecrawl.failed_code", code=code) if code else msg("firecrawl.failed")
+    return FirecrawlError(message, kind="other", code=code)
 
 
 def is_page_scrape_error(exc: BaseException) -> bool:

@@ -10,16 +10,19 @@ import subprocess
 import tempfile
 from urllib.parse import unquote_to_bytes
 
+import pytest
+
 from app.config import APP_IDENTIFIER, EXCLUDED_VAULT_COMPONENTS, RESERVED_CATEGORY_NAMES
 from app.database import HISTORY_WINDOW_MONTHS
 from app.main import API_VERSION
+from app.messages import CODES, msg
 from app.pipeline import STOPPABLE_STATUSES
 from app.runtime_credentials import (
     CredentialFormatError,
     _ingestion_model_config,
     _require_firecrawl_api_key,
 )
-from app.search_tools import _PROBE_ERROR_MESSAGES
+
 from app.security import PLATFORM_DOMAINS, TRAILING_PUNCTUATION, URL_RE, extract_video_urls
 from app.workspace import discover_workspace_categories
 
@@ -258,84 +261,97 @@ def test_video_url_extraction_matches_between_swift_and_worker() -> None:
     assert mismatches == []
 
 
-_CLEANUP_SUFFIX = "（临时文件已清理）"
+def _strings(language: str) -> dict[str, str]:
+    path = SWIFT / f"Resources/{language}.lproj/Localizable.strings"
+    pairs = re.findall(r'^"((?:\\.|[^"\\])*)" = "((?:\\.|[^"\\])*)";$', path.read_text(encoding="utf-8"), re.M)
+    return dict(pairs)
 
 
-def _worker_stage_labels() -> tuple[set[str], set[str]]:
-    """Every stage label the worker can emit: literals, and f-string prefixes."""
-    literals: set[str] = set()
-    prefixes: set[str] = set()
-
-    def collect(node: ast.AST | None, constants: dict[str, str]) -> None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            literals.add(node.value)
-        elif isinstance(node, ast.JoinedStr):
-            head = node.values[0] if node.values else None
-            assert isinstance(head, ast.Constant), ast.unparse(node)
-            prefixes.add(head.value)
-        elif isinstance(node, ast.IfExp):
-            collect(node.body, constants)
-            collect(node.orelse, constants)
-        elif isinstance(node, ast.Name) and node.id in constants:
-            literals.add(constants[node.id])
-
-    sources = {path: path.read_text(encoding="utf-8") for path in sorted((ROOT / "backend/app").glob("*.py"))}
-    trees = {path: ast.parse(source) for path, source in sources.items()}
-    # A *_STAGE constant may be imported by the module that sends it.
-    constants = {
-        target.id: node.value.value
-        for tree in trees.values()
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
-        for target in node.targets
-        if isinstance(target, ast.Name) and target.id.endswith("_STAGE")
-    }
-    for path, tree in trees.items():
-        source = sources[path]
-        literals.update(constants.values())
-        literals.update(re.findall(r"stage='([^']+)'", source))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.keyword) and node.arg in {"stage", "waiting_stage"}:
-                collect(node.value, constants)
-            elif isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values):
-                    if isinstance(key, ast.Constant) and key.value == "stage":
-                        collect(value, constants)
-            elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Attribute, ast.Name)):
-                # ProgressCallback(stage, value, extra), _ResearchSession.report(stage, value),
-                # _ResearchSession.finish(status, stop_reason, stage) and a stage's own
-                # progress(stage) callback.
-                name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
-                index = {"progress": 0, "report": 0, "finish": 2}.get(name)
-                if index is not None and len(node.args) > index:
-                    collect(node.args[index], constants)
-    return literals, prefixes
+def _worker_section(language: str) -> dict[str, str]:
+    """The worker codes' wording: the strings file from its worker section on."""
+    text = (SWIFT / f"Resources/{language}.lproj/Localizable.strings").read_text(encoding="utf-8")
+    marker = "/* Worker messages:"
+    assert text.count(marker) == 1, f"{language} 缺少 worker 消息段"
+    section = text[text.index(marker):]
+    return dict(re.findall(r'^"((?:\\.|[^"\\])*)" = "((?:\\.|[^"\\])*)";$', section, re.M))
 
 
-def test_every_worker_stage_label_has_a_client_flow_node() -> None:
-    swift_tests = (ROOT / "macos/Tests/TidemarkAppTests/JobListHistoryTests.swift").read_text(encoding="utf-8")
-    match = re.search(r"^let backendStageLabels: \[\(String, KnowledgeFlowStage\)\] = \[\n(.*?)^\]", swift_tests, re.M | re.S)
-    assert match is not None, "缺少跨语言契约：阶段对照表"
-    table = match.group(1)
-    labels = re.findall(r'^\s*\("([^"]+)", \.\w+\),$', table, re.M)
-    assert len(labels) == len(table.strip().splitlines())
-    literals, prefixes = _worker_stage_labels()
-    assert "分析字幕与核实需求" in literals and "联网核实 " in prefixes
+def _placeholders(text: str) -> set[str]:
+    """Parameter names in `{name}` and `{name|one|other}`, nested forms included."""
+    return set(re.findall(r"\{(\w+)(?:\||\})", text))
 
-    missing = sorted(
-        [label for label in literals if label not in labels]
-        + [prefix for prefix in prefixes if not any(label.startswith(prefix) for label in labels)]
-    )
-    assert not missing, f"后端阶段文案缺少客户端节点对照：{missing}"
-    stale = [
-        label
-        for label in labels
-        if label not in literals
-        and not any(label.startswith(prefix) for prefix in prefixes)
-        and label.removesuffix(_CLEANUP_SUFFIX) not in literals
+
+def _plural_names(text: str) -> set[str]:
+    return set(re.findall(r"\{(\w+)\|", text))
+
+
+def test_worker_message_codes_have_both_languages() -> None:
+    for language in ("zh-Hans", "en"):
+        section = _worker_section(language)
+        assert set(section) == set(CODES), (
+            f"{language} 缺少代码：{sorted(set(CODES) - set(section))}；多余代码：{sorted(set(section) - set(CODES))}"
+        )
+        wrong = {
+            code: sorted(_placeholders(text))
+            for code, text in section.items()
+            if _placeholders(text) != set(CODES[code])
+        }
+        assert not wrong, f"{language} 的占位符与 CODES 参数不一致：{wrong}"
+    # Only English wording picks singular or plural forms.
+    assert not any(_plural_names(text) for text in _worker_section("zh-Hans").values())
+
+
+def _sent_codes() -> list[tuple[str, set[str] | None, str]]:
+    """Every `msg(code, ...)`/`Message(code, ...)`/`MessageError`-style construction
+    in the worker: the code, its keyword names (None for `**params`), and where."""
+    sent = []
+    for path in sorted((ROOT / "backend/app").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and _called_name(node) in {"msg", "Message"} and node.args):
+                continue
+            code = node.args[0]
+            if not (isinstance(code, ast.Constant) and isinstance(code.value, str)):
+                continue
+            names = None if any(keyword.arg is None for keyword in node.keywords) else {
+                keyword.arg for keyword in node.keywords if keyword.arg is not None
+            }
+            if _called_name(node) == "Message" and len(node.args) > 1:
+                names = None
+            sent.append((code.value, names, f"{path.name}:{node.lineno}"))
+    return sent
+
+
+def _called_name(node: ast.Call) -> str:
+    func = node.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+def test_worker_sends_only_registered_codes_with_their_parameters() -> None:
+    sent = _sent_codes()
+    assert len(sent) > 200, "应能从 worker 源码中读出消息构造"
+    unknown = [f"{where}: {code}" for code, _, where in sent if code not in CODES]
+    assert not unknown, f"worker 发送了未登记的代码：{unknown}"
+    wrong = [
+        f"{where}: {code} {sorted(names)} != {sorted(CODES[code])}"
+        for code, names, where in sent
+        if names is not None and code in CODES and names != set(CODES[code])
     ]
-    assert not stale, f"对照表含后端不再发送的文案：{stale}"
+    assert not wrong, f"消息参数与 CODES 不一致：{wrong}"
+    with pytest.raises(ValueError):
+        msg("stage.never_registered")
+
+
+def test_every_worker_stage_code_has_a_client_flow_node() -> None:
+    source = _swift("KnowledgeFlow.swift")
+    match = re.search(r"static let workerStages: \[String: KnowledgeFlowStage\] = \[\n(.*?)^    \]", source, re.M | re.S)
+    assert match is not None, "缺少跨语言契约：阶段代码对照表"
+    swift_codes = re.findall(r'^\s*"(stage\.\w+)": \.\w+,$', match.group(1), re.M)
+    assert len(swift_codes) == len(match.group(1).strip().splitlines())
+    # stage.temp_cleaned wraps the stage the job stopped at; the client unwraps it.
+    stage_codes = {code for code in CODES if code.startswith("stage.")} - {"stage.temp_cleaned"}
+    assert set(swift_codes) == stage_codes, (
+        f"缺少节点：{sorted(stage_codes - set(swift_codes))}；多余：{sorted(set(swift_codes) - stage_codes)}"
+    )
 
 
 # Both sides apply the same rules: empty "?"/"#" are query/fragment delimiters;
@@ -426,6 +442,7 @@ def _python_accepts_component(name: str) -> bool:
 def _swift_contract_probe(requests: list[dict[str, str]]) -> list[str]:
     sources = [
         SWIFT / "AppIdentity.swift",
+        SWIFT / "AppLocalization.swift",
         SWIFT / "MessageError.swift",
         SWIFT / "CredentialStore.swift",
         SWIFT / "Workspace.swift",
@@ -437,6 +454,19 @@ extension KeyedDecodingContainer {
     func decode<T: Decodable>(_ key: Key, default fallback: T) throws -> T {
         try decodeIfPresent(T.self, forKey: key) ?? fallback
     }
+}
+
+// The rules under test never show text; error messages only need to compile.
+enum AppLanguage: String, CaseIterable {
+    case chinese = "zh-Hans"
+    case english = "en"
+    static let storageKey = "appLanguage"
+    var locale: Locale { Locale(identifier: rawValue) }
+    static func resolved(_ rawValue: String?) -> AppLanguage { .chinese }
+}
+
+enum AppResources {
+    static let bundle: Bundle? = nil
 }
 
 @main
@@ -580,19 +610,18 @@ def test_firecrawl_key_rules_match_between_swift_and_worker() -> None:
     assert not mismatches, ascii(mismatches)
 
 
-# Exceptions whose message can reach the App: a job error, an HTTP 409 detail
-# (`main._http_detail`), the research panel or a settings test result.
+# Exceptions whose message could reach the App, if one were raised with text:
+# a job error, an HTTP detail (`main._http_detail` wraps it in
+# `error.unexpected`), the research panel or a settings test result.
 _USER_FACING_ERRORS = {
     "AnalysisParseError",
     "BrowserDownloadError",
     "CategoryError",
     "CheckpointPathError",
-    "CredentialFormatError",
     "DashScopeError",
     "DownloadError",
     "FileCollisionError",
     "FirecrawlError",
-    "JsonObjectError",
     "LocalAsrError",
     "MediaToolMissing",
     "OrganizerError",
@@ -603,66 +632,25 @@ _USER_FACING_ERRORS = {
     "VaultWriteError",
     "VideoUnderstandingError",
 }
-# Called name -> index of the positional argument that carries user-facing text.
-_USER_FACING_ARGUMENTS = {
-    "progress": 0,  # stage
-    "report": 0,  # stage
-    "_connection_result": 2,  # search connection test result
-    "_ensure_success": 1,  # DashScope HTTP failure prefix
-    "finish": 1,  # research stop reason; its stage is argument 2
-    "inbox_decision": 1,  # classification basis shown with the draft
-    "pause": 0,  # research pause reason
-}
 _USER_FACING_KEYWORDS = {"detail", "reason", "stage", "stop_reason", "waiting_stage"}
-# Where the worker raises text that never reaches the App, and why. Text that
-# embeds user or model content needs no exemption: the value is rendered as
-# `_SAMPLE_VALUE`, so only the fixed part has to translate.
+# Where the worker raises Chinese text that never reaches the App, and why.
 _UNSHOWN_SOURCES = {
     "config.py": "environment parsing before the worker serves; the App shows only its own startup message",
+    "runtime_credentials.py": "credential format errors stop the worker at startup; the App reads its own log",
     "service_instance_lock.py": "instance lock failure before the worker serves",
     "test_guard.py": "test-mode isolation guard, never active in the App",
+    "page_fetcher.py": "page fetch refusals go to the research planner as tool results, never to the App",
+    "database.py": "schema version refusals stop the worker at startup",
     ("organizer_research.py", "JsonObjectError"): "planner feedback sent back to the model, never to the App",
+    ("search_tools.py", "ValueError"): "Firecrawl page reads fail into the research planner's tool results",
+    ("organizer.py", "CategoryDecision"): "a category reason is a classification note shown as written, like the model's own",
 }
-# Fixed client strings; they reach the screen only through `localizedDisplay`,
-# so they need the same English coverage as worker text.
-_CLIENT_TEXTS = (
-    "草稿正文过长，最多 200000 个字符。",
-    "标题过长，最多 12 个字符。",
-    "提交内容过短，至少 12 个字符。",
-    "目录过长。",
-    "分类过短。",
-    "搜索服务不能为空。",
-    "检索操作不符合要求。",
-    "转写方式不符合要求。",
-    "视频理解不符合要求。",
-    "笔记证据不符合要求。",
-    "确认建议分类不符合要求。",
-    "请求参数不符合要求。",
-    "草稿正文过长，最多 200000 个字符。；标题不能为空。",
-    "unknown_field 过长，最多 12 个字符。",
-    "已移动，索引稍后同步",
-    "无法删除「12」：任务正在处理，无法删除",
-    "Firecrawl API Key 至少需要 8 个字符，且不能包含空白字符",
-    "无法读取本地凭证文件。请检查文件权限；修好之前不会要求重新填写 API Key。",
-    "无法将凭证文件权限收紧为仅当前用户可读写。请修复权限后再继续使用。",
-    "无法读取工作区配置 profiles.json。请检查文件权限；这不是尚未设置，修好之前不会覆盖原文件。",
-    "工作区配置 profiles.json 已损坏，无法解析。请先修复该文件；这不是尚未设置，修好之前不会覆盖原文件。",
-    "工作区配置无法读取",
-    "重新读取凭证",
-    "工作区「12」的低置信度目录“12”已被删除。",
-    "原因：服务退出，草稿与已取得的证据已保留",
-    "原因：搜索服务失败",
-)
 _SAMPLE_VALUE = "12"
-# The Inbox folder keeps its Chinese name in English, like the setup screens.
-_LITERAL_FOLDER = "待归类"
-# The note's summary heading is literal Markdown the Chinese note must contain.
-_LITERAL_HEADING = "## 总结"
 _HAN = re.compile(r"[\u3400-\u9fff]")
 
 
 def _text_samples(node: ast.AST | None, constants: dict[str, list[str]]) -> list[str]:
-    """Render a message expression with every unknown interpolated value as `_SAMPLE_VALUE`."""
+    """Render a text expression with every unknown interpolated value as `_SAMPLE_VALUE`."""
     if isinstance(node, ast.Constant):
         return [node.value] if isinstance(node.value, str) else [_SAMPLE_VALUE]
     if isinstance(node, ast.Name):
@@ -685,169 +673,64 @@ def _text_samples(node: ast.AST | None, constants: dict[str, list[str]]) -> list
     return [_SAMPLE_VALUE]
 
 
-def _called_name(node: ast.Call) -> str:
-    func = node.func
-    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-
-
 def _string_names(tree: ast.Module) -> dict[str, list[str]]:
-    """Names bound to fixed text anywhere in a module, so `raise X(message)` is still read."""
+    """Names bound to Chinese text anywhere in a module, so `raise X(message)` is still read."""
     names: dict[str, list[str]] = {}
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Assign) and isinstance(node.value, (ast.Constant, ast.IfExp, ast.JoinedStr))):
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, (ast.Constant, ast.JoinedStr))):
             continue
-        samples = _text_samples(node.value, {})
-        # A conditional suffix such as `f"（{code}）" if code else ""` counts even without Chinese.
-        if not isinstance(node.value, ast.IfExp):
-            samples = [sample for sample in samples if _HAN.search(sample)]
+        samples = [sample for sample in _text_samples(node.value, {}) if _HAN.search(sample)]
         for target in node.targets:
             if isinstance(target, ast.Name) and samples:
                 names.setdefault(target.id, []).extend(samples)
     return names
 
 
-def _message_tables(tree: ast.Module) -> list[tuple[str, int]]:
-    """Fixed messages looked up at run time from a module table such as `_YTDLP_MESSAGES`."""
-    texts = []
-    for node in tree.body:
-        if not (isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id.endswith(("_MESSAGES", "_ERRORS")) for target in node.targets
-        )):
-            continue
-        for constant in ast.walk(node.value):
-            if isinstance(constant, ast.Constant) and isinstance(constant.value, str) and _HAN.search(constant.value):
-                texts.append((re.sub(r"\{\w+\}", _SAMPLE_VALUE, constant.value), constant.lineno))
-    return texts
-
-
-def _worker_user_texts() -> dict[str, str]:
-    """Every fixed text the worker can show in the App, mapped to one source location."""
-    texts = {label: "stage" for label in _worker_stage_labels()[0]}
+def test_worker_shows_no_fixed_chinese_text() -> None:
+    """The App's wording lives in Localizable.strings; the worker sends codes."""
+    shown = []
     for path in sorted((ROOT / "backend/app").glob("*.py")):
         if path.name in _UNSHOWN_SOURCES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         constants = _string_names(tree)
-        for text, line in _message_tables(tree):
-            texts.setdefault(text, f"{path.name}:{line}")
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             name = _called_name(node)
-            messages: list[ast.AST] = []
+            texts: list[ast.AST] = []
             if name in _USER_FACING_ERRORS and (path.name, name) not in _UNSHOWN_SOURCES:
-                messages += node.args[:1]
-            index = _USER_FACING_ARGUMENTS.get(name)
-            if index is not None and len(node.args) > index:
-                messages.append(node.args[index])
-            if name == "append" and ast.unparse(node.func) == "errors.append":
-                messages += node.args[:1]  # note validation errors joined into a QualityGateError
-            messages += [keyword.value for keyword in node.keywords if keyword.arg in _USER_FACING_KEYWORDS]
-            for message in messages:
-                for sample in _text_samples(message, constants):
-                    if _HAN.search(sample):
-                        texts.setdefault(sample, f"{path.name}:{node.lineno}")
-    return texts
+                texts += node.args[:1]
+            if (path.name, name) not in _UNSHOWN_SOURCES:
+                texts += [keyword.value for keyword in node.keywords if keyword.arg in _USER_FACING_KEYWORDS]
+            for text in texts:
+                shown += [
+                    f"{path.name}:{node.lineno}: {sample}"
+                    for sample in _text_samples(text, constants)
+                    if _HAN.search(sample)
+                ]
+    assert not shown, "worker 仍向界面发送中文文案，应改为消息代码：\n" + "\n".join(shown)
 
 
-def _english_display(texts: list[str]) -> list[str]:
-    """Run the App's own `AppLocalization.text` against the shipped English resources."""
-    driver = r'''
-import Foundation
-
-enum AppLanguage: String {
-    case chinese = "zh-Hans"
-    case english = "en"
-}
-
-enum AppResources {
-    static let bundle: Bundle? = Bundle(path: CommandLine.arguments[1])!
-}
-
-@main
-struct LocalizationProbe {
-    static func main() {
-        let data = FileHandle.standardInput.readDataToEndOfFile()
-        let texts = try! JSONSerialization.jsonObject(with: data) as! [String]
-        let english = texts.map { AppLocalization.text($0, language: .english) }
-        FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: english))
-    }
-}
-'''
-    binary = _compiled_swift_probe([SWIFT / "AppLocalization.swift"], driver)
-    completed = subprocess.run(
-        [str(binary), str(SWIFT / "Resources")],
-        input=json.dumps(texts),
-        capture_output=True,
-        text=True,
-        timeout=30,
+def test_app_text_keys_have_english_with_the_same_parameters() -> None:
+    """Fixed App text with parameters is keyed by its Chinese wording."""
+    english = _strings("en")
+    keys: dict[str, str] = {}
+    pattern = re.compile(
+        r'\.localized\(\s*"([^"\n]*[\u3400-\u9fff][^"\n]*)"'
+        r'|"([^"\n]*[\u3400-\u9fff][^"\n]*)"\.localizedDisplay\(\s*for: \w+, '
     )
-    assert completed.returncode == 0, completed.stderr
-    english = json.loads(completed.stdout)
-    assert len(english) == len(texts)
-    return english
-
-
-def test_every_fixed_user_text_has_an_english_translation() -> None:
-    worker = _worker_user_texts()
-    assert "任务状态已变化，请刷新后重试" in worker and "联网核实 12" in worker
-    texts = sorted(worker) + list(_CLIENT_TEXTS)
-    english = _english_display(texts)
-    missing = [
-        f"{worker.get(text, 'client')}: {text} -> {shown}"
-        for text, shown in zip(texts, english, strict=True)
-        if _HAN.search(shown.replace(_LITERAL_FOLDER, "").replace(_LITERAL_HEADING, ""))
-    ]
-    assert not missing, "英文界面缺少译文：\n" + "\n".join(missing)
-
-
-def test_explicit_swift_ui_text_has_an_english_translation() -> None:
-    texts: dict[str, str] = {}
-    pattern = re.compile(r'"([^"\n]*[\u3400-\u9fff][^"\n]*)"\.localizedDisplay\(for: appLanguage\)')
     for path in sorted(SWIFT.glob("*.swift")):
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            for match in pattern.finditer(line):
-                source = match.group(1)
-                if "\\(" in source:
-                    continue  # Interpolated forms are checked with explicit samples below.
-                texts.setdefault(source, f"{path.name}:{number}")
-    samples = list(texts) + [
-        "计划目录：待归类",
-        "相关元数据 2 篇 · 正文摘录 3 篇 / 400 字",
-        "建议新分类：Sample",
-        "已索引 2 篇 · 上次变化 3 项",
-        "目录同步 2026-09-24",
-        "索引同步 2026-09-24",
-        "最近同步 2026-09-24",
-        "工作区扫描失败：permission denied",
-        "低置信度目录“Archive”已被删除；请恢复目录或重新配置工作区。",
-        "本地工作区状态更新失败：permission denied",
-        "工作台启动失败\n\nService exited\n\n完整日志：\n/tmp/worker.log",
-        "没有找到 Python 环境：\n/tmp/python\n请先按 README 安装依赖。",
-        "没有找到后端启动文件：\n/tmp/run.py",
-        # The search test summary joins a provider, a status and a fixed message.
-        "百炼搜索 可用：百炼联网搜索可用",
-        "Firecrawl 失败：请先填写 Firecrawl API Key",
-        *(f"百炼搜索 失败：{message}" for message in (*_PROBE_ERROR_MESSAGES.values(), "搜索服务调用失败")),
+        source = path.read_text(encoding="utf-8")
+        for match in pattern.finditer(source):
+            number = source.count("\n", 0, match.start()) + 1
+            keys.setdefault(match.group(1) or match.group(2), f"{path.name}:{number}")
+    assert "{count} 个视频排队中" in keys and "无法删除「{title}」：{reason}" in keys
+    missing = [f"{where}: {key}" for key, where in keys.items() if key not in english]
+    assert not missing, "缺少英文译文：\n" + "\n".join(missing)
+    wrong = [
+        f"{where}: {key} -> {english[key]}"
+        for key, where in keys.items()
+        if _placeholders(english[key]) != _placeholders(key) or _plural_names(key)
     ]
-    english = _english_display(samples)
-    missing = [
-        f"{texts.get(source, 'dynamic sample')}: {source} -> {shown}"
-        for source, shown in zip(samples, english, strict=True)
-        if _HAN.search(shown.replace(_LITERAL_FOLDER, ""))
-    ]
-    assert not missing, "Swift 界面英文译文缺失：\n" + "\n".join(missing)
-
-
-def test_english_display_keeps_user_content_inside_fixed_text() -> None:
-    # "取消" and "标题" are keys; as a query or a job title they stay as written.
-    samples = {
-        "当前：取消": "Current: 取消",
-        "联网核实 取消": "Web verification: 取消",
-        "无法删除「标题」：任务正在处理，无法删除": "Unable to delete “标题”: The job is processing and cannot be deleted",
-        "原因：用户自己的说明": "Reason: 用户自己的说明",
-        "原因：服务退出，草稿与已取得的证据已保留": (
-            "Reason: The service exited; the draft and the evidence gathered so far are kept"
-        ),
-    }
-    assert _english_display(list(samples)) == list(samples.values())
+    assert not wrong, "英文占位符与中文键不一致：\n" + "\n".join(wrong)

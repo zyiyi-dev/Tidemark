@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from app.messages import Message, msg
 from app.note_language import ABSTRACT_TITLES, ORIGINAL_TITLE_LABEL
 
 
@@ -234,27 +235,27 @@ def _unquoted_parenthesis(line: str) -> bool:
     return False
 
 
-def mermaid_errors(markdown: str) -> list[str]:
-    """Reader-facing fixes for mermaid fences Obsidian would fail to render."""
+def mermaid_errors(markdown: str) -> list[Message]:
+    """Fixes for mermaid fences Obsidian would fail to render."""
     blocks = _mermaid_blocks(markdown.splitlines())
-    errors: list[str] = []
+    errors: list[Message] = []
     if len(blocks) > MERMAID_LIMIT:
-        errors.append("Mermaid 最多三张")
+        errors.append(msg("note.mermaid_count"))
     for content, closed in blocks:
         if not closed:
-            errors.append("Mermaid 图的代码块没有闭合，请在图的末尾单独一行补上 ```")
+            errors.append(msg("note.mermaid_unclosed"))
         body = [line.strip() for line in content if line.strip()]
         if not body:
-            errors.append("Mermaid 图是空的，请写出图的内容或删掉这个代码块")
+            errors.append(msg("note.mermaid_empty"))
             continue
         if not _MERMAID_TYPE.match(body[0]):
-            errors.append("Mermaid 图第一行必须是图类型，例如 flowchart TD、sequenceDiagram、mindmap")
+            errors.append(msg("note.mermaid_type"))
             continue
         if len(body) == 1:
-            errors.append("Mermaid 图只有图类型，没有节点，请补上内容或删掉这个代码块")
+            errors.append(msg("note.mermaid_no_nodes"))
             continue
         if re.match(r"^(?:flowchart|graph)(?=\s|$)", body[0]) and any(
             _unquoted_parenthesis(line) for line in body[1:]
         ):
-            errors.append('Mermaid 图的节点文字含半角括号，必须用双引号包住，例如 A["文字(说明)"]')
+            errors.append(msg("note.mermaid_parentheses"))
     return list(dict.fromkeys(errors))

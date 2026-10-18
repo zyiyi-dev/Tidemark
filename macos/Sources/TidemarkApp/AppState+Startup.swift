@@ -13,7 +13,7 @@ extension AppState {
             activeWorkspace = try workspaceStore.activeProfile()
         } catch {
             workspaceLoadError = error.localizedDescription
-            show(error.localizedDescription)
+            show(AppText(error))
             reloadCredentialState()
             startupPhase = .onboarding
             return
@@ -65,8 +65,8 @@ extension AppState {
         let credentials: StoredCredentials?
         do { credentials = try credentialStore.load() }
         catch {
-            blockSavedCredentials(error.localizedDescription)
-            enterWorkbench(with: .credentialBlocked(error.localizedDescription))
+            blockSavedCredentials(AppText(error))
+            enterWorkbench(with: .credentialBlocked(AppText(error)))
             return false
         }
         // Checked before launching: a Vault that moved or was deleted otherwise

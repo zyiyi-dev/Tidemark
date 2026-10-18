@@ -142,7 +142,7 @@ private struct ClawdCorner: View {
                 SpeechBubble(text: "交给流水线啦".localizedDisplay(for: appLanguage), tail: tail)
             } else if !links.isEmpty {
                 HStack(spacing: 10) {
-                    Text(ClawdFeeding.holdingLine(links, state: state).localizedDisplay(for: appLanguage))
+                    Text(ClawdFeeding.holdingLine(links, state: state).resolved(appLanguage))
                         .font(.callout)
                         .lineLimit(1)
                     Button("开工！".localizedDisplay(for: appLanguage)) { Task { await start() } }
@@ -190,7 +190,7 @@ private struct ClawdCorner: View {
 /// links on their scraps and take any back out.
 private struct ScrapPile: View {
     let links: [String]
-    let failures: [String: String]
+    let failures: [String: AppText]
     let onRemove: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appLanguage) private var appLanguage
@@ -217,7 +217,7 @@ private struct ScrapPile: View {
         .onHover { hovering = $0 }
         .animation(Theme.motion(reduceMotion, Theme.hover), value: hovering)
         .help("点开看看喂了哪些".localizedDisplay(for: appLanguage))
-        .accessibilityLabel("Clawd 嘴里有 \(links.count) 条链接".localizedDisplay(for: appLanguage))
+        .accessibilityLabel("Clawd 嘴里有 {count} 条链接".localizedDisplay(for: appLanguage, ["count": .number(links.count)]))
         .popover(isPresented: $showing, arrowEdge: .top) {
             FedLinkList(links: links, failures: failures, onRemove: onRemove)
         }
@@ -255,7 +255,7 @@ private struct ScrapPile: View {
 /// back.
 struct FedLinkList: View {
     let links: [String]
-    let failures: [String: String]
+    let failures: [String: AppText]
     let onRemove: (String) -> Void
     @Environment(\.appLanguage) private var appLanguage
 
@@ -282,7 +282,7 @@ struct FedLinkList: View {
 private struct LinkScrap: View {
     let link: String
     let index: Int
-    let failure: String?
+    let failure: AppText?
     let onRemove: () -> Void
     @Environment(\.appLanguage) private var appLanguage
     @State private var hovering = false
@@ -327,7 +327,7 @@ private struct LinkScrap: View {
         }
         .rotationEffect(.degrees(index % 2 == 0 ? -1.5 : 1.2))
         .onHover { hovering = $0 }
-        .help(failure.map { $0.localizedDisplay(for: appLanguage) } ?? link)
+        .help(failure.map { $0.resolved(appLanguage) } ?? link)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(link)
     }

@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
+from app.messages import MessageRuntimeError, msg
 
 # The App starts the worker without a login shell, so Homebrew's bin may be
 # missing from PATH.
@@ -13,7 +14,7 @@ FFMPEG_BINARY_DIRECTORIES = (
 )
 
 
-class MediaToolMissing(RuntimeError):
+class MediaToolMissing(MessageRuntimeError):
     pass
 
 
@@ -31,5 +32,5 @@ def find_media_tool(name: str) -> str | None:
 def require_media_tool(name: str) -> str:
     path = find_media_tool(name)
     if not path:
-        raise MediaToolMissing(f"未找到 {name}，请安装 ffmpeg 后重试")
+        raise MediaToolMissing(msg("media.tool_missing", tool=name))
     return path

@@ -21,7 +21,7 @@ def registry(tmp_path: Path, *, create_fallback: bool = True) -> tuple[CategoryR
 
 def test_initialize_requires_confirmed_fallback_and_never_creates_it(tmp_path: Path) -> None:
     categories, _, vault = registry(tmp_path, create_fallback=False)
-    with pytest.raises(CategoryError, match="App 引导"):
+    with pytest.raises(CategoryError, match=r"category\.inbox_missing"):
         categories.initialize()
     assert not (vault / FALLBACK_CATEGORY_PATH).exists()
 
@@ -72,7 +72,7 @@ def test_only_the_user_can_create_a_top_level_category(tmp_path: Path, reviewed_
     )
 
     if reviewed_by == "flash":
-        with pytest.raises(CategoryError, match="新领域必须明确一个顶层父目录"):
+        with pytest.raises(CategoryError, match=r"category\.parent_required"):
             categories.create_from_decision(decision)
         assert not (vault / "软件工程").exists()
         assert database.get_category("软件工程") is None
@@ -159,7 +159,7 @@ def test_active_category_rejects_a_symbolic_link_in_its_path(
     database.reserve_category(spec, normalize_category_path(spec.path))
     database.set_category_status(spec.path, "active")
 
-    with pytest.raises(CategoryError, match="符号链接"):
+    with pytest.raises(CategoryError, match=r"category\.symlink"):
         categories.require_active(category)
 
 

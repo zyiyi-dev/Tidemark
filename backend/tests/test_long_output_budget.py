@@ -8,6 +8,7 @@ import pytest
 
 from app.config import expanded_output_tokens, lowered_output_tokens, output_token_budget, settings
 from app.dashscope_client import DashScopeClient, DashScopeError
+from app.messages import msg
 from app.models import Analysis, ContentUnit, TranscriptSegment, TranscriptionResult, Usage
 from app.note_quality_warnings import quality_warning_anchor_texts
 from app.organizer import AnalysisParseError, TranscriptOrganizer
@@ -19,7 +20,7 @@ from tests.fakes import VALID_NOTE as VALID, StageClient, idle_progress, video_m
 # default cap is 24_000; custom formats cap at 16_384; the floor is 8_000.
 CAPS = {"dashscope_native": 24_000, "anthropic_messages": 16_384, "openai_chat_completions": 16_384,
         "openai_responses": 16_384, "gemini_generate_content": 16_384}
-LENGTH = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
+LENGTH = msg("model.length_limit")
 ANALYSIS = json.dumps({
     "proposed_title": "长视频笔记", "content_type": "知识型", "tags": ["口播", "步骤", "限制"],
     "content_units": [{"unit_id": "u1", "kind": "claim", "source_segment_ids": ["s1"], "claim_type": "opinion"}],
@@ -198,13 +199,13 @@ async def test_length_at_the_cap_is_final(tmp_path: Path) -> None:
         await organize(client, tmp_path, chars)
     assert client.calls.count("render") == 1
     assert client.requests[-1][2]["max_tokens"] == 24_000
-    assert (str(exc_info.value), exc_info.value.kind) == (LENGTH, "length")
+    assert (exc_info.value.message, exc_info.value.kind) == (LENGTH, "length")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("replies", "calls", "error"), [
-    ([DashScopeError("模型服务处理失败（server_error）")], 1, "server_error"),
-    ([length_error(), "bad-ids", length_error(), "bad-ids"], 4, "对齐"),
+    ([DashScopeError(msg("model.service_failed_code", code="server_error"))], 1, "server_error"),
+    ([length_error(), "bad-ids", length_error(), "bad-ids"], 4, r"organize\.unaligned"),
 ])
 async def test_analysis_retries_are_bounded(tmp_path: Path, replies, calls, error) -> None:
     bad_ids = ANALYSIS.replace('["s1"]', '["missing"]')
@@ -266,7 +267,7 @@ async def test_output_longer_than_the_provider_limit_reports_length(tmp_path: Pa
 
     with pytest.raises(DashScopeError) as exc_info:
         await organize(client, tmp_path, 18_000)
-    assert str(exc_info.value) == LENGTH
+    assert exc_info.value.message == LENGTH
     assert (client.rejected, client.calls) == ([("analysis", 10_500)], [("analysis", 8_192)])
 
 
@@ -284,4 +285,4 @@ async def test_http_400_is_retried_at_most_once_and_only_above_the_floor(tmp_pat
     with pytest.raises(DashScopeError) as exc_info:
         await organize(StageClient(analysis=reply), tmp_path)
     assert budgets == calls
-    assert (str(exc_info.value) == LENGTH) is (limit is not None)
+    assert (exc_info.value.message == LENGTH) is (limit is not None)

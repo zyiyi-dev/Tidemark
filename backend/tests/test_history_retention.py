@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.messages import msg
 from app.database import (
     Database,
     effective_ingest_at,
@@ -50,7 +51,7 @@ def stamp_job(
     )
     fields: dict[str, object] = {"status": status, "final_path": final_path}
     if status == "succeeded":
-        fields["stage"] = "已完成"
+        fields["stage"] = msg("stage.succeeded")
         fields["completed_at"] = completed_at
     database.update_job(job_id, **fields)
     created = created_at or completed_at or updated_at or TODAY_START
@@ -228,7 +229,7 @@ async def test_purge_cleanup_failure_retries_later_but_history_hides_row(tmp_pat
 
     stuck = database.get_job("stuck")
     assert (stuck["status"], stuck["cleanup_pending"]) == ("succeeded", 1)
-    assert "占用" in stuck["cleanup_error"]
+    assert "占用" in stuck["cleanup_error"]["params"]["detail"]
     assert work_dir.exists()
     assert "stuck" not in history_ids(database)
 
@@ -277,7 +278,7 @@ async def test_archived_failure_stays_in_history_after_temp_maintenance(tmp_path
     if action.endswith("failure"):
         monkeypatch.setattr(manager.cleanup, "remove_work_dir", cleanup_raises_busy)
         operation = manager.cleanup.delete if action == "delete_failure" else manager.cleanup.cleanup_failed
-        with pytest.raises(ValueError, match="临时文件清理失败"):
+        with pytest.raises(ValueError, match=r"job\.cleanup_failed"):
             await operation("archived-failed")
         assert work.exists()
     else:

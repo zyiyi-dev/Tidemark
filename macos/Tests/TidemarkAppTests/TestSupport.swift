@@ -127,7 +127,7 @@ func readyHealthStatus() -> SettingsStatus {
         visionModel: "qwen3.8-flash",
         startupProof: nil,
         vaultSync: VaultSyncStatus(
-            state: "idle", noteCount: 0, lastSyncAt: "", lastError: "", changes: 0,
+            state: "idle", noteCount: 0, lastSyncAt: "", lastError: nil, changes: 0,
             directorySyncAt: nil, indexSyncAt: nil
         )
     )
@@ -152,7 +152,7 @@ func settingsStatusJSON(
         "runtime_available": true,
         "local_asr_available": ["qwen3": false, "apple": true],
         "vision_model": "qwen3.8-flash",
-        "vault_sync": ["state": "idle", "note_count": 0, "last_sync_at": "", "last_error": "", "changes": 0],
+        "vault_sync": ["state": "idle", "note_count": 0, "last_sync_at": "", "last_error": NSNull(), "changes": 0],
         "startup_proof": startupProof.map { $0 as Any } ?? NSNull(),
     ]
     object.merge(fields) { $1 }

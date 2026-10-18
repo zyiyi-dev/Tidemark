@@ -54,11 +54,11 @@ extension AppState {
         } catch let error as APIClientError {
             if case .submissionsRejected(let response) = error {
                 submissionFailures = response.submissionFailures
-                if response.detail.isEmpty {
+                if let detail = response.detail {
+                    show(detail)
+                } else {
                     let banner = response.summaryBanner
                     show(banner.message, kind: banner.kind)
-                } else {
-                    show(response.detail)
                 }
                 return
             }
@@ -133,7 +133,7 @@ extension AppState {
             )
             _ = await reconcileActiveWorkspace()
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
     func cancel(_ job: Job) async { await mutate(job) { try await api.cancel(job.id) } }
@@ -154,7 +154,7 @@ extension AppState {
                 draftEdits[job.id] = DraftEdits(draft)
             }
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
 
@@ -202,7 +202,7 @@ extension AppState {
                 show("已创建分类并写入 Vault", kind: .success)
             }
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
 
@@ -219,7 +219,7 @@ extension AppState {
             draftEdits[job.id] = nil
             upsert(updated)
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
 
@@ -231,7 +231,7 @@ extension AppState {
             }
             showFeedback(for: job.id, message: "已在 Obsidian 中打开", isError: false)
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
 
@@ -282,7 +282,7 @@ extension AppState {
             }) else { return }
             upsertActionResult(updated.job, revision: updated.revision)
         } catch {
-            showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+            showFeedback(for: job.id, message: AppText(error), isError: true)
         }
     }
 
@@ -301,10 +301,10 @@ extension AppState {
             health = nil
         }
         if hiddenDelete, !filteredJobs.contains(where: { $0.id == job.id }) {
-            show("无法删除「\(job.displayTitle)」：\(error.localizedDescription)")
+            show(.localized("无法删除「{title}」：{reason}", ["title": .verbatim(job.displayTitle), "reason": AppText(error)]))
             return
         }
-        showFeedback(for: job.id, message: error.localizedDescription, isError: true)
+        showFeedback(for: job.id, message: AppText(error), isError: true)
     }
 
     func refreshJobs(includeHealth: Bool) async {

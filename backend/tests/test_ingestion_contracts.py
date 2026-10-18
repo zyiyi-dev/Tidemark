@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app import main, pipeline, research_refresh
+from app.messages import msg
 from app.checkpoints import JobCheckpointStore
 from app.database import Database
 from app.job_processor import JobProcessor
@@ -92,7 +93,7 @@ async def test_research_action_records_selected_provider_and_rejects_missing_fir
     assert manager.db.get_job("provider-job")["details"]["research_request"] == {"provider": "firecrawl", "force_finish": False}
 
     monkeypatch.setattr(pipeline, "runtime_credentials", _configured_runtime_store())
-    with pytest.raises(ValueError, match="Firecrawl API Key"):
+    with pytest.raises(ValueError, match=r"research\.firecrawl_key_required"):
         await manager.research_action("provider-job", "resume", provider="firecrawl")
 
 
@@ -276,7 +277,7 @@ async def test_cancelled_refresh_restores_paused_and_keeps_edited_body(tmp_path,
 
     job = manager.db.get_job("refresh-cancel")
     assert job["status"] == "awaiting_confirmation"
-    assert job["stage"] == "检索已暂停，草稿已保留"
+    assert job["stage"] == msg("stage.draft_research_paused").to_dict()
     assert job["details"]["research_state"]["status"] == "paused"
     assert "取消前用户编辑的正文。" in (await manager.draft("refresh-cancel"))["markdown"]
     assert "refresh-cancel" not in manager.research.controls
@@ -323,7 +324,7 @@ async def test_queued_refresh_after_restart_routes_to_refresh_without_rerenderin
     assert len(calls) == 1
     assert calls[0].provider == "bailian"
     assert job["status"] == "awaiting_confirmation"
-    assert job["stage"] == "核实完成，正文编辑已保留"
+    assert job["stage"] == msg("stage.draft_reverified").to_dict()
     assert "重启后仍保留的用户正文。" in (await manager.draft("refresh-restart"))["markdown"]
 
 
@@ -336,7 +337,7 @@ async def test_cancelled_and_deleted_queued_refresh_is_not_resurrected(tmp_path,
     manager.db.update_job(
         "refresh-cancelled",
         status="queued",
-        stage="等待恢复",
+        stage=msg("stage.recovering"),
         details_json={
             "note_language": "zh",
             "research_refresh": True,
@@ -371,7 +372,7 @@ _PREVIOUS_ROUND = {
     "research_state": {
         "provider": "bailian",
         "status": "completed",
-        "stop_reason": "",
+        "stop_reason": None,
         "search_count": 3,
         "evidence_count": 2,
     },
@@ -428,7 +429,7 @@ async def test_queued_refresh_start_persists_active_research_state(tmp_path, mon
     await manager._process("refresh-queued-start")
 
     _assert_new_round_state(seen[0])
-    assert seen[0]["stage"] == "恢复草稿核实"
+    assert seen[0]["stage"] == msg("stage.draft_reverify_recovering").to_dict()
 
 
 @pytest.mark.asyncio
@@ -505,7 +506,7 @@ async def test_refresh_merges_new_sources_preserves_draft_and_rejects_forged_sam
 
     body = split_frontmatter_block(refreshed["markdown"])[1].strip()
     forged_body = body + f"\n\n伪造引用：[伪造]({forged_url})。"
-    with pytest.raises(ValueError, match="未关联证据来源"):
+    with pytest.raises(ValueError, match=r"note\.unlinked_source"):
         await manager.commit("refresh-sources", body=forged_body)
 
     valid_body = body + f"\n\n新来源补充：[新来源]({new_url})。"
@@ -530,8 +531,8 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
 
         async def organize(self, *_args, **_kwargs):
             raise ResearchPaused(
-                "初次检索停滞",
-                {"provider": "bailian", "status": "paused", "stop_reason": "需要人工换方向"},
+                msg("research.no_progress"),
+                {"provider": "bailian", "status": "paused", "stop_reason": msg("research.no_progress").to_dict()},
             )
 
     monkeypatch.setattr(pipeline, "runtime_credentials", _configured_runtime_store())
@@ -541,7 +542,7 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
 
     initial_job = initial_manager.db.get_job("initial-pause")
     assert initial_job["status"] == "needs_action"
-    assert initial_job["stage"] == "联网检索已暂停"
+    assert initial_job["stage"] == msg("stage.research_paused").to_dict()
     assert initial_job["details"]["research_state"]["status"] == "paused"
 
     refresh_manager, refresh_work = _make_draft_manager(tmp_path / "refresh", "refresh-pause")
@@ -562,11 +563,11 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
 
     async def pause_refresh(*_args, **_kwargs):
         raise ResearchPaused(
-            "刷新检索停滞",
+            msg("research.repeated_action"),
             {
                 "provider": "bailian",
                 "status": "paused",
-                "stop_reason": "草稿已保留",
+                "stop_reason": msg("research.repeated_action").to_dict(),
                 "actions": ["换检索方向"],
             },
         )
@@ -580,7 +581,7 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
 
     refresh_job = refresh_manager.db.get_job("refresh-pause")
     assert refresh_job["status"] == "awaiting_confirmation"
-    assert refresh_job["stage"] == "检索已暂停，草稿已保留"
+    assert refresh_job["stage"] == msg("stage.draft_research_paused").to_dict()
     assert refresh_job["details"]["research_state"]["status"] == "paused"
 
 
@@ -636,7 +637,7 @@ async def test_refresh_replaces_token_totals_and_records_only_this_attempt(tmp_p
         await kwargs["checkpoint"](args[0], [], usage)
         usage.input_tokens, usage.output_tokens = 105, 21
         if outcome == "paused":
-            raise ResearchPaused("检索服务连续三次临时失败，未切换其他服务", {"status": "paused", "provider": "bailian"})
+            raise ResearchPaused(msg("research.temporary_failures"), {"status": "paused", "provider": "bailian"})
         if outcome == "error":
             raise RuntimeError("重新核实中断")
         usage.research_state["status"] = "completed"
@@ -647,4 +648,4 @@ async def test_refresh_replaces_token_totals_and_records_only_this_attempt(tmp_p
     assert (job["input_tokens"], job["output_tokens"]) == (105, 21)
     assert job["details"]["stage_timings"]["search"] == 12
     assert 0 <= job["details"]["stage_timings"]["refresh"] < 30
-    assert ("重新核实中断" in job["error"]) is (outcome == "error")
+    assert (job["error"] == msg("error.unexpected", detail="重新核实中断").to_dict()) is (outcome == "error")

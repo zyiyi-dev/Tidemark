@@ -8,21 +8,23 @@ enum SetupIssue: Equatable, Sendable {
     /// It blocks new submissions only; the worker keeps running.
     case bailianKeyMissing([BailianFeature])
     /// The credential file is present, but it cannot be read or its permissions cannot be tightened.
-    case credentialBlocked(String)
-    case vaultUnavailable(workspace: String, reason: String)
+    case credentialBlocked(AppText)
+    case vaultUnavailable(workspace: String, reason: AppText)
     case fallbackMissing(workspace: String, path: String)
     case backendFailed(String)
 
     /// One readable line.  Anything longer belongs in `detail`, which the
     /// banner only reveals on request — a stack trace pasted into the interface
     /// is not an error message.
-    var message: String {
+    var message: AppText {
         switch self {
         case .dependenciesMissing: "运行依赖尚未就绪，工作台暂时无法处理任务。"
         case .bailianKeyMissing: "当前设置要用阿里云百炼 API Key，但还没有填写，暂时不能开工。请在设置里填写，或把下面这些改成不需要百炼的选项。"
         case .credentialBlocked(let reason): reason
-        case .vaultUnavailable(let workspace, let reason): "工作区「\(workspace)」的 Vault 不可用：\(reason)"
-        case .fallbackMissing(let workspace, let path): "工作区「\(workspace)」的低置信度目录“\(path)”已被删除。"
+        case .vaultUnavailable(let workspace, let reason):
+            .localized("工作区「{workspace}」的 Vault 不可用：{reason}", ["workspace": .verbatim(workspace), "reason": reason])
+        case .fallbackMissing(let workspace, let path):
+            .localized("工作区「{workspace}」的低置信度目录“{path}”已被删除。", ["workspace": .verbatim(workspace), "path": .verbatim(path)])
         case .backendFailed: "本地服务启动失败，任务暂时无法处理。"
         }
     }
@@ -60,7 +62,7 @@ enum StartupPlanner {
     static func destination(
         hasWorkspace: Bool,
         dependenciesReady: Bool,
-        credentialBlockReason: String? = nil
+        credentialBlockReason: AppText? = nil
     ) -> StartupDestination {
         guard hasWorkspace else { return .onboarding }
         if !dependenciesReady { return .workbench(.dependenciesMissing) }

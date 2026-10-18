@@ -7,10 +7,11 @@ from pathlib import Path
 
 from app.config import FALLBACK_CATEGORY_PATH, RESERVED_CATEGORY_NAMES, settings
 from app.database import Database, db, normalize_category_path
+from app.messages import Message, MessageRuntimeError, msg
 from app.models import CategoryDecision, CategorySpec
 
 
-class CategoryError(RuntimeError):
+class CategoryError(MessageRuntimeError):
     pass
 
 
@@ -34,17 +35,17 @@ def _validate_category_path(
     max_depth: int | None,
 ) -> str:
     if "\\" in path or "\\" in parent_path:
-        raise CategoryError("分类目录名称不安全")
+        raise CategoryError(msg("category.name_unsafe"))
     cleaned = "/".join(_clean_component(part) for part in path.split("/"))
     parts = cleaned.split("/") if cleaned else []
     if not parts or (max_depth is not None and len(parts) > max_depth):
-        raise CategoryError("分类目录只能是一层或两层")
+        raise CategoryError(msg("category.depth"))
     normalized_parent = _clean_component(parent_path)
     if normalized_parent and (len(parts) != 2 or parts[0] != normalized_parent):
-        raise CategoryError("新子目录必须位于指定顶层分类下")
+        raise CategoryError(msg("category.child_outside_parent"))
     max_length = 40 if max_depth is not None else None
     if any(_is_unsafe_component(part, max_length) for part in parts):
-        raise CategoryError("分类目录名称不安全")
+        raise CategoryError(msg("category.name_unsafe"))
     return cleaned
 
 
@@ -82,10 +83,10 @@ def category_directory(vault_path: Path, relative_path: str) -> Path:
     for component in relative_path.split("/"):
         current /= component
         if current.is_symlink():
-            raise CategoryError("分类目录不得是符号链接")
+            raise CategoryError(msg("category.symlink"))
     target = current.resolve()
     if root not in target.parents:
-        raise CategoryError("分类目录越出 Vault")
+        raise CategoryError(msg("category.outside_vault"))
     return target
 
 
@@ -100,15 +101,15 @@ class CategoryRegistry:
 
     def initialize(self) -> None:
         if not self.vault_path.is_dir():
-            raise CategoryError("Obsidian Vault 不存在")
+            raise CategoryError(msg("category.vault_missing"))
         fallback = self.db.get_category(FALLBACK_CATEGORY_PATH)
         if fallback is None or fallback.status != "active":
-            raise CategoryError("待归类目录未登记或未启用")
+            raise CategoryError(msg("category.inbox_not_registered"))
         fallback_dir = self._target_dir(FALLBACK_CATEGORY_PATH)
         if not fallback_dir.is_dir():
-            raise CategoryError("待归类目录不存在；请先在 App 引导中确认创建或映射")
+            raise CategoryError(msg("category.inbox_missing"))
         if fallback_dir.is_symlink():
-            raise CategoryError("待归类目录不得是符号链接")
+            raise CategoryError(msg("category.inbox_symlink"))
         for spec in self.db.list_categories(("active",)):
             if spec.path != FALLBACK_CATEGORY_PATH and not self._is_real_directory(spec.path):
                 self.db.set_category_status(spec.path, "retired")
@@ -122,7 +123,7 @@ class CategoryRegistry:
         except (FileNotFoundError, CategoryError):
             return False
         except OSError as exc:
-            raise CategoryError(f"分类目录暂时无法检查：{path}：{exc}") from exc
+            raise CategoryError(msg("category.check_failed", path=path, error=type(exc).__name__)) from exc
         return stat.S_ISDIR(mode) and not stat.S_ISLNK(mode)
 
     def list_active(self) -> list[CategorySpec]:
@@ -130,13 +131,13 @@ class CategoryRegistry:
 
     def require_active(self, path: str) -> CategorySpec:
         if normalize_category_path(path) in _RESERVED_NORMALIZED:
-            raise CategoryError("Clippings 保留给网页剪藏插件，工作台不得写入")
+            raise CategoryError(msg("category.clippings_reserved"))
         spec = self.db.get_category(path)
         if spec is None or spec.status != "active":
-            raise CategoryError(f"目标分类未登记或未启用：{path}")
+            raise CategoryError(msg("category.not_active", path=path))
         target = self._target_dir(spec.path)
         if not target.is_dir():
-            raise CategoryError(f"目标分类目录不存在：{spec.path}")
+            raise CategoryError(msg("category.folder_missing", path=spec.path))
         return spec
 
     def create_from_decision(self, decision: CategoryDecision) -> CategorySpec:
@@ -145,7 +146,7 @@ class CategoryRegistry:
             or decision.confidence != "high"
             or decision.reviewed_by not in _CATEGORY_REVIEWERS
         ):
-            raise CategoryError("新目录必须经过高置信度建议和用户确认")
+            raise CategoryError(msg("category.new_needs_confirmation"))
         if decision.reviewed_by == "user":
             chosen = self._user_chosen_category(decision)
             if chosen is not None:
@@ -180,7 +181,7 @@ class CategoryRegistry:
             return None
         path = validate_category_path(path)
         if not decision.description:
-            raise CategoryError("新分类缺少稳定的范围说明")
+            raise CategoryError(msg("category.scope_missing"))
         return self._create_category(
             CategorySpec(
                 path=path,
@@ -195,19 +196,19 @@ class CategoryRegistry:
     @staticmethod
     def _validated_child_request(decision: CategoryDecision) -> tuple[str, str]:
         if not decision.parent_path.strip():
-            raise CategoryError("新领域必须明确一个顶层父目录")
+            raise CategoryError(msg("category.parent_required"))
         parent_path = validate_category_path(decision.parent_path)
         if (
             not parent_path
             or "/" in parent_path
             or normalize_category_path(parent_path) == normalize_category_path(FALLBACK_CATEGORY_PATH)
         ):
-            raise CategoryError("新领域必须明确一个顶层父目录")
+            raise CategoryError(msg("category.parent_required"))
         path = validate_category_path(decision.path, parent_path)
         if "/" not in path:
-            raise CategoryError("新领域必须创建为父目录下的一层子目录")
+            raise CategoryError(msg("category.child_depth"))
         if not decision.description:
-            raise CategoryError("新分类缺少稳定的范围说明")
+            raise CategoryError(msg("category.scope_missing"))
         return parent_path, path
 
     def _ensure_parent(
@@ -217,7 +218,7 @@ class CategoryRegistry:
         parent = self.db.get_category_by_normalized_path(normalize_category_path(parent_path))
         if parent is None or parent.status == "retired":
             if not decision.parent_description:
-                raise CategoryError("新父目录缺少稳定的范围说明")
+                raise CategoryError(msg("category.parent_scope_missing"))
             created = self._create_category(
                 CategorySpec(
                     path=parent_path,
@@ -230,26 +231,26 @@ class CategoryRegistry:
             )
             return created, True
         if "/" in parent.path:
-            raise CategoryError("只允许在顶层分类下创建一层子目录")
+            raise CategoryError(msg("category.child_only_under_top"))
         if parent.status == "active":
             return self.require_active(parent.path), False
         if parent.status == "pending":
             return self._recover_pending(parent), False
-        raise CategoryError("父分类已停用或创建失败")
+        raise CategoryError(msg("category.parent_unusable"))
 
     def _create_category(self, spec: CategorySpec) -> CategorySpec:
         path = _spelled_category_path(spec.path, spec.parent_path)
         normalized = normalize_category_path(path)
         existing = self.db.get_category_by_normalized_path(normalized)
         if existing is not None and existing.status != "retired":
-            return self._reuse_registered(existing, spec, "同名分类已停用或创建失败")
+            return self._reuse_registered(existing, spec, msg("category.same_name_unusable"))
 
         target = self._target_dir(path)
         if target.exists():
-            raise CategoryError("目标目录已存在但未登记，拒绝自动接管")
+            raise CategoryError(msg("category.unregistered_exists"))
         reserved, created = self.db.reserve_category(spec, normalized)
         if not created:
-            return self._reuse_registered(reserved, spec, "分类路径已被其他定义占用")
+            return self._reuse_registered(reserved, spec, msg("category.path_taken"))
 
         try:
             target.mkdir()
@@ -258,14 +259,14 @@ class CategoryRegistry:
             if current is not None and current.status in {"pending", "active"} and target.is_dir():
                 return self.db.set_category_status(path, "active")
             self.db.set_category_status(path, "failed")
-            raise CategoryError("分类目录创建发生冲突")
+            raise CategoryError(msg("category.create_conflict"))
         except Exception:
             self.db.set_category_status(path, "failed")
             raise
         return self.db.set_category_status(path, "active")
 
     def _reuse_registered(
-        self, registered: CategorySpec, requested: CategorySpec, unusable_message: str
+        self, registered: CategorySpec, requested: CategorySpec, unusable_message: Message
     ) -> CategorySpec:
         self._require_compatible_definition(registered, requested)
         if registered.status == "active":
@@ -287,13 +288,13 @@ class CategoryRegistry:
         if normalize_category_path(existing.parent_path) != normalize_category_path(
             requested.parent_path
         ):
-            raise CategoryError("同名分类已存在但父目录不同")
+            raise CategoryError(msg("category.parent_differs"))
         if (
             existing.source == "auto"
             and cls._normalized_description(existing.description)
             != cls._normalized_description(requested.description)
         ):
-            raise CategoryError("同名分类已存在但范围定义不同")
+            raise CategoryError(msg("category.scope_differs"))
 
     def _rollback_empty_category(self, spec: CategorySpec) -> None:
         target = self._target_dir(spec.path)
@@ -312,7 +313,7 @@ class CategoryRegistry:
         target = self._target_dir(path)
         try:
             if target.exists() and not target.is_dir():
-                raise CategoryError("分类路径被文件占用")
+                raise CategoryError(msg("category.path_is_file"))
             target.mkdir(exist_ok=True)
         except Exception:
             return self.db.set_category_status(path, "failed")

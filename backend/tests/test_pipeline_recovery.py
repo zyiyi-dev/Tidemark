@@ -9,6 +9,7 @@ import pytest
 from app.config import settings
 from app.database import Database
 from app.downloader import DownloadResult
+from app.messages import msg
 from app.models import Analysis, Evidence, OrganizedNote, SearchSource, Usage, VideoMetadata
 from app.note_format import NoteFormatter
 from app.note_markdown import split_frontmatter_block
@@ -200,13 +201,13 @@ async def test_invalid_analysis_response_is_saved_only_in_the_job_checkpoint(tmp
             pass
 
         async def organize(self, *_args, **_kwargs):
-            raise AnalysisParseError("分析 JSON 无法解析", '{"未完成":')
+            raise AnalysisParseError(msg("organize.analysis_unparsable"), '{"未完成":')
 
     monkeypatch.setattr("app.pipeline.TranscriptOrganizer", InvalidAnalysisOrganizer)
     await manager._process(job_id)
 
     job = manager.db.get_job(job_id)
-    assert (job["status"], job["error"]) == ("failed", "分析 JSON 无法解析")
+    assert (job["status"], job["error"]) == ("failed", msg("organize.analysis_unparsable").to_dict())
     assert (work / "analysis.response.txt").read_text(encoding="utf-8") == '{"未完成":'
 
 
@@ -225,7 +226,7 @@ async def test_search_budget_survives_failure_and_retry(tmp_path: Path, monkeypa
             type(self).initial_attempts.append(initial_search_attempts)
             if len(type(self).initial_attempts) == 1:
                 for attempt in range(1, 4):
-                    await progress(f"联网核实 {attempt}/3", 60 + attempt, {"search_count": attempt})
+                    await progress(msg("stage.verifying"), 60 + attempt, {"search_count": attempt})
                 raise RuntimeError("搜索后生成失败")
             return (
                 OrganizedNote(title="恢复笔记", category="Java", markdown="# 恢复笔记\n"),
@@ -297,7 +298,7 @@ async def test_retry_reuses_failed_markdown_draft_without_regenerating(tmp_path:
         async def organize(self, *_args, initial_markdown=None, draft_checkpoint=None, **_kwargs):
             if initial_markdown is None:
                 await draft_checkpoint("---\ntitle: 草稿\n---\n# 草稿\n")
-                raise QualityGateError("整理结果未通过验收：缺少标签")
+                raise QualityGateError(msg("organize.validation_failed", issues=[msg("note.tags_count")]))
             type(self).restored_draft = initial_markdown
             note = OrganizedNote(title="恢复笔记", category="Java", markdown="# 恢复笔记\n")
             return note, Usage(), Analysis("恢复笔记", "Java", "知识讲解"), []
@@ -332,9 +333,9 @@ async def test_stage_timings_separate_analysis_search_and_render(tmp_path: Path,
             pass
 
         async def organize(self, _metadata, _transcript, progress, **_kwargs):
-            await progress("分析字幕与核实需求", 58, {})
-            await progress("联网核实 1/3", 64, {"search_count": 1})
-            await progress("生成知识文章", 84, {"search_count": 1})
+            await progress(msg("stage.analyzing_needs"), 58, {})
+            await progress(msg("stage.verifying"), 64, {"search_count": 1})
+            await progress(msg("stage.writing"), 84, {"search_count": 1})
             note = OrganizedNote(title="恢复笔记", category="Java", markdown="# 恢复笔记\n")
             return note, Usage(search_rounds=1), Analysis("恢复笔记", "Java", "知识讲解"), []
 
@@ -342,9 +343,9 @@ async def test_stage_timings_separate_analysis_search_and_render(tmp_path: Path,
     await manager._process(job_id)
 
     assert {"analysis", "search", "render", "organize"} <= set(manager.db.get_job(job_id)["details"]["stage_timings"])
-    assert ("analyzing", "分析字幕与核实需求") in updates
-    assert ("verifying", "联网核实 1/3") in updates
-    assert ("organizing", "生成知识文章") in updates
+    assert ("analyzing", msg("stage.analyzing_needs")) in updates
+    assert ("verifying", msg("stage.verifying")) in updates
+    assert ("organizing", msg("stage.writing")) in updates
 
 
 @pytest.mark.asyncio
@@ -401,7 +402,7 @@ async def test_process_parks_draft_then_commit_writes_vault(tmp_path: Path) -> N
     await manager._process(job_id)
 
     job = manager.db.get_job(job_id)
-    assert (job["status"], job["stage"], job["final_path"]) == ("awaiting_confirmation", "确认写入草稿", "")
+    assert (job["status"], job["stage"], job["final_path"]) == ("awaiting_confirmation", msg("stage.awaiting_confirmation").to_dict(), "")
     assert job["target_path"]
     assert not manager.writer.target.exists()
     draft = await manager.draft(job_id)
@@ -421,7 +422,7 @@ async def test_discard_leaves_no_file(tmp_path: Path) -> None:
 
     discarded = await manager.discard(job_id)
 
-    assert (discarded["status"], discarded["stage"], discarded["final_path"]) == ("cancelled", "已放弃草稿", "")
+    assert (discarded["status"], discarded["stage"], discarded["final_path"]) == ("cancelled", msg("stage.draft_discarded").to_dict(), "")
     assert not manager.writer.target.exists()
     assert not work.exists()
 
@@ -498,7 +499,7 @@ async def test_quality_warning_note_is_written_as_succeeded(tmp_path: Path, monk
     await manager.commit(job_id)
 
     job = manager.db.get_job(job_id)
-    assert (job["status"], job["stage"]) == ("succeeded", "已完成（含质量提示）")
+    assert (job["status"], job["stage"]) == ("succeeded", msg("stage.succeeded_with_warnings").to_dict())
 
 
 @pytest.mark.asyncio
@@ -511,7 +512,7 @@ async def test_cleanup_failure_after_commit_keeps_success_and_marks_pending(tmp_
 
     job = manager.db.get_job(job_id)
     assert (job["status"], job["cleanup_pending"]) == ("succeeded", 1)
-    assert "目录正被占用" in job["cleanup_error"]
+    assert job["cleanup_error"] == msg("error.unexpected", detail="目录正被占用").to_dict()
     assert work.exists()
 
 
@@ -594,7 +595,7 @@ async def test_failed_commit_keeps_awaiting_confirmation(tmp_path: Path, failure
     class BrokenWriter(FakeWriter):
         def write(self, note, **_kwargs) -> Path:
             if failure == "collision":
-                raise FileCollisionError(f"同名笔记已存在且内容不同：{self.target}")
+                raise FileCollisionError(msg("vault.note_exists_different", path=str(self.target)))
             return self.target
 
     manager.writer = BrokenWriter(target)
@@ -647,7 +648,8 @@ async def test_awaiting_confirmation_is_not_requeued_on_recovery(tmp_path: Path)
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [("queued", "已在处理中"), ("awaiting_confirmation", "等待确认写入"), ("succeeded", "已成功完成"), ("cancelled", "请重新提交链接")],
+    [("queued", "job.retry_active"), ("awaiting_confirmation", "job.retry_awaiting_draft"), ("succeeded", "job.retry_succeeded"),
+     ("cancelled", "job.retry_cancelled")],
 )
 async def test_retry_rejects_jobs_that_cannot_retry(tmp_path: Path, status: str, expected: str) -> None:
     manager, job_id, _ = make_job(tmp_path)
@@ -660,7 +662,8 @@ async def test_retry_rejects_jobs_that_cannot_retry(tmp_path: Path, status: str,
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [("downloading", "已开始处理"), ("awaiting_confirmation", "放弃草稿"), ("succeeded", "已成功完成"), ("failed", "已处理完毕")],
+    [("downloading", "job.cancel_started"), ("awaiting_confirmation", "job.use_discard_draft"), ("succeeded", "job.cancel_succeeded"),
+     ("failed", "job.cancel_finished")],
 )
 async def test_cancel_rejects_jobs_that_already_started(tmp_path: Path, status: str, expected: str) -> None:
     manager, job_id, _ = make_job(tmp_path)
@@ -678,13 +681,13 @@ async def test_retry_and_cleanup_reject_work_dir_outside_jobs_root(tmp_path: Pat
     database.update_job("job-1", status="failed")
     manager = JobManager(database, jobs_root=tmp_path / "jobs")
 
-    with pytest.raises(ValueError, match="越出"):
+    with pytest.raises(ValueError, match=r"checkpoint\.work_dir_outside"):
         await manager.retry("job-1")
     assert not outside.exists()
 
     outside.mkdir(parents=True)
     (outside / "keep").write_text("keep", encoding="utf-8")
-    with pytest.raises(ValueError, match="越出"):
+    with pytest.raises(ValueError, match=r"checkpoint\.work_dir_outside"):
         await manager.cleanup.cleanup_failed("job-1")
     assert (outside / "keep").is_file()
 
@@ -699,7 +702,7 @@ async def test_start_fails_queued_job_with_work_dir_outside_jobs_root(tmp_path: 
     try:
         await manager.start()
         job = database.get_job("job-bad")
-        assert job["status"] == "failed" and "越出" in job["error"]
+        assert (job["status"], job["error"]) == ("failed", msg("checkpoint.work_dir_outside").to_dict())
         assert manager.queue.empty()
     finally:
         await manager.stop()
@@ -724,7 +727,7 @@ async def test_delete_cancelled_job_cleans_then_hides_and_allows_resubmit(tmp_pa
     (work / "partial.bin").write_bytes(b"partial")
     original_cleanup = manager.cleanup.remove_work_dir
     monkeypatch.setattr(manager.cleanup, "remove_work_dir", cleanup_raises_busy)
-    with pytest.raises(ValueError, match="临时文件清理失败：目录正被占用"):
+    with pytest.raises(ValueError, match=r"job\.cleanup_failed .*目录正被占用"):
         await manager.cleanup.delete(job_id)
     assert manager.db.get_job(job_id)["deleted_at"] == ""
     assert [job["id"] for job in manager.db.list_jobs(view="current")] == [job_id]
@@ -745,7 +748,8 @@ async def test_delete_cancelled_job_cleans_then_hides_and_allows_resubmit(tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [("queued", "请先取消再删除"), ("downloading", "正在处理"), ("awaiting_confirmation", "放弃草稿"), ("needs_action", "清理临时文件")],
+    [("queued", "job.delete_queued"), ("downloading", "job.delete_processing"), ("awaiting_confirmation", "job.use_discard_draft"),
+     ("needs_action", "job.delete_needs_action")],
 )
 async def test_delete_rejects_active_needs_action_and_draft_jobs(tmp_path: Path, status: str, expected: str) -> None:
     manager, job_id, work = make_job(tmp_path)
@@ -801,9 +805,9 @@ async def test_batch_submission_skips_duplicates_and_records_per_url_failures(tm
 
     assert [job["source_url"] for job in jobs] == ["https://v.douyin.com/new"]
     assert [item["url"] for item in skipped] == ["https://v.douyin.com/existing"]
-    assert failed == [{"url": bad_url, "reason": "database is locked"}]
+    assert failed == [{"url": bad_url, "reason": msg("error.unexpected", detail="database is locked").to_dict()}]
     assert sorted(path.name for path in manager.jobs_root.iterdir()) == [jobs[0]["id"]]
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match=r"submission\.duplicate_links"):
         await manager.create_jobs(["https://v.douyin.com/dup", "https://v.douyin.com/dup"])
 
 
@@ -828,7 +832,7 @@ async def test_failed_stage_records_this_attempt_and_keeps_other_timings(tmp_pat
             raise RuntimeError("下载失败")
 
         async def transcribe(self, *_args, **_kwargs):
-            raise DashScopeError("转写任务状态响应无效")
+            raise DashScopeError(msg("model.transcription_status_invalid"))
 
         async def organize(self, *_args, **_kwargs):
             raise RuntimeError("整理失败")

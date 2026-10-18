@@ -9,9 +9,10 @@ import pytest
 from app.config import settings
 from app.dashscope_client import DashScopeClient, DashScopeError, aclose_generation_http_client, client_from_credentials
 from app.runtime_credentials import ModelConfig, RuntimeCredentialStore
+from app.messages import msg
 from app.search_tools import FirecrawlError, _probe_error_message, classify_exception
 
-LENGTH_MESSAGE = "模型输出达到长度上限，内容不完整；可在 API 配置中换用输出上限更高的模型，或改用较短视频"
+LENGTH_MESSAGE = msg("model.length_limit")
 NATIVE_OK = {"output": {"choices": [{"message": {"content": "完成"}}]}}
 
 
@@ -258,15 +259,16 @@ async def test_generation_retries_connect_errors_and_429_5xx_within_eight_second
 async def test_generation_does_not_resend_a_request_that_reached_the_server(generation_http, failure) -> None:
     # The model may already be generating and billing; the user decides whether to retry.
     http, slept = generation_http(failure, NATIVE_OK)
-    with pytest.raises(DashScopeError, match=f"^调用DeepSeek时网络连接中断：{type(failure).__name__}$"):
+    with pytest.raises(DashScopeError) as exc_info:
         await DashScopeClient("key").generate(user())
+    assert exc_info.value.message == msg("model.network", model=msg("model.label.deepseek"), error=type(failure).__name__)
     assert (len(http.requests), slept) == (1, [])
 
 
 @pytest.mark.asyncio
 async def test_search_generation_does_not_retry_transport_errors_but_retries_429(generation_http) -> None:
     http, _slept = generation_http(httpx.ConnectError("offline"))
-    with pytest.raises(DashScopeError, match="已尝试 1 次"):
+    with pytest.raises(DashScopeError, match=r"model\.network_retries .*\"attempts\": 1,"):
         await DashScopeClient("key").generate(user(), enable_search=True)
     assert len(http.requests) == 1
 
@@ -278,10 +280,10 @@ async def test_search_generation_does_not_retry_transport_errors_but_retries_429
 @pytest.mark.parametrize(("code", "kind"), [(429, "temp"), (503, "temp"), (400, "other"), (401, "auth")])
 def test_provider_statuses_classify_for_research(code, kind) -> None:
     with pytest.raises(DashScopeError) as exc_info:
-        DashScopeClient._ensure_success(status(code, "Invalid API-key" if code == 401 else "x"), "调用DeepSeek失败")
+        DashScopeClient._ensure_success(status(code, "Invalid API-key" if code == 401 else "x"), msg("model.action.call", model=msg("model.label.deepseek")))
     assert classify_exception(exc_info.value) == kind
-    assert classify_exception(FirecrawlError("Firecrawl 暂时不可用", status_code=code, kind="temp")) == "temp"
-    length = DashScopeError("额度 quota 模型输出达到长度上限", kind="length")
+    assert classify_exception(FirecrawlError(msg("firecrawl.unavailable"), status_code=code, kind="temp")) == "temp"
+    length = DashScopeError(msg("model.length_limit"), kind="length", detail="额度 quota")
     assert classify_exception(length) == "other"
 
 
@@ -315,17 +317,17 @@ def test_shared_generation_pool_is_reused_on_one_loop_and_rebuilt_on_another(mon
     ("openai_responses", {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
                           "output": [], "usage": {"input_tokens": 900, "output_tokens": 100}}, LENGTH_MESSAGE, (900, 100)),
     ("openai_responses", {"status": "failed", "error": {"code": "server_error", "message": "boom"},
-                          "output": [], "usage": {"input_tokens": 30, "output_tokens": 0}}, "模型服务处理失败（server_error）", (30, 0)),
+                          "output": [], "usage": {"input_tokens": 30, "output_tokens": 0}}, msg("model.service_failed_code", code="server_error"), (30, 0)),
     ("openai_chat_completions", {"choices": [{"finish_reason": "content_filter", "message": {"content": "半"}}],
                                  "usage": {"prompt_tokens": 70, "completion_tokens": 5}},
-     "模型服务按内容安全策略中止了输出（content_filter），内容不完整", (70, 5)),
+     msg("model.output_filtered", reason="content_filter"), (70, 5)),
     ("anthropic_messages", {"stop_reason": "model_context_window_exceeded", "content": [{"type": "text", "text": "半"}],
                             "usage": {"input_tokens": 199000, "output_tokens": 1000}},
-     "输入与输出超出模型上下文窗口，内容不完整；请使用较短视频后重试", (199000, 1000)),
+     msg("model.context_limit"), (199000, 1000)),
     ("anthropic_messages", {"stop_reason": "max_tokens", "content": [{"type": "text", "text": "半"}],
                             "usage": {"input_tokens": 50, "output_tokens": 100}}, LENGTH_MESSAGE, (50, 100)),
     ("gemini_generate_content", {"promptFeedback": {"blockReason": "SAFETY"}, "usageMetadata": {"promptTokenCount": 60}},
-     "模型服务按内容安全策略拒绝了本次请求（SAFETY）", (60, 0)),
+     msg("model.request_blocked", reason="SAFETY"), (60, 0)),
     ("gemini_generate_content", {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "半"}]}}],
                                  "usageMetadata": {"promptTokenCount": 60, "candidatesTokenCount": 90, "thoughtsTokenCount": 10}},
      LENGTH_MESSAGE, (60, 100)),
@@ -338,7 +340,7 @@ async def test_rejected_responses_report_the_real_stop_reason_and_billed_tokens(
     with pytest.raises(DashScopeError) as exc_info:
         await custom_client(request_format).generate(user(), max_tokens=100)
 
-    assert str(exc_info.value) == message
+    assert exc_info.value.message == message
     assert exc_info.value.kind == ("length" if message == LENGTH_MESSAGE else "")
     assert (exc_info.value.usage.input_tokens, exc_info.value.usage.output_tokens) == tokens
 
@@ -354,7 +356,7 @@ async def test_malformed_success_bodies_report_a_fixed_message(generation_http, 
     generation_http(response)
     with pytest.raises(DashScopeError) as exc_info:
         await custom_client(request_format).generate(user())
-    assert str(exc_info.value) == "模型响应格式无效"
+    assert exc_info.value.message == msg("model.invalid_response")
     assert exc_info.value.usage is None
 
 
@@ -362,7 +364,7 @@ async def test_malformed_success_bodies_report_a_fixed_message(generation_http, 
 async def test_empty_text_still_reports_missing_text_with_billed_tokens(generation_http) -> None:
     generation_http({"candidates": [{"finishReason": "STOP", "content": {"parts": []}}],
                      "usageMetadata": {"promptTokenCount": 60, "candidatesTokenCount": 0}})
-    with pytest.raises(DashScopeError, match="自定义模型未返回文本") as exc_info:
+    with pytest.raises(DashScopeError, match=r"^model\.(no_text|empty_text)$") as exc_info:
         await custom_client("gemini_generate_content").generate(user())
     assert exc_info.value.usage.input_tokens == 60
 
@@ -388,14 +390,14 @@ async def test_allow_truncated_returns_partial_search_summary(generation_http) -
     ({"stop_reason": "max_tokens"}, None),
     ({"candidates": [{"finishReason": "MAX_TOKENS"}]}, None),
     ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, None),
-    ({"output": {"choices": [{"finish_reason": "content_filter"}]}}, "内容安全策略中止"),
-    ({"stop_reason": "model_context_window_exceeded"}, "上下文窗口"),
-    ({"status": "failed"}, "模型服务处理失败"),
-    ({"status": "incomplete"}, "提前结束"),
+    ({"output": {"choices": [{"finish_reason": "content_filter"}]}}, r"model\.output_filtered"),
+    ({"stop_reason": "model_context_window_exceeded"}, r"model\.context_limit"),
+    ({"status": "failed"}, r"model\.service_failed"),
+    ({"status": "incomplete"}, r"model\.output_incomplete"),
 ])
 def test_only_length_stops_may_pass_as_truncated(payload, message):
     if message is None:
-        with pytest.raises(DashScopeError, match="内容不完整"):
+        with pytest.raises(DashScopeError, match=r"model\.length_limit"):
             DashScopeClient._require_complete(payload)
         DashScopeClient._require_complete(payload, allow_truncated=True)
     else:
@@ -411,8 +413,10 @@ def test_only_length_stops_may_pass_as_truncated(payload, message):
 ])
 def test_nested_provider_error_message_is_kept(body) -> None:
     with pytest.raises(DashScopeError) as captured:
-        DashScopeClient._ensure_success(httpx.Response(400, json=body), "调用模型失败", secrets=("secret-key",))
-    assert str(captured.value) == "调用模型失败：max_tokens is too large"
+        DashScopeClient._ensure_success(httpx.Response(400, json=body), msg("model.action.call", model=msg("model.label.custom")), secrets=("secret-key",))
+    assert captured.value.message == msg(
+        "model.request_failed", action=msg("model.action.call", model=msg("model.label.custom")), detail="max_tokens is too large"
+    )
     assert captured.value.status_code == 400
 
 
@@ -431,22 +435,22 @@ MODEL_NOT_EXIST = httpx.Response(400, json={"code": "InvalidParameter", "message
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("enable_search", "message"), [
-    (True, "百炼搜索使用的内置模型 {} 已不可用。请在设置中配置 Firecrawl，或更新 Tidemark。"),
-    (False, "内置整理模型 {} 已不可用。请在设置中配置自定义整理模型，或更新 Tidemark。"),
+@pytest.mark.parametrize(("enable_search", "code"), [
+    (True, "model.search_model_unavailable"),
+    (False, "model.organizer_model_unavailable"),
 ])
-async def test_retired_builtin_model_names_the_model_and_the_way_out(generation_http, enable_search, message):
+async def test_retired_builtin_model_names_the_model_and_the_way_out(generation_http, enable_search, code):
     http, _slept = generation_http(MODEL_NOT_EXIST)
 
     with pytest.raises(DashScopeError) as captured:
         await DashScopeClient("key").generate(user(), enable_search=enable_search)
 
-    assert str(captured.value) == message.format(settings.organizer_model)
+    assert captured.value.message == msg(code, model=settings.organizer_model)
     assert captured.value.kind == "model_unavailable"
     # Without a 400 status the organizer does not retry with thinking off.
     assert captured.value.status_code is None
     assert len(http.requests) == 1
-    assert _probe_error_message(captured.value) == str(captured.value)
+    assert _probe_error_message(captured.value) == captured.value.message
 
 
 @pytest.mark.asyncio
@@ -455,7 +459,9 @@ async def test_custom_model_not_exist_keeps_the_provider_message(generation_http
 
     with pytest.raises(DashScopeError) as captured:
         await custom_client("dashscope_native").generate(user())
-    assert str(captured.value) == "调用自定义模型失败：Model not exist."
+    assert captured.value.message == msg(
+        "model.request_failed", action=msg("model.action.call", model=msg("model.label.custom")), detail="Model not exist."
+    )
     assert captured.value.kind == ""
 
 
@@ -561,7 +567,7 @@ def fake_asr(monkeypatch, submits: list, polls: list) -> dict[str, int]:
 async def test_asr_submit_retries_only_unaccepted_statuses_and_polling_retries_5xx(monkeypatch, submits, polls, calls) -> None:
     if calls is None:
         recorded = fake_asr(monkeypatch, submits, polls)
-        with pytest.raises(DashScopeError, match="提交语音转写任务失败"):
+        with pytest.raises(DashScopeError, match=r"model\.action\.submit_transcription"):
             await DashScopeClient("test-key").transcribe(Path("audio.mp3"))
         assert recorded == {"post": 1, "poll": 0}
         return
@@ -578,7 +584,7 @@ async def test_asr_submit_retries_only_unaccepted_statuses_and_polling_retries_5
     ("polls", "error", "keeps_task"),
     [
         ([asr_task(None), asr_task("UNKNOWN"), asr_task("SUCCEEDED")], None, True),
-        ([asr_task(None), httpx.Response(200, json={"output": []}), asr_task("NOPE")], "转写任务状态响应无效", True),
+        ([asr_task(None), httpx.Response(200, json={"output": []}), asr_task("NOPE")], r"model\.transcription_status_invalid", True),
         ([asr_task("FAILED", message="音频无法识别")], "音频无法识别", False),
     ],
 )
@@ -644,6 +650,6 @@ async def test_look_sends_images_to_the_vision_model_unstreamed(generation_http)
 async def test_a_retired_vision_model_says_how_to_go_on(generation_http) -> None:
     generation_http(httpx.Response(400, json={"code": "InvalidParameter", "message": "Model not exist."}))
 
-    with pytest.raises(DashScopeError, match="已不可用。请在设置中关闭视频理解") as caught:
+    with pytest.raises(DashScopeError, match=r"model\.vision_model_unavailable") as caught:
         await DashScopeClient("sk-test-abcdefghijklmnopqrstuvwxyz").look([], max_tokens=10)
     assert caught.value.kind == "model_unavailable"

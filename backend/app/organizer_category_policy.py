@@ -74,7 +74,7 @@ def _first_level_new_category(
     try:
         path = validate_category_path(raw_path)
     except CategoryError as exc:
-        return inbox_decision(decision, f"新目录路径不安全：{exc}。")
+        return inbox_decision(decision, "新目录路径不安全。")
     registered = registered_category_path(path, categories)
     if registered:
         if normalize_category_path(registered) == normalize_category_path(
@@ -106,7 +106,7 @@ def safe_new_category_or_inbox(
         parent_path = validate_category_path(decision.parent_path)
         path = validate_category_path(decision.path, parent_path)
     except CategoryError as exc:
-        return inbox_decision(decision, f"新目录路径不安全：{exc}。")
+        return inbox_decision(decision, "新目录路径不安全。")
     if (
         not parent_path
         or "/" in parent_path
@@ -122,7 +122,7 @@ def safe_new_category_or_inbox(
         try:
             path = validate_category_path(path, parent_path)
         except CategoryError as exc:
-            return inbox_decision(decision, f"子目录路径不安全：{exc}。")
+            return inbox_decision(decision, "子目录路径不安全。")
     elif not decision.parent_description:
         return inbox_decision(decision, "未说明新父目录的稳定范围。")
     if not decision.description:

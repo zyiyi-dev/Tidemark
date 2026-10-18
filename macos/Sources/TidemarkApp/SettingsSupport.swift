@@ -39,7 +39,7 @@ extension AppState {
             }
             return true
         } catch {
-            show(error.localizedDescription)
+            show(AppText(error))
             return false
         }
     }

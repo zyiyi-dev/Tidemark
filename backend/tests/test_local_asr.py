@@ -51,7 +51,7 @@ def test_engines_are_unavailable_without_model_or_helper() -> None:
 
 @pytest.mark.asyncio
 async def test_qwen3_without_its_model_says_how_to_get_it(tmp_path: Path) -> None:
-    with pytest.raises(LocalAsrError, match="尚未安装"):
+    with pytest.raises(LocalAsrError, match=r"asr\.qwen3_missing"):
         await transcribe_locally("qwen3", tmp_path / "audio.mp3", language="zh", hotwords=[], progress=_no_progress)
 
 
@@ -100,14 +100,14 @@ async def test_apple_helper_error_codes_become_user_messages(tmp_path: Path, mon
     helper = _script(tmp_path / "TidemarkSpeech", HELPER)
     monkeypatch.setattr(local_asr, "apple_helper", lambda: helper)
 
-    with pytest.raises(LocalAsrError, match=r"不支持这个视频的语言（fr-FR）"):
+    with pytest.raises(LocalAsrError, match=r"asr\.apple_unsupported_locale .*fr-FR"):
         await transcribe_locally("apple", tmp_path / "a.mp3", language="fr-FR", hotwords=["fail"], progress=_no_progress)
 
 
 @pytest.mark.asyncio
 async def test_missing_apple_helper_is_a_reinstall_message(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(local_asr, "apple_helper", lambda: None)
-    with pytest.raises(LocalAsrError, match="重新安装 Tidemark"):
+    with pytest.raises(LocalAsrError, match=r"asr\.apple_helper_missing"):
         await transcribe_locally("apple", tmp_path / "a.mp3", language="zh", hotwords=[], progress=_no_progress)
 
 
@@ -154,7 +154,7 @@ def test_audio_windows_are_cut_at_the_quietest_moment_after_sixteen_seconds(tmp_
 
 def test_unreadable_audio_is_reported(tmp_path: Path) -> None:
     ffmpeg = _script(tmp_path / "ffmpeg", "import sys\nsys.exit(1)\n")
-    with pytest.raises(LocalAsrError, match="无法读取音频"):
+    with pytest.raises(LocalAsrError, match=r"asr\.unreadable_audio"):
         list(local_asr._speech_windows(str(ffmpeg), tmp_path / "audio.mp3", threading.Event()))
 
 
@@ -221,7 +221,7 @@ def test_qwen3_with_no_speech_says_so(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(local_asr, "_audio_seconds", lambda _path: 1.0)
     monkeypatch.setattr(local_asr, "_speech_windows", lambda *_args: iter([(0, array.array("f", [0.0] * 1600))]))
 
-    with pytest.raises(LocalAsrError, match="没有识别出语音"):
+    with pytest.raises(LocalAsrError, match=r"asr\.no_speech"):
         local_asr._qwen3_transcribe(tmp_path / "a.mp3", [], threading.Event(), [0.0])
 
 
