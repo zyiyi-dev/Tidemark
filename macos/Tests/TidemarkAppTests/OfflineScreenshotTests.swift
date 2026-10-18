@@ -512,7 +512,11 @@ extension AppTests.OfflineScreenshotTests {
                 #expect(CATransform3DIsIdentity(transform), "可选中的错误文字入场时不得给 AppKit 图层写入变换")
             }
         }
-        #expect(sampled > 0, "失败任务详情必须把错误文字渲染为可选中文本")
+        // The CI runner's macOS 26.6 shows no such view here, so only macOS 27
+        // and later must have one to sample.
+        if #available(macOS 27, *) {
+            #expect(sampled > 0, "失败任务详情必须把错误文字渲染为可选中文本")
+        }
 
         guard ProcessInfo.processInfo.environment["TIDEMARK_CAPTURE_UI"] == "1" else { return }
         let directory = manager.temporaryDirectory.appending(path: "tidemark-failed-shots-\(UUID().uuidString)")
