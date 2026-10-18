@@ -46,7 +46,7 @@
   - 某个版本不再使用的落盘文件或目录（锁文件、缓存、旧格式文件等），由同一次发行在启动时删除，不留给用户手动清理；做法参照启动时删除旧运行环境的 `WorkspaceStore.removeUnusedRuntimeVersions`。只存在于开发者本机、从未发行过的旧文件直接手动删，不写清理代码。
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
-- 不要直接调用 pytest，用 `scripts/test_backend.zsh`：直接跑时 `test_guard` 会让启动 worker 的测试失败，还会在仓库里留下 `__pycache__` 和 `.pytest_cache`。
+- 在 `backend/` 里直接跑 `pytest`（或编辑器的测试按钮）与 `scripts/test_backend.zsh <参数>` 等价：`tests/conftest.py` 自建同样的隔离根目录，`tmp_path` 和字节码缓存都放在里面，因为测试启动的 worker 只接受这个根目录下的路径。仓库里只会留下 conftest 自己的那一个字节码文件。完整门禁仍是不带参数的 `scripts/test_backend.zsh`，它另跑 compileall、worker 生命周期和性能探针。
 - Swift 测试（`macos/Package.swift` 的 `TidemarkAppTests`，Swift Testing）必须声明在 `TestSupport.swift` 的 `AppTests` 套件内：套件外的测试会和其他测试并行，还能从工作目录旁找到 `backend/` 启动真实 worker；`scripts/test_swift_contracts.zsh` 会拦下。写法见 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口)。直接用 `swift test` 时带上 `scripts/swift_toolchain.zsh` 的 `swift_compat`。
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；带参数的 App 文案写成 `{name}` 模板键用 `AppText` 填，不在 Swift 里拼接或用正则翻译句子；颜色和动效放 `Theme.swift`。
 - 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `HandDrawnComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。

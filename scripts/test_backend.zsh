@@ -31,7 +31,7 @@ export TIDEMARK_NOTE_LANGUAGE=zh
 # Isolation is TEST_MODE + TEST_ROOT plus this network guard.
 export TIDEMARK_DISABLE_NETWORK=1
 export PYTHONPYCACHEPREFIX="$test_root/pycache"
-pytest=("$python" -m pytest -q --basetemp="$test_root/pytest" -o "cache_dir=$test_root/pytest-cache")
+pytest=("$python" -m pytest -q --basetemp="$test_root/pytest")
 
 if (( $# )); then
   "${pytest[@]}" "$@"

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -168,6 +169,45 @@ def test_backend_test_script_runs_only_pytest_in_a_removed_isolated_root(tmp_pat
     assert pycache.startswith(root)
     assert arguments.startswith("-m pytest") and arguments.endswith("tests/test_video_downloader.py -k cache")
     assert not Path(root).exists()
+
+
+def test_plain_pytest_keeps_tmp_path_and_caches_in_its_own_removed_root(tmp_path: Path) -> None:
+    backend = tmp_path / "backend"
+    (backend / "tests").mkdir(parents=True)
+    shutil.copy2(ROOT / "backend/pytest.ini", backend / "pytest.ini")
+    shutil.copy2(ROOT / "backend/tests/conftest.py", backend / "tests/conftest.py")
+    (backend / "tests/test_probe.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n\n\n"
+        "def test_tmp_path_is_inside_the_test_root(tmp_path):\n"
+        "    assert Path(os.environ['TIDEMARK_TEST_ROOT']) in tmp_path.parents\n",
+        encoding="utf-8",
+    )
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    # As if run from a terminal or an editor: none of the script's variables.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TIDEMARK_")}
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    env |= {"TMPDIR": str(temp), "PYTHONPATH": str(ROOT / "backend")}
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q"],
+        cwd=backend,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # pytest compiles conftest.py before it can move the cache; nothing else stays.
+    left = {path.relative_to(backend).as_posix() for path in backend.rglob("*")}
+    assert {path for path in left if not path.startswith("tests/__pycache__/conftest.")} == {
+        "pytest.ini",
+        "tests",
+        "tests/conftest.py",
+        "tests/test_probe.py",
+        "tests/__pycache__",
+    }
+    assert list(temp.iterdir()) == []
 
 
 def test_swift_source_gate_fails_closed_when_grep_errors(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@
 | 目的 | 命令 | 范围 |
 |---|---|---|
 | 完整验收 | `scripts/verify.zsh` | 依次跑下面两项测试、Release 构建、包扫描、工作树检查 |
-| 后端测试 | `scripts/test_backend.zsh [pytest 参数]` | 不带参数：Python 回归、compileall、worker spawn/HMAC/进程组、API/实例锁、合成性能探针；带参数：只把参数交给 pytest，如 `scripts/test_backend.zsh tests/test_video_downloader.py -k cache` |
+| 后端测试 | `scripts/test_backend.zsh [pytest 参数]` | 不带参数：Python 回归、compileall、worker spawn/HMAC/进程组、API/实例锁、合成性能探针；带参数：只把参数交给 pytest，如 `scripts/test_backend.zsh tests/test_video_downloader.py -k cache`；也可以在 `backend/` 里用 `.venv` 的 Python 直接跑 `pytest`，或用编辑器的测试按钮 |
 | 客户端测试 | `scripts/test_swift_contracts.zsh [swift test 参数]` | Swift 源码规则扫描、本地化资源格式检查，再用 `swift test` 跑无真实系统服务的契约与离线 SwiftUI 渲染；参数原样交给 `swift test`，如 `scripts/test_swift_contracts.zsh --filter APIClientContractTests` 或 `--filter testFragmentedSSE`；加 `TIDEMARK_CAPTURE_UI=1` 导出临时预览图 |
 | 工作树门禁 | `python3 scripts/check_worktree.py` | 禁止追踪的运行数据、疑似 API Key、行尾空白 |
 | 构建本机 App | `scripts/build_app.zsh` | 生成 `dist/Tidemark.app`，不等于测试通过、安装或发布 |
@@ -17,7 +17,7 @@
 - 纯文档：与源码一致、相对链接可打开、`git diff --check`、`python3 scripts/check_worktree.py`。不必跑回归或构建 App。
 - 代码、运行时提示词、依赖、构建和发布脚本：先跑相关定向测试，再跑 `scripts/verify.zsh`。修 bug 先补能复现的隔离回归；跨进程 API 改动覆盖请求字段、响应解码和错误状态。
 - `scripts/test_backend.zsh` 设置 TEST_MODE、唯一临时根、网络禁用和缓存位置，退出时删除临时根。不要另起一套缺少隔离的 worker。
-- 定向跑 pytest 也用 `scripts/test_backend.zsh`，不直接调用 pytest：只靠 `conftest.py` 自建的临时根时，启动 worker 子进程的测试会失败，仓库里还会留下 `__pycache__` 和 `.pytest_cache`。
+- 没有经过这个脚本时，`backend/tests/conftest.py` 自建同样的临时根，并把 `tmp_path` 和字节码缓存放进去，结束时删除。
 - 用户改变行为目标时，同步修改保护旧行为的测试；仍适用的数据与安全检查保留。
 - 环境缺失无法验证时，报告阻塞点和已完成的检查，不用构建代替测试。
 
