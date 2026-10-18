@@ -4,8 +4,7 @@ import Foundation
 /// owned Vault mutations. `AppState` does the I/O and assigns the results.
 enum WorkspaceSync {
     /// The profile onboarding saves. `existing` is the profile being repaired,
-    /// or nil when adding a workspace; a repair keeps its id and an index the
-    /// user kept after revoking metadata consent.
+    /// or nil when adding a workspace; a repair keeps its id.
     /// `selectedPaths` is nil when the user was not shown the directories, so
     /// none of them count as excluded.
     static func onboardedProfile(
@@ -29,7 +28,6 @@ enum WorkspaceSync {
                 ?? WorkspaceCategory(path: fallbackPath, parentPath: "", description: "用户确认的低置信度内容目标")
             categories.insert(fallback, at: 0)
         }
-        let maintainIndex = maintainsIndex(replacing: existing, vaultIndexEnabled: vaultIndexEnabled)
         return WorkspaceProfile(
             id: existing?.id ?? UUID(),
             name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? vault.lastPathComponent : name,
@@ -37,19 +35,13 @@ enum WorkspaceSync {
             layoutMode: selected.isEmpty ? "progressive" : "existing_layout",
             fallbackPath: fallbackPath,
             categories: categories,
-            vaultIndexEnabled: maintainIndex,
+            vaultIndexEnabled: vaultIndexEnabled,
             cloudContextEnabled: cloudContextEnabled && vaultIndexEnabled,
             metadataContextEnabled: vaultIndexEnabled,
             directorySnapshot: categories.map(\.path).sorted(),
-            markdownSnapshot: maintainIndex ? markdownSnapshot() : [:],
+            markdownSnapshot: vaultIndexEnabled ? markdownSnapshot() : [:],
             excludedCategoryPaths: excluded
         )
-    }
-
-    /// Whether the onboarded profile keeps a local index, and so needs a Markdown snapshot.
-    /// Revoking metadata consent in Settings keeps the index; a repair keeps it too.
-    static func maintainsIndex(replacing existing: WorkspaceProfile?, vaultIndexEnabled: Bool) -> Bool {
-        vaultIndexEnabled || (existing?.vaultIndexEnabled == true && existing?.metadataContextEnabled == false)
     }
 
     /// The profile after a scan that no Vault mutation raced, and whether it

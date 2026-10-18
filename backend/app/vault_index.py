@@ -402,3 +402,9 @@ class VaultIndex:
         start = max(0, center - limit // 3)
         end = min(len(body), start + limit)
         return body[start:end].strip()
+
+
+def discard_vault_index(path: Path) -> None:
+    """Delete the index and its WAL files; it holds note bodies, so none is kept without consent."""
+    for suffix in ("", "-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)

@@ -761,6 +761,30 @@ async def test_lifespan_always_stops_the_manager(monkeypatch, fails: bool) -> No
     assert events == ["start", "stop"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_lifespan_deletes_the_index_only_when_it_is_off(monkeypatch, tmp_path, enabled: bool) -> None:
+    class IdleManager:
+        async def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            pass
+
+    index = tmp_path / "vault_index.sqlite3"
+    files = [index, tmp_path / "vault_index.sqlite3-wal", tmp_path / "vault_index.sqlite3-shm"]
+    for path in files:
+        path.write_bytes(b"index")
+    monkeypatch.setattr(main, "manager", IdleManager())
+    monkeypatch.setattr(main, "settings", SimpleNamespace(vault_index_enabled=enabled, vault_index_path=index))
+    async with main.lifespan(main.app):
+        assert all(path.exists() for path in files) == enabled
+    # Nothing to delete is not an error.
+    if not enabled:
+        async with main.lifespan(main.app):
+            pass
+
+
 class DeleteManager:
     cleanup = property(lambda self: self)
 

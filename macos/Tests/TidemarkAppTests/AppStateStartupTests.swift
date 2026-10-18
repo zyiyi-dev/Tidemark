@@ -605,6 +605,44 @@ extension AppTests.AppStateStartupTests {
     }
 
     @MainActor
+    @Test func testReconcileShowsTheWorkersSyncStatusWithoutTheEventStream() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory
+            .appending(path: "tidemark-reconcile-status-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        defer {
+            try? manager.removeItem(at: root)
+            MockURLProtocol.handler = nil
+        }
+        let vault = try makeUsableVault(in: root, name: "vault")
+        let client = makeClient()
+        await client.configure(
+            baseURL: URL(string: "http://127.0.0.1:55557")!,
+            sessionToken: String(repeating: "t", count: 64),
+            startupProofSecret: String(repeating: "p", count: 64)
+        )
+        let state = isolatedAppState(root: root, client: client)
+        let syncedAt = "2026-10-18T04:31:16.825123+00:00"
+        MockURLProtocol.handler = { request in
+            try #require(request.url?.path == "/api/workspace/reconcile", "只应请求工作区对账：\(request.url?.path ?? "")")
+            let reply = #"{"ok":true,"categories":[{"path":"待归类","parent_path":"","description":"低置信度"}],"state":"idle","note_count":0,"last_sync_at":"\#(syncedAt)","last_error":null,"changes":3,"directory_sync_at":"\#(syncedAt)","index_sync_at":""}"#
+            return (response(for: request), [Data(reply.utf8)])
+        }
+        state.activeWorkspace = sampleProfile(name: "工作区", vaultPath: vault.path)
+        state.startupPhase = .ready
+        state.health = readyHealthStatus()
+        state.dependencies = readyDependencies()
+        let child = try runningSleepProcess()
+        defer { terminateTestProcess(child) }
+        state.backend.adoptOwnedProcessForTests(child)
+
+        // At launch this runs before the event stream connects.
+        #expect(await state.reconcileActiveWorkspace(force: true), "对账应成功")
+        #expect(state.health?.vaultSync.changes == 3, "设置里的同步状态必须来自这次对账，而不是启动时的空状态")
+        #expect(state.health?.vaultSync.directorySyncAt == syncedAt, "对账后必须显示目录同步时间")
+    }
+
+    @MainActor
     @Test func testRestoringFallbackDirectoryRestoresHealthOfOwnedWorker() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory

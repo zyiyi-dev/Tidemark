@@ -219,6 +219,7 @@ extension AppTests.APIClientContractTests {
         let synchronized = try await client.reconcileWorkspace()
         #expect(reconcile.urlPath == "/api/workspace/reconcile", "工作区同步路径错误")
         #expect(synchronized.categories.first?.path == "待归类", "工作区同步应返回后端确认的活动目录")
+        #expect(synchronized.sync.noteCount == 2 && synchronized.sync.changes == 1, "工作区同步应带回同一份同步状态")
 
         let acknowledge = CapturedHTTPRequest()
         MockURLProtocol.handler = { request in

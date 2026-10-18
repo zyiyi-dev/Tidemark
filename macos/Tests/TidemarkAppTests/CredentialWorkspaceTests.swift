@@ -516,6 +516,7 @@ extension AppTests.CredentialWorkspaceTests {
         defer { try? manager.removeItem(at: root) }
         let vault = root.appending(path: "vault")
         try manager.createDirectory(at: vault.appending(path: ".obsidian"), withIntermediateDirectories: true)
+        try Data("# 笔记".utf8).write(to: vault.appending(path: "笔记.md"))
 
         let state = isolatedAppState(root: root)
         var profile = sampleProfile(vaultPath: vault.path)
@@ -536,12 +537,18 @@ extension AppTests.CredentialWorkspaceTests {
         #expect(disabled, "关闭元数据应成功")
         #expect(state.activeWorkspace?.metadataContextEnabled == false, "元数据必须关闭")
         #expect(state.activeWorkspace?.cloudContextEnabled == false, "正文授权必须随元数据关闭")
-        #expect(state.activeWorkspace?.vaultIndexEnabled == true, "关闭授权不得拆除已有索引")
+        #expect(state.activeWorkspace?.vaultIndexEnabled == false, "关闭关联笔记必须一并停止维护索引")
+        #expect(state.activeWorkspace?.markdownSnapshot.isEmpty == true, "停止索引后不得留下 Markdown 快照")
 
         let stored = try state.workspaceStore.activeProfile()
         #expect(stored?.metadataContextEnabled == false, "Vault 上下文必须写回 profiles")
         #expect(stored?.cloudContextEnabled == false, "正文授权必须写回 profiles")
-        #expect(stored?.vaultIndexEnabled == true, "索引维护标志必须写回 profiles")
+        #expect(stored?.vaultIndexEnabled == false, "索引维护标志必须写回 profiles")
+
+        let reenabled = await state.updateVaultContext(metadataEnabled: true, cloudEnabled: false)
+        #expect(reenabled, "重新打开关联笔记应成功")
+        #expect(state.activeWorkspace?.vaultIndexEnabled == true, "重新打开必须恢复维护索引")
+        #expect(state.activeWorkspace?.markdownSnapshot.keys.sorted() == ["笔记.md"], "重新打开必须重新扫描 Markdown")
     }
 
     @Test func testRuntimeManifestResolvesVersionDirectoryByPath() throws {
@@ -773,17 +780,23 @@ extension AppTests.CredentialWorkspaceTests {
         #expect(!added.cloudContextEnabled && !added.vaultIndexEnabled, "未授权索引时不得开启云端上下文")
         #expect(snapshots == 0, "不维护索引时不得扫描 Markdown")
 
-        var revoked = sampleProfile(vaultPath: vault.path)
-        revoked.vaultIndexEnabled = true
-        revoked.metadataContextEnabled = false
+        var indexed = sampleProfile(vaultPath: vault.path)
+        indexed.vaultIndexEnabled = true
+        indexed.metadataContextEnabled = true
         let repaired = WorkspaceSync.onboardedProfile(
-            replacing: revoked, name: "工作区", vault: vault, candidates: candidates, selectedPaths: ["学习"],
-            fallbackPath: "学习", vaultIndexEnabled: false, cloudContextEnabled: false
+            replacing: indexed, name: "工作区", vault: vault, candidates: candidates, selectedPaths: ["学习"],
+            fallbackPath: "学习", vaultIndexEnabled: true, cloudContextEnabled: false
         ) { snapshots += 1; return ["a.md": WorkspaceFileSnapshot(size: 1, modifiedAt: 1)] }
-        #expect(repaired.id == revoked.id && repaired.layoutMode == "existing_layout", "修复工作区必须沿用原 id")
+        #expect(repaired.id == indexed.id && repaired.layoutMode == "existing_layout", "修复工作区必须沿用原 id")
         #expect(repaired.categories == candidates, "已选的低置信度目录不得重复插入")
-        #expect(repaired.vaultIndexEnabled && !repaired.metadataContextEnabled, "撤销元数据授权后保留的本地索引必须保留，但不扩大授权")
+        #expect(repaired.vaultIndexEnabled && repaired.metadataContextEnabled && !repaired.cloudContextEnabled, "索引跟随关联笔记授权，正文摘录另行授权")
         #expect(snapshots == 1 && repaired.markdownSnapshot.count == 1, "维护索引时必须记录 Markdown 快照")
+
+        let unindexed = WorkspaceSync.onboardedProfile(
+            replacing: indexed, name: "工作区", vault: vault, candidates: candidates, selectedPaths: ["学习"],
+            fallbackPath: "学习", vaultIndexEnabled: false, cloudContextEnabled: false
+        ) { snapshots += 1; return [:] }
+        #expect(!unindexed.vaultIndexEnabled && snapshots == 1, "未授权关联笔记时，修复不得沿用旧索引")
     }
 
     @Test func testUntickedSetupDirectoriesStayExcludedAfterReconcile() throws {

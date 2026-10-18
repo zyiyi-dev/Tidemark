@@ -81,19 +81,19 @@ struct VaultSyncStatus: Decodable, Equatable, Sendable {
     }
 }
 
+/// The categories the worker confirmed, beside the sync status it sends flat
+/// in the same object.
 struct WorkspaceSyncResponse: Decodable, Sendable {
     let ok: Bool
     let categories: [WorkspaceCategory]
-    let state: String
-    let noteCount: Int
-    let lastSyncAt: String
-    let lastError: AppText?
-    let changes: Int
+    let sync: VaultSyncStatus
 
-    enum CodingKeys: String, CodingKey {
-        case ok, categories, state, changes
-        case noteCount = "note_count"
-        case lastSyncAt = "last_sync_at"
-        case lastError = "last_error"
+    enum CodingKeys: String, CodingKey { case ok, categories }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try container.decode(Bool.self, forKey: .ok)
+        categories = try container.decode([WorkspaceCategory].self, forKey: .categories)
+        sync = try VaultSyncStatus(from: decoder)
     }
 }

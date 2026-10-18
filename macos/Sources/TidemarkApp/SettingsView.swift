@@ -749,21 +749,19 @@ private struct SettingsWorkspacePage: View {
                                     for: appLanguage, ["notes": .number(sync.noteCount), "changes": .number(sync.changes)]
                                 ))
                                     .font(.caption2).foregroundStyle(.secondary)
-                                if let directorySyncAt = sync.directorySyncAt,
-                                   !directorySyncAt.isEmpty {
-                                    Text("目录同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(directorySyncAt)]))
+                                if let time = ISOStamp.localDateTimeText(sync.directorySyncAt) {
+                                    Text("目录同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(time)]))
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
-                                if let indexSyncAt = sync.indexSyncAt,
-                                   !indexSyncAt.isEmpty {
-                                    Text("索引同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(indexSyncAt)]))
+                                if let time = ISOStamp.localDateTimeText(sync.indexSyncAt) {
+                                    Text("索引同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(time)]))
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 if let lastError = sync.lastError {
                                     InkLabel(lastError.resolved(appLanguage), kind: .problem, size: 11).font(.caption2).foregroundStyle(Theme.warning)
                                 }
-                            } else if let date = profile.lastSyncAt {
-                                Text("最近同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(date)])).font(.caption2).foregroundStyle(.secondary)
+                            } else if let time = ISOStamp.localDateTimeText(profile.lastSyncAt) {
+                                Text("最近同步 {time}".localizedDisplay(for: appLanguage, ["time": .verbatim(time)])).font(.caption2).foregroundStyle(.secondary)
                             }
                         }
                     } else {

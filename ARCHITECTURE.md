@@ -86,7 +86,7 @@ App 把「跟随界面」解析成 `zh` 或 `en` 后才交给 worker（启动配
 
 ## 对账与索引
 
-启动、切换工作区、回到前台、写入或移动笔记前、手动同步，对当前 Vault 做差异对账，不扫未激活 Vault。提交链接不等待对账。路径、大小、修改时间未变则不读正文；这份 Markdown 快照只存在客户端 `profiles.json`，不写入给 worker 的 `workspace.json`。对账期间改了 Vault 上下文授权时，结果只合并进当前档案，不恢复扫描开始时的授权。目录同步始终开启，索引单独授权。首次设置里取消勾选的目录记在档案与 manifest 的 `excluded_category_paths`，两端对账都跳过（低置信度目录除外），比较口径相同（Python `_category_identity` 与 Swift `WorkspaceSync.categoryIdentity`：逐段 NFKC、去首尾空白、casefold）；确认为分类即解除排除。发现目录和读取 manifest 时，按数据库口径（另压缩段内空白）出现重名即报配置错误，由用户自行处理，不自动合并或改名。
+启动、切换工作区、回到前台、写入或移动笔记前、手动同步，对当前 Vault 做差异对账，不扫未激活 Vault。提交链接不等待对账。路径、大小、修改时间未变则不读正文；这份 Markdown 快照只存在客户端 `profiles.json`，不写入给 worker 的 `workspace.json`。对账期间改了 Vault 上下文授权时，结果只合并进当前档案，不恢复扫描开始时的授权。目录同步始终开启，索引单独授权，并只在授权期间存在：关掉「链接相关的已有笔记」时 App 清空 Markdown 快照、重启 worker，worker 启动时发现索引未授权就删除 `vault_index.sqlite3`；再打开时重新扫描并重建。首次设置里取消勾选的目录记在档案与 manifest 的 `excluded_category_paths`，两端对账都跳过（低置信度目录除外），比较口径相同（Python `_category_identity` 与 Swift `WorkspaceSync.categoryIdentity`：逐段 NFKC、去首尾空白、casefold）；确认为分类即解除排除。发现目录和读取 manifest 时，按数据库口径（另压缩段内空白）出现重名即报配置错误，由用户自行处理，不自动合并或改名。
 
 索引在 Application Support。最终写作时向整理模型提供最多 5 篇相关笔记，用于关联笔记（分析阶段不提供）：基础模式只给标题和相对路径；增强模式再给每篇最多 1,200 字、合计最多 6,000 字摘录。摘录只给整理模型，不能进入联网搜索。
 

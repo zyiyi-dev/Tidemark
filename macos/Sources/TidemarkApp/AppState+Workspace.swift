@@ -154,7 +154,7 @@ extension AppState {
         let revision = vaultInspectionRevision
         await waitForReconciliation()
         let existing = isAddingWorkspace ? nil : activeWorkspace
-        let markdown = WorkspaceSync.maintainsIndex(replacing: existing, vaultIndexEnabled: vaultIndexEnabled)
+        let markdown = vaultIndexEnabled
             ? await Task.detached { VaultInspector.markdownSnapshot(in: vault) }.value
             : [:]
         // The scan ran off the main actor: a Vault picked or inspected again,
@@ -329,8 +329,13 @@ extension AppState {
         do {
             let workerOwned = backend.ownership == .owned
             if workerOwned {
+                let epoch = sessionEpoch
                 let response = try await api.reconcileWorkspace()
                 discovered = response.categories
+                // At launch the event stream that would announce this is not connected yet.
+                if epoch == sessionEpoch, let current = health {
+                    health = current.applyingVaultSync(response.sync)
+                }
             }
             guard activeWorkspace?.id == original.id else { return false }
             let syncedAt = syncDateFormatter.string(from: Date())

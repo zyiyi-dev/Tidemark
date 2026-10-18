@@ -26,7 +26,7 @@ from app.runtime_credentials import runtime_credentials
 from app.local_asr import local_engines_available
 from app.media_tools import find_media_tool
 from app.security import extract_video_urls
-from app.vault_index import VaultIndex
+from app.vault_index import VaultIndex, discard_vault_index
 from app.categories import CategoryError
 from app.vault import FileCollisionError, VaultWriteError, VaultWriter, note_disambiguators
 from app.async_utils import await_cancellation_safe
@@ -81,6 +81,9 @@ class SearchTestRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if not settings.vault_index_enabled:
+        # Turning off related-note links in Settings relaunches the worker without the index.
+        discard_vault_index(settings.vault_index_path)
     await manager.start()
     try:
         yield

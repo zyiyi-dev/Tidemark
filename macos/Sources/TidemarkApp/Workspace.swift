@@ -210,7 +210,7 @@ enum VaultInspector {
 
     static func categoryCandidates(in vault: URL, manager: FileManager = .default) -> [WorkspaceCategory] {
         var result: [WorkspaceCategory] = []
-        try? walk(vault, manager: manager, strict: false) { entry in
+        try? walk(vault, manager: manager, strict: false, includeMarkdown: false) { entry in
             if case .directory(let category) = entry { result.append(category) }
         }
         return sortedCategories(result)
@@ -218,7 +218,7 @@ enum VaultInspector {
 
     static func markdownSnapshot(in vault: URL, manager: FileManager = .default) -> [String: WorkspaceFileSnapshot] {
         var result: [String: WorkspaceFileSnapshot] = [:]
-        try? walk(vault.standardizedFileURL, manager: manager, strict: false) { entry in
+        try? walk(vault.standardizedFileURL, manager: manager, strict: false, includeMarkdown: true) { entry in
             if case .markdown(let path, let snapshot) = entry { result[path] = snapshot }
         }
         return result
@@ -231,10 +231,10 @@ enum VaultInspector {
     ) throws -> VaultReconciliationSnapshot {
         var categories: [WorkspaceCategory] = []
         var markdown: [String: WorkspaceFileSnapshot] = [:]
-        try walk(vault.standardizedFileURL, manager: manager, strict: true) { entry in
+        try walk(vault.standardizedFileURL, manager: manager, strict: true, includeMarkdown: includeMarkdown) { entry in
             switch entry {
             case .directory(let category): categories.append(category)
-            case .markdown(let path, let snapshot): if includeMarkdown { markdown[path] = snapshot }
+            case .markdown(let path, let snapshot): markdown[path] = snapshot
             }
         }
         return VaultReconciliationSnapshot(categories: sortedCategories(categories), markdown: markdown)
@@ -258,22 +258,23 @@ enum VaultInspector {
         case markdown(path: String, snapshot: WorkspaceFileSnapshot)
     }
 
-    private static let walkKeys: Set<URLResourceKey> = [
-        .isDirectoryKey, .isSymbolicLinkKey,
-        .fileSizeKey, .contentModificationDateKey,
-    ]
+    private static let directoryKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+    private static let markdownKeys = directoryKeys.union([.fileSizeKey, .contentModificationDateKey])
 
     /// Depth-first walk shared by category discovery and Markdown snapshots.
     /// Hidden and reserved names are skipped, symbolic links are never
     /// followed, and only directories whose name is a safe category component
     /// are entered. `strict` rethrows listing errors; otherwise an unreadable
     /// directory is skipped and an entry without attributes counts as a file.
+    /// Without `includeMarkdown`, files are neither visited nor measured.
     private static func walk(
         _ root: URL,
         manager: FileManager,
         strict: Bool,
+        includeMarkdown: Bool,
         _ visit: (VaultEntry) -> Void
     ) throws {
+        let walkKeys = includeMarkdown ? markdownKeys : directoryKeys
         func walkDirectory(_ directory: URL, relativeParent: String) throws {
             let urls: [URL]
             do {
@@ -305,7 +306,7 @@ enum VaultInspector {
                         description: "用户确认的现有目录：\(relative)"
                     )))
                     try walkDirectory(url, relativeParent: relative)
-                } else if url.pathExtension.lowercased() == "md" {
+                } else if includeMarkdown, url.pathExtension.lowercased() == "md" {
                     visit(.markdown(path: relative, snapshot: fileSnapshot(values)))
                 }
             }
