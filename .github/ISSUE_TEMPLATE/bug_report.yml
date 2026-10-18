@@ -1,0 +1,113 @@
+name: Bug report / 问题报告
+description: Something went wrong while using Tidemark. / 使用中出了问题。
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!WARNING]
+        > **Do not paste API keys, vault content, full transcripts or private paths** (replace your home folder with `~`). Issues are public.
+        > **不要贴 API Key、Vault 内容、转录全文或私人路径**（用户主目录写成 `~`）。Issue 是公开的。
+        >
+        > Report security problems privately through a GitHub Security Advisory (Security tab → Report a vulnerability), not an issue. See SECURITY.md in the repository.
+        > 安全问题请通过 GitHub Security Advisory 私下报告（Security 页签 → Report a vulnerability），不要开 Issue，见仓库里的 SECURITY.md。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 平台
+      options:
+        - Douyin / 抖音
+        - YouTube
+        - Bilibili / B站
+        - Not tied to a video / 与具体视频无关
+    validations:
+      required: true
+  - type: dropdown
+    id: link-kind
+    attributes:
+      label: Link type / 链接类型
+      options:
+        - Full video link / 完整视频链接
+        - Short link (e.g. b23.tv) / 短链（如 b23.tv）
+        - Share text copied from the platform's app / 平台 App 复制的分享文本
+        - Not tied to a video / 与具体视频无关
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Tidemark version / App 版本
+      description: Finder → right-click Tidemark.app → Get Info. / 访达中右键 Tidemark.app → 显示简介。
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version / macOS 版本
+      placeholder: "26.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: transcription
+    attributes:
+      label: Speech to text / 转写方式
+      options:
+        - Model Studio Cloud / 云端百炼
+        - Qwen3-ASR on Mac / 本机 Qwen3-ASR
+        - Apple on Mac / 本机 Apple
+        - Uploader's subtitles were used / 用了作者字幕
+        - Not sure / 不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: organization-model
+    attributes:
+      label: Organization model / 整理模型
+      description: For "Custom", name the request format below, not the endpoint or key. / 选「自定义」时在下方写请求格式，不要写接口地址或 Key。
+      options:
+        - Built-in / 内置
+        - Custom / 自定义
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it failed / 出错阶段
+      options:
+        - Setup or dependencies / 设置引导或本地依赖
+        - Submitting links / 提交链接
+        - Download / 获取
+        - Transcription / 转写
+        - Video understanding / 理解画面
+        - Organizing or verification / 整理与核实
+        - Draft or writing to the vault / 草稿或写入 Vault
+        - Move to… / 移动到…
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error text shown in the app / 界面上的报错原文
+      description: Copy it exactly; remove any key or private path first. / 照原样复制，先删掉其中的 Key 或私人路径。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Include the request format if you use a custom model, and whether video understanding is on. / 用自定义模型时写明请求格式，并说明视频理解是否开启。
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected / 期望的结果
+    validations:
+      required: false

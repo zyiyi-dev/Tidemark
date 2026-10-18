@@ -1,0 +1,28 @@
+name: Feature request / 功能建议
+description: Suggest a new capability or a change in behavior. / 提议新功能或行为改动。
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't paste API keys, vault content, full transcripts or private paths.
+        请不要贴 API Key、Vault 内容、转录全文或私人路径。
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / 你想做到什么？
+      description: The situation and what gets in the way today. / 使用场景，以及现在卡在哪里。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Tidemark to do? / 希望 Tidemark 怎么做？
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered / 考虑过的其他做法
+    validations:
+      required: false
