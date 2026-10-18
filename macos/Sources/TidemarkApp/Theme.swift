@@ -107,10 +107,10 @@ enum Theme {
 
     // MARK: - Accent
 
-    /// The App's main accent is ink, the way Anthropic's own pages do it: a
-    /// warm near-black on light, ivory on dark.  Status feedback keeps the
-    /// system's semantic colours; hand-drawn orange is for Clawd, the sidebar
-    /// spark, the stage being worked on and some hand-drawn highlights.
+    /// The App's main accent is ink: warm near-black on light, ivory on dark.
+    /// Status feedback keeps the system's semantic colours; hand-drawn orange
+    /// is for Clawd, the sidebar spark, the stage being worked on and some
+    /// hand-drawn highlights.
     static let accent = Color(nsColor: appearanceColor(
         "tidemark.accent",
         dark: NSColor(calibratedRed: 0.94, green: 0.93, blue: 0.89, alpha: 1),

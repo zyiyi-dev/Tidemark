@@ -622,10 +622,9 @@ enum RoadStretch: Equatable {
 
 // MARK: - Hand-drawn
 
-/// Drawing in the manner of Anthropic's illustrations: ink lines that wobble
-/// and never quite close, flat colour printed a little off its outline, and
-/// a gentle line boil while something is live.  Everything is seeded, so a
-/// drawing only changes when its seed does.
+/// Ink lines that wobble and never quite close, flat colour printed a little
+/// off its outline, and a gentle line boil while something is live.
+/// Everything is seeded, so a drawing only changes when its seed does.
 enum HandDrawn {
     /// Deterministic noise in -1...1.
     static func noise(_ index: Int, _ seed: Int) -> CGFloat {
