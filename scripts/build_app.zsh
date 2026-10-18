@@ -87,7 +87,7 @@ entitlements="$macos_dir/Tidemark.entitlements"
 # Nested code is signed before the App that seals it.
 speech_helper="$built_app/Contents/MacOS/TidemarkSpeech"
 if [[ "$signing_identity" == "-" ]]; then
-  print -u2 "提示：当前使用临时签名，仅供本机测试，不得标记为 Stable Release。"
+  print -u2 "提示：当前使用临时签名，未经 Apple 公证，首次打开需在「隐私与安全性」中点「仍要打开」。"
   /usr/bin/codesign --force --identifier "io.github.zyiyidev.tidemark.speech" --sign - "$speech_helper"
   /usr/bin/codesign --force --entitlements "$entitlements" --sign - "$built_app"
 else

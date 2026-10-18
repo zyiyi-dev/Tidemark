@@ -59,4 +59,4 @@
 
 - 依赖只读检测，缺失时给出固定安装计划，由用户在终端执行；Python 运行依赖按哈希锁定装进 Application Support 下的独立环境，不打包进 App。
 - App 内更新：从 GitHub Releases 下载新版，核对 GitHub 记录的 SHA-256、Bundle ID、版本号和代码签名后整体替换并重新打开；有任务排队或进行中时不安装，新版放不进去时保留旧版。
-- GitHub Actions 发行：无 Developer ID 时产出临时签名 Pre-release；配置证书与 API Key 后自动签名、公证。附 CycloneDX SBOM，App 包内附 LICENSE、NOTICE 与第三方说明，发行前扫描包内容。流程见 [RELEASING.md](RELEASING.md)。
+- GitHub Actions 发行：无 Developer ID 时发布临时签名的版本；配置证书与 API Key 后自动签名、公证。附 CycloneDX SBOM，App 包内附 LICENSE、NOTICE 与第三方说明，发行前扫描包内容。流程见 [RELEASING.md](RELEASING.md)。

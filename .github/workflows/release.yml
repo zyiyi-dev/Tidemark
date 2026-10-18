@@ -107,7 +107,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          prerelease: ${{ steps.signing.outputs.notarize != 'true' }}
           body: ${{ steps.signing.outputs.release_note }}
           files: |
             dist/tidemark-macos.zip

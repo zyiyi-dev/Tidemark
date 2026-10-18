@@ -81,7 +81,7 @@ struct GitHubReleases: ReleaseSource {
     }
 
     /// The highest version among published releases whose archive has a
-    /// digest. Unnotarized builds go out as pre-releases, so those count too.
+    /// digest. Pre-releases count too.
     static func newest(in data: Data) throws -> AppRelease? {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
