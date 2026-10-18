@@ -1,6 +1,6 @@
 # 变更日志
 
-## 1.0.0（未发布）
+## 1.0.0（2026-10-18）
 
 首个公开版本：把抖音、YouTube 和 B站公开视频整理成 Obsidian 知识笔记的 macOS 原生工作台。SwiftUI 客户端与本地 Python worker 只经 loopback HTTP/SSE 通信。
 
