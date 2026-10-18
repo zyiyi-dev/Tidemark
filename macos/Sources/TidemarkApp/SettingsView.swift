@@ -74,7 +74,7 @@ struct SettingsView: View {
         case .submitting: return .storing
         case .idle: break
         }
-        if testingProvider != nil || state.dependencyCheckActivity != .idle { return .verifying }
+        if testingProvider != nil || state.dependencyCheckActivity != .idle || state.updateCheck.isBusy { return .verifying }
         if messageIsError && !message.isEmpty { return .trouble }
         if page == .dependencies && !state.dependencies.ready { return .trouble }
         return .idle
@@ -103,6 +103,7 @@ struct SettingsView: View {
             }
             pageForm(.workspace) { SettingsWorkspacePage() }
             pageForm(.dependencies) { SettingsDependenciesPage() }
+            pageForm(.about) { SettingsAboutPage() }
         }
     }
 
@@ -807,6 +808,112 @@ private struct SettingsDependenciesPage: View {
             )
         } header: {
             SettingsSectionTitle(title: "本地依赖")
+        }
+    }
+}
+
+private struct SettingsAboutPage: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.appLanguage) private var appLanguage
+
+    var body: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 52, height: 52)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "Tidemark").font(.title3.weight(.semibold))
+                    Text(versionText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            updateRow
+            if let failure = state.updateFailure {
+                InkLabel(failure.resolved(appLanguage), kind: .problem, size: 13)
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            SettingsSectionTitle(title: "版本与更新")
+        }
+
+        Section {
+            LabeledContent("作者".localizedDisplay(for: appLanguage)) {
+                Link(destination: AppIdentity.authorPage) { InkLinkLabel(title: AppIdentity.author) }
+            }
+            LabeledContent("源代码".localizedDisplay(for: appLanguage)) {
+                Link(destination: AppIdentity.repositoryPage) {
+                    InkLinkLabel(title: "github.com/\(AppIdentity.repository)")
+                }
+            }
+        } header: {
+            SettingsSectionTitle(title: "作者与源代码")
+        } footer: {
+            Text("Tidemark 以 Apache-2.0 许可证开源，欢迎在 GitHub 反馈问题或参与改进。".localizedDisplay(for: appLanguage))
+        }
+    }
+
+    private var versionText: String {
+        guard let version = state.runningVersion else { return "开发版本".localizedDisplay(for: appLanguage) }
+        return "版本 {version}".localizedDisplay(for: appLanguage, ["version": .verbatim(version.description)])
+    }
+
+    /// Laid out like the local speech model row: a mark, what is known, and
+    /// the one thing to do next.
+    private var updateRow: some View {
+        HStack(spacing: 9) {
+            if state.updateCheck == .current {
+                InkGlyph(kind: .success)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(updateTitle)
+                if let detail = updateDetail {
+                    Text(detail.localizedDisplay(for: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if case .available(let release) = state.updateCheck {
+                    Link(destination: release.page) {
+                        InkLinkLabel(title: "更新说明".localizedDisplay(for: appLanguage)).font(.caption)
+                    }
+                }
+            }
+            Spacer()
+            switch state.updateCheck {
+            case .checking, .installing:
+                InkSpinner()
+                    .frame(width: 14, height: 14)
+                    .frame(width: 24, height: 24)
+            case .available:
+                Button("下载并安装".localizedDisplay(for: appLanguage)) { Task { await state.installUpdate() } }
+                    .buttonStyle(InkButtonStyle())
+            case .idle, .current:
+                Button("检查更新".localizedDisplay(for: appLanguage)) { Task { await state.checkForUpdates() } }
+                    .buttonStyle(.glass)
+            }
+        }
+    }
+
+    private var updateTitle: String {
+        switch state.updateCheck {
+        case .idle: "只在点「检查更新」时访问 GitHub。".localizedDisplay(for: appLanguage)
+        case .checking: "正在检查更新…".localizedDisplay(for: appLanguage)
+        case .current: "已是最新版本".localizedDisplay(for: appLanguage)
+        case .available(let release):
+            "发现新版本 {version}".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)])
+        case .installing(let release):
+            "正在下载并安装 {version}…".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)])
+        }
+    }
+
+    private var updateDetail: String? {
+        switch state.updateCheck {
+        case .available: "安装时 Tidemark 会退出，换上新版后自动重新打开。"
+        case .installing: "完成后 Tidemark 会自动重新打开。"
+        case .idle, .checking, .current: nil
         }
     }
 }

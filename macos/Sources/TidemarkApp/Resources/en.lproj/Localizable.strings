@@ -482,10 +482,46 @@
 "仅供个人学习与研究。只处理有权观看的公开视频，内容会发给你选择的服务。" = "For personal study and research only. Process only public videos you have the right to watch; content goes to the services you choose.";
 "查看须知" = "View Notice";
 
+/* Settings → About */
+"关于" = "About";
+"版本与更新" = "Version & Updates";
+"开发版本" = "Development build";
+"只在点「检查更新」时访问 GitHub。" = "Tidemark contacts GitHub only when you click Check for Updates.";
+"正在检查更新…" = "Checking for updates…";
+"已是最新版本" = "Tidemark is up to date";
+"检查更新" = "Check for Updates";
+"下载并安装" = "Download and Install";
+"更新说明" = "Release notes";
+"安装时 Tidemark 会退出，换上新版后自动重新打开。" = "Tidemark quits while it installs, then reopens as the new version.";
+"完成后 Tidemark 会自动重新打开。" = "Tidemark reopens when it’s done.";
+"作者与源代码" = "Author & Source Code";
+"作者" = "Author";
+"源代码" = "Source code";
+"Tidemark 以 Apache-2.0 许可证开源，欢迎在 GitHub 反馈问题或参与改进。" = "Tidemark is open source under the Apache-2.0 license. Report issues or contribute on GitHub.";
+"设置（⌘,）：有新版本可以安装" = "Settings (⌘,): an update is ready to install";
+"这个构建没有版本号，不能检查更新。" = "This build has no version number, so it can’t check for updates.";
+"有任务正在进行，等它们结束后再更新。" = "Jobs are queued or running. Update once they finish.";
+"只有打包好的 App 能自动更新。" = "Only a packaged app can update itself.";
+"Tidemark 正在 macOS 的临时隔离位置运行。请先把它拖进「应用程序」，重新打开后再更新。" = "Tidemark is running from a temporary location macOS isolated it to. Drag it into Applications, reopen it, then update.";
+"连不上 GitHub，请检查网络后再试。" = "Couldn’t reach GitHub. Check your network and try again.";
+"读不懂 GitHub 返回的版本信息。" = "Couldn’t read the release information GitHub returned.";
+"下载新版本失败，请检查网络后再试。" = "Downloading the new version failed. Check your network and try again.";
+"下载的文件与 GitHub 记录的校验值不符，已丢弃。" = "The download doesn’t match the checksum GitHub recorded, so it was discarded.";
+"下载的文件里不是这个版本的 Tidemark，已丢弃。" = "The download isn’t this version of Tidemark, so it was discarded.";
+"新版本的代码签名无效，已丢弃。" = "The new version’s code signature is invalid, so it was discarded.";
+"下载期间有新任务开始，等任务结束后再安装。" = "A job started during the download. Install once it finishes.";
+
 /* Worker: a Bailian request without a key */
 "没有阿里云百炼 API Key，这一步无法调用百炼。请在「设置 → API 配置」填写，或在设置中改用本机转写、自定义整理模型、Firecrawl，或关闭视频理解。" = "There is no Alibaba Cloud Model Studio API Key, so this step can’t call Model Studio. Add one in Settings → API Settings, or switch to on-device transcription, a custom organization model, or Firecrawl, or turn off video understanding.";
 
 /* App text with parameters: {name} takes a value, {name|one|other} picks the form for a count. */
+"版本 {version}" = "Version {version}";
+"发现新版本 {version}" = "Version {version} is available";
+"正在下载并安装 {version}…" = "Downloading and installing {version}…";
+"检查更新失败：{reason}" = "Couldn’t check for updates: {reason}";
+"GitHub 没有给出版本信息（HTTP {status}），请稍后再试。" = "GitHub didn’t return the release information (HTTP {status}). Try again later.";
+"更新没有完成：{reason}" = "The update didn’t finish: {reason}";
+"没有权限替换「{folder}」里的 Tidemark，请在 GitHub 下载新版手动替换。" = "Tidemark can’t replace itself in “{folder}”. Download the new version from GitHub and replace it by hand.";
 "已提交 {submitted} 条，正在整理。" = "{submitted|Submitted 1 link|Submitted {submitted} links}; organizing now.";
 "已提交 {submitted} 条，跳过 {skipped} 条重复链接，正在整理。" = "{submitted|Submitted 1 link|Submitted {submitted} links} and skipped {skipped|1 duplicate|{skipped} duplicates}; organizing now.";
 "已提交 {submitted} 条，{failed} 条提交失败；成功任务正在整理。" = "{submitted|Submitted 1 link|Submitted {submitted} links}; {failed} failed. Successful jobs are being organized.";

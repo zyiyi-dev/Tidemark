@@ -11,6 +11,7 @@
 - 不扫描浏览器 Profile/Cookie，不写 `Clippings`，不跟随 Vault 内符号链接。符号链接在校验时拒绝；同一 macOS 用户下并发运行的本机进程在校验与读写、移动之间把目录换成符号链接，不在防护范围内。
 - 安装器不执行 upgrade、uninstall、cleanup，不修改 shell 配置，也不把用户输入拼入命令；`installer.log` 只保留最近一次安装，并把用户主目录写成 `~`。
 - 本机转写 helper `TidemarkSpeech` 随 App 签名，只经 stdin 接收音频路径、语言和提示词表，不接收凭证，也不写日志。本机转写模型的下载脚本使用固定 URL，校验大小和 SHA-256，拒绝含符号链接或缺文件的压缩包，校验通过后整体改名就位。
+- App 内更新只从本仓库的 GitHub Releases 下载 `tidemark-macos.zip`：核对 GitHub 在上传时记录的 SHA-256 与大小，确认包里只有一个 Bundle ID 和版本号都相符、代码签名严格有效（含嵌套代码）的 `Tidemark.app`；当前 App 用 Developer ID 签名时，新版还须满足当前 App 的指定要求（同一团队）。临时签名的构建没有团队身份可比，信任范围与手动从 Releases 下载相同：能改写本仓库发行版的人也能发布恶意更新。替换时整体移动 App bundle，不改动其中的文件；新版放不进去时旧版回到原位。
 - 日志不得包含 Key、Vault 正文、完整提示词、转录或私人绝对路径。
 
 ## 为什么凭证存文件而不是 Keychain

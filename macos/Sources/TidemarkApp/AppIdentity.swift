@@ -7,4 +7,9 @@ import Foundation
 /// Python worker reports back over loopback.
 enum AppIdentity {
     static let bundleID = "io.github.zyiyidev.tidemark"
+    static let author = "zyiyi-dev"
+    /// Where the source lives and releases are published; updates come from here.
+    static let repository = "\(author)/Tidemark"
+    static let authorPage = URL(string: "https://github.com/\(author)")!
+    static let repositoryPage = URL(string: "https://github.com/\(repository)")!
 }

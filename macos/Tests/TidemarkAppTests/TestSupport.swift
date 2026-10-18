@@ -259,15 +259,23 @@ func readyDependencies() -> DependencyReport {
 func isolatedAppState(
     root: URL,
     client: APIClient = makeClient(),
-    defaults: any PreferenceStore = InMemoryPreferences()
+    defaults: any PreferenceStore = InMemoryPreferences(),
+    releases: any ReleaseSource = NoReleases()
 ) -> AppState {
-    AppState(
+    let state = AppState(
         api: client,
         workspaceStore: WorkspaceStore(root: root.appending(path: "workspace")),
         credentialStore: FileCredentialStore(manager: FileManager.default, root: root.appending(path: "credentials")),
         defaults: defaults,
         logsDirectory: root.appending(path: "logs")
     )
+    state.releaseSource = releases
+    return state
+}
+
+/// Tests never ask GitHub: the default source has nothing published.
+struct NoReleases: ReleaseSource {
+    func newestRelease() async throws -> AppRelease? { nil }
 }
 
 func sampleProfile(id: UUID = UUID(), name: String = "已配置工作区", vaultPath: String) -> WorkspaceProfile {

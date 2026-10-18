@@ -2,7 +2,7 @@
 
 仓库的 `.github/workflows/release.yml` 在 Apple Silicon `macos-26-arm64` runner 上构建、扫描、打包，并发布 App ZIP 与 CycloneDX SBOM。签名与公证是**可选步骤**，由是否配置了 Secret 决定。
 
-版本 tag 写作 `vMAJOR.MINOR.PATCH`（首发为 `v1.0.0`），App 的版本号是去掉 `v` 的部分；不符合该格式的版本会在构建前失败。推送 tag 会触发发布；手动触发（workflow_dispatch）时输入 `1.2.3` 或 `v1.2.3`，工作流检出并发布**已存在的** `v1.2.3` tag，不会从分支创建 tag 或 Release，tag 不存在时直接失败。
+版本 tag 写作 `vMAJOR.MINOR.PATCH`（首发为 `v1.0.0`），App 的版本号是去掉 `v` 的部分；不符合该格式的版本会在构建前失败。已安装的 App 在「设置 → 关于」检查更新时，按这个 tag 格式找版本，下载名为 `tidemark-macos.zip` 的发行包，并核对 GitHub 为它记录的 SHA-256；Pre-release 也算，草稿不算。改 tag 格式、发行包名或仓库地址（`AppIdentity.swift`），已安装的 App 就再也找不到更新。推送 tag 会触发发布；手动触发（workflow_dispatch）时输入 `1.2.3` 或 `v1.2.3`，工作流检出并发布**已存在的** `v1.2.3` tag，不会从分支创建 tag 或 Release，tag 不存在时直接失败。
 
 ## 无 Developer ID（当前默认路径）
 
@@ -29,6 +29,7 @@
 2. 运行 `scripts/verify.zsh`，检查 App 内容扫描和测试结果。本机构建不代表发布成功，也不会安装 App。
 3. 确认走临时签名还是 Developer ID 路径；完整配置对应 Secret，再推送版本 tag 触发工作流（或对已有 tag 手动触发）。不要在日志中输出凭证。
 4. 检查工作流最终状态、ZIP、SBOM、Pre-release 标记；公证路径还须检查 staple 和 Gatekeeper 结果。
+5. 用上一个发行版在「设置 → 关于」检查并安装更新，确认能装上、重新打开后版本号已变。
 
 工作流以 `DEVELOPER_ID_APPLICATION` 判断是否签名；已签名且配置了 `APPLE_API_KEY_ID` 时才尝试公证。所走路径需要的其余凭证缺失会失败，不会自动降级。未完成公证的构建始终按 Pre-release 对待。
 

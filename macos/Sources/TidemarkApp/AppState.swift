@@ -74,6 +74,9 @@ final class AppState: ObservableObject {
     @Published private(set) var noteLanguagePreference: NoteLanguagePreference
     /// Stops and relaunches in progress. Job changes wait for them to settle.
     @Published private(set) var workerReplacements = 0
+    @Published var updateCheck: UpdateCheck = .idle
+    /// Why the last check or install the person started did not finish.
+    @Published var updateFailure: AppText?
 
     let api: APIClient
     let backend: BackendService
@@ -82,6 +85,8 @@ final class AppState: ObservableObject {
     private let dependencyInstaller: DependencyInstaller
     let credentialStore: any CredentialStoring
     private let defaults: any PreferenceStore
+    var releaseSource: any ReleaseSource = GitHubReleases()
+    var runningVersion = AppVersion.running
     private var bannerTask: Task<Void, Never>?
     private(set) var hasStarted = false
     private(set) var sessionEpoch: UInt64 = 0

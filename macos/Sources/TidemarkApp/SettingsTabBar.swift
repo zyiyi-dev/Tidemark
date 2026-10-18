@@ -8,6 +8,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
     case general
     case workspace
     case dependencies
+    case about
 
     var title: String {
         switch self {
@@ -15,6 +16,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .general: "通用"
         case .workspace: "工作区"
         case .dependencies: "本地依赖"
+        case .about: "关于"
         }
     }
 
@@ -24,6 +26,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .general: "paintbrush"
         case .workspace: "folder"
         case .dependencies: "wrench.and.screwdriver"
+        case .about: "info.circle"
         }
     }
 }
@@ -32,6 +35,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
 /// pages, matching the segmented controls further down the window.
 struct SettingsTabBar: View {
     @Binding var page: SettingsPage
+    @EnvironmentObject private var state: AppState
     @Environment(\.appLanguage) private var appLanguage
 
     var body: some View {
@@ -48,9 +52,23 @@ struct SettingsTabBar: View {
                     .symbolVariant(.none)
                     // Symbols differ in height; a fixed box keeps the titles on one line.
                     .frame(height: 24)
+                    .overlay(alignment: .topTrailing) {
+                        if page == .about && state.updateAvailable { UpdateDot().offset(x: 4) }
+                    }
                 Text(page.title.localizedDisplay(for: appLanguage))
                     .font(.caption)
             }
         }
+    }
+}
+
+/// Marks where an update found by a check waits to be installed: the
+/// Settings button and the About tab.
+struct UpdateDot: View {
+    var body: some View {
+        Circle()
+            .fill(Theme.handDrawnOrange)
+            .frame(width: 7, height: 7)
+            .accessibilityHidden(true)
     }
 }

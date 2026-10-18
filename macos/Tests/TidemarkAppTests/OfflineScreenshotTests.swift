@@ -260,7 +260,10 @@ extension AppTests.OfflineScreenshotTests {
             print("界面检查图：\(path.path)")
         }
 
-        let pages: [(SettingsPage, String)] = [(.api, "api"), (.general, "general"), (.workspace, "workspace"), (.dependencies, "dependencies")]
+        state.runningVersion = AppVersion("1.0.0")
+        let pages: [(SettingsPage, String)] = [
+            (.api, "api"), (.general, "general"), (.workspace, "workspace"), (.dependencies, "dependencies"), (.about, "about"),
+        ]
         for scheme in [ColorScheme.light, .dark] {
             pinned[AppAppearance.storageKey] = scheme == .dark ? AppAppearance.dark.rawValue : AppAppearance.light.rawValue
             pin()
@@ -274,6 +277,17 @@ extension AppTests.OfflineScreenshotTests {
                     size: NSSize(width: Theme.settingsCardMaxSize.width, height: 1360)
                 )
             }
+            state.updateCheck = .available(sampleRelease("1.1.0"))
+            for language in [AppLanguage.chinese, .english] {
+                try capture(
+                    SettingsView(initialPage: .about).environmentObject(state),
+                    name: "settings-about-update\(language == .english ? "-en" : "")-\(schemeName)",
+                    scheme: scheme,
+                    size: NSSize(width: Theme.settingsCardMaxSize.width, height: 900),
+                    language: language
+                )
+            }
+            state.updateCheck = .idle
             try capture(
                 SettingsView(initialPage: .general).environmentObject(state),
                 name: "settings-general-en-\(schemeName)",

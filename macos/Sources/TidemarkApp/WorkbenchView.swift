@@ -48,9 +48,13 @@ struct WorkbenchView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button { state.settingsPresented = true } label: {
-                Label { Text("设置".localizedDisplay(for: appLanguage)) } icon: { InkSlidersIcon() }
+                Label { Text("设置".localizedDisplay(for: appLanguage)) } icon: {
+                    InkSlidersIcon().overlay(alignment: .topTrailing) {
+                        if state.updateAvailable { UpdateDot().offset(x: 3, y: -3) }
+                    }
+                }
             }
-            .help("设置（⌘,）".localizedDisplay(for: appLanguage))
+            .help((state.updateAvailable ? "设置（⌘,）：有新版本可以安装" : "设置（⌘,）").localizedDisplay(for: appLanguage))
             .disabled(state.settingsPresented)
         }
     }
