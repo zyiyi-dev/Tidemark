@@ -39,13 +39,13 @@ extension AppTests.OfflineScreenshotTests {
         作者说每天定投能让收益翻三倍。
 
         > [!warning] 未核实
-        > “每天定投能让收益翻三倍”暂未找到可靠来源证实，引用或照做前请自行核对。
+        > “每天定投能让收益翻三倍”与查到的来源不符，引用或照做前请自行核对。
 
-        ## 示例代码
+        ## 自己算一算
 
         ```python
-        limit = 12
-        print(limit)
+        principal, rate = 10, 0.08  # 本金（万）、年化
+        print(round(principal * (1 + rate) ** 20, 1))  # 46.6
         ```
 
         ## 总结
