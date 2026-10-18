@@ -1,6 +1,6 @@
 # 发行指南
 
-仓库的 `.github/workflows/release.yml` 在 Apple Silicon `macos-26-arm64` runner 上构建、扫描、打包，并发布 App ZIP 与 CycloneDX SBOM。签名与公证是**可选步骤**，由是否配置了 Secret 决定。
+仓库的 `.github/workflows/release.yml` 在 Apple Silicon `macos-26` runner 上构建、扫描、打包，并发布 App ZIP 与 CycloneDX SBOM。签名与公证是**可选步骤**，由是否配置了 Secret 决定。
 
 版本 tag 写作 `vMAJOR.MINOR.PATCH`（首发为 `v1.0.0`），App 的版本号是去掉 `v` 的部分；不符合该格式的版本会在构建前失败。已安装的 App 在「设置 → 关于」检查更新时，按这个 tag 格式找版本，下载名为 `tidemark-macos.zip` 的发行包，并核对 GitHub 为它记录的 SHA-256；Pre-release 也算，草稿不算。改 tag 格式、发行包名或仓库地址（`AppIdentity.swift`），已安装的 App 就再也找不到更新。推送 tag 会触发发布；手动触发（workflow_dispatch）时输入 `1.2.3` 或 `v1.2.3`，工作流检出并发布**已存在的** `v1.2.3` tag，不会从分支创建 tag 或 Release，tag 不存在时直接失败。
 

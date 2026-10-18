@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-26-arm64
+    runs-on: macos-26
     steps:
       # The Git tag is v<version>; the App's version string drops the v. A
       # manual run releases an existing tag, never the branch it started on.
