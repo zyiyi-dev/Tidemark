@@ -764,6 +764,8 @@ extension AppTests.OfflineScreenshotTests {
             let host = NSHostingView(rootView: WorkbenchView()
                 .environmentObject(state)
                 .environment(\.appLanguage, .chinese)
+                // As the App root sets it; otherwise "6 秒钟前" follows the test runner's English.
+                .environment(\.locale, AppLanguage.chinese.locale)
                 .environment(\.colorScheme, scheme)
                 .background(Theme.surface))
             host.appearance = appearance
