@@ -49,7 +49,7 @@
 - 不要直接调用 pytest，用 `scripts/test_backend.zsh`：直接跑时 `test_guard` 会让启动 worker 的测试失败，还会在仓库里留下 `__pycache__` 和 `.pytest_cache`。
 - Swift 测试文件由 `scripts/test_swift_contracts.zsh` 用 `swiftc` 直接编译，不属于 Package target；编辑器在 `macos/Tests` 里报的找不到符号不算数，以脚本结果为准。
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；带参数的 App 文案写成 `{name}` 模板键用 `AppText` 填，不在 Swift 里拼接或用正则翻译句子；颜色和动效放 `Theme.swift`。
-- 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `ClaudeComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。
+- 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `HandDrawnComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。
 - 状态转换只在 `pipeline.py`、`job_processor.py`、`job_cleanup.py`、`research_refresh.py` 和数据库条件更新。
 - `backend/requirements.lock` 与 `backend/requirements.runtime.lock` 一起更新。

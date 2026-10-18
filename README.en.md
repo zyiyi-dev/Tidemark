@@ -196,4 +196,6 @@ scripts/verify.zsh
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE) covers only this project’s own code and documentation.
+
+This is an independent project, unaffiliated with Anthropic and not endorsed or sponsored by it. The pixel character Clawd in the interface belongs to its rights holder and is excluded from this repository’s Apache-2.0 license.

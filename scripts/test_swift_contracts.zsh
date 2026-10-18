@@ -148,7 +148,7 @@ swiftc \
   "$project_dir/macos/Sources/TidemarkApp/JobDetailView.swift" \
   "$project_dir/macos/Sources/TidemarkApp/CategoryMap.swift" \
   "$project_dir/macos/Sources/TidemarkApp/MotionComponents.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/ClaudeComponents.swift" \
+  "$project_dir/macos/Sources/TidemarkApp/HandDrawnComponents.swift" \
   "$project_dir/macos/Sources/TidemarkApp/SketchScenes.swift" \
   "$project_dir/macos/Sources/TidemarkApp/WorkbenchView.swift" \
   "$project_dir/macos/Sources/TidemarkApp/APIClient.swift" \

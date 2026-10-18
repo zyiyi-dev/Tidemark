@@ -105,8 +105,8 @@ struct InteractiveEmptyState: View {
                 .font(clawd ? .title2.weight(.semibold) : .title3.weight(.semibold))
                 .multilineTextAlignment(.center)
             if clawd {
-                // A pen squiggle under the invitation, in Claude's orange.
-                HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 2.2, seed: 4)
+                // A pen squiggle under the invitation, in hand-drawn orange.
+                HandDrawnRule(style: .squiggle, color: Theme.handDrawnOrange, lineWidth: 2.2, seed: 4)
                     .frame(width: 96, height: 9)
             }
             Text(description.localizedDisplay(for: appLanguage))
@@ -261,7 +261,7 @@ struct KnowledgeFlowStatus: View {
         .padding(.bottom, -Theme.bubbleHeadroomOverlap)
     }
 
-    /// Stored: the book gets a pen circle in Claude's orange, the way a
+    /// Stored: the book gets a pen circle in hand-drawn orange, the way a
     /// finished item is ringed on a list.  It draws itself in as the job
     /// lands, and again whenever the page opens.
     private var storedRing: some View {
@@ -276,7 +276,7 @@ struct KnowledgeFlowStatus: View {
                         overshoot: 0.22
                     )
                 },
-                color: Theme.claudeOrange,
+                color: Theme.handDrawnOrange,
                 lineWidth: 2
             )
             .frame(width: 44, height: 44)

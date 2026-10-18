@@ -166,7 +166,7 @@ private struct HistoryActivityCell: View {
     }
 
     /// A pencil square per day; busy days carry a flat wash printed a touch
-    /// off the square, and the selected day is ringed in Claude's orange.
+    /// off the square, and the selected day is ringed in hand-drawn orange.
     private var cell: some View {
         let seed = Int(bucket.day.timeIntervalSinceReferenceDate / 86_400)
         let filled = bucket.count > 0
@@ -206,7 +206,7 @@ private struct HistoryActivityCell: View {
                             overshoot: 0.2
                         )
                     },
-                    color: Theme.claudeOrange,
+                    color: Theme.handDrawnOrange,
                     lineWidth: 1.6
                 )
                 .frame(width: size * 1.8, height: size * 1.8)

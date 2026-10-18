@@ -423,7 +423,7 @@ private struct StoryPanel: View {
                         seed: 210 + beat.rawValue
                     )
                 }
-                .fill(lit ? Theme.claudeOrange.opacity(0.42) : Theme.accent.opacity(0.07))
+                .fill(lit ? Theme.handDrawnOrange.opacity(0.42) : Theme.accent.opacity(0.07))
                 InkSketch(
                     path: { StoryBeat.drawing(beat, in: $0) },
                     lineWidth: 1.6,
@@ -548,7 +548,7 @@ private struct InkButtonBody: View {
                     )
                 }
                 .stroke(
-                    Theme.claudeOrange.opacity(isEnabled ? (hovering ? 0.75 : 0.5) : 0.15),
+                    Theme.handDrawnOrange.opacity(isEnabled ? (hovering ? 0.75 : 0.5) : 0.15),
                     style: StrokeStyle(lineWidth: 17, lineCap: .round)
                 )
             }
@@ -632,7 +632,7 @@ struct MiniRoad: View {
                 let seed = index * 13 + (kind == .current ? boil : 0)
                 let wash: Color? = switch kind {
                 case .complete: Theme.accent.opacity(0.16)
-                case .current: Theme.claudeOrange.opacity(0.6)
+                case .current: Theme.handDrawnOrange.opacity(0.6)
                 case .warning: Theme.warning.opacity(0.55)
                 case .pending, .cancelled: nil
                 }
@@ -737,7 +737,7 @@ struct JourneyLogView: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("一路手记".localizedDisplay(for: appLanguage))
                     .font(.headline)
-                HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 1.6, seed: 31)
+                HandDrawnRule(style: .squiggle, color: Theme.handDrawnOrange, lineWidth: 1.6, seed: 31)
                     .frame(width: 36, height: 7)
                 Spacer(minLength: 8)
                 if let total = job.details?.stageTimings?["total"], total > 0 {
@@ -825,7 +825,7 @@ private struct JourneyStop: View {
         case .current where isLive:
             InkSpinner(lineWidth: 1.3)
                 .frame(width: 11, height: 11)
-                .foregroundStyle(Theme.claudeOrange)
+                .foregroundStyle(Theme.handDrawnOrange)
         case .warning:
             InkGlyph(kind: .problem, size: 14)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
@@ -886,7 +886,7 @@ private struct StageMark: View {
     private var wash: Color? {
         switch kind {
         case .complete: Theme.accent.opacity(0.12)
-        case .current: Theme.claudeOrange.opacity(0.5)
+        case .current: Theme.handDrawnOrange.opacity(0.5)
         case .warning: Theme.warning.opacity(0.45)
         case .pending, .cancelled: nil
         }
@@ -1012,7 +1012,7 @@ struct FeedingBowl: View {
             SketchShape { rect in
                 HandDrawn.blob(center: CGPoint(x: rect.midX + 1.5, y: rect.midY + 3), radius: rect.width * 0.34, seed: 501)
             }
-            .fill(active ? Theme.claudeOrange.opacity(0.5) : Theme.accent.opacity(0.08))
+            .fill(active ? Theme.handDrawnOrange.opacity(0.5) : Theme.accent.opacity(0.08))
             InkSketch(path: { Self.path(in: $0) }, color: Theme.ink.opacity(active ? 0.9 : 0.6), lineWidth: 1.3)
         }
         .accessibilityHidden(true)

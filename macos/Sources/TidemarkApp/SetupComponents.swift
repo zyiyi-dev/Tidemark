@@ -169,7 +169,7 @@ struct UsageNoticeTitle: View {
             InkDoodle(kind: .page, size: 20)
             VStack(alignment: .leading, spacing: 2) {
                 Text("使用须知".localizedDisplay(for: appLanguage))
-                HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 1.4, seed: 47)
+                HandDrawnRule(style: .squiggle, color: Theme.handDrawnOrange, lineWidth: 1.4, seed: 47)
                     .frame(width: 26, height: 6)
             }
         }
@@ -185,7 +185,7 @@ struct UsageNoticePoints: View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(UsageNotice.points.enumerated()), id: \.offset) { index, point in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    HandDrawnRule(color: Theme.claudeOrange.opacity(0.75), lineWidth: 1.6, seed: 900 + index)
+                    HandDrawnRule(color: Theme.handDrawnOrange.opacity(0.75), lineWidth: 1.6, seed: 900 + index)
                         .frame(width: 10, height: 6)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                     Text(point.localizedDisplay(for: appLanguage))

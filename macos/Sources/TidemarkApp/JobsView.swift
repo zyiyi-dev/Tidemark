@@ -81,7 +81,7 @@ private struct ClawdCorner: View {
             bubble(links)
                 .frame(height: Theme.cornerBubbleHeight, alignment: .bottomLeading)
             ZStack(alignment: .bottomLeading) {
-                HandDrawnRule(color: hungry ? Theme.claudeOrange : Theme.ink.opacity(0.3), lineWidth: hungry ? 1.6 : 1, seed: 44)
+                HandDrawnRule(color: hungry ? Theme.handDrawnOrange : Theme.ink.opacity(0.3), lineWidth: hungry ? 1.6 : 1, seed: 44)
                     .frame(height: 4)
                     .padding(.bottom, Self.cell * ClawdStage.groundInset - 2)
                 HStack(alignment: .bottom, spacing: 2) {
@@ -236,7 +236,7 @@ private struct ScrapPile: View {
                         path.addPath(HandDrawn.line(CGPoint(x: rect.minX + 5, y: rect.minY + 11), CGPoint(x: rect.maxX - 9, y: rect.minY + 11), wobble: 0.3, seed: seed + 1, spacing: 5))
                         return path
                     }
-                    .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                    .stroke(Theme.handDrawnOrange, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                 }
             }
             .overlay {
@@ -264,7 +264,7 @@ struct FedLinkList: View {
             HStack(spacing: 8) {
                 Text("Clawd 嘴里的链接".localizedDisplay(for: appLanguage))
                     .font(.headline)
-                HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 1.6, seed: 46)
+                HandDrawnRule(style: .squiggle, color: Theme.handDrawnOrange, lineWidth: 1.6, seed: 46)
                     .frame(width: 32, height: 7)
             }
             ForEach(Array(links.enumerated()), id: \.element) { index, link in

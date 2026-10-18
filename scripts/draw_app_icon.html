@@ -9,9 +9,9 @@
   Open this file in a browser and save each PNG over its file.
 
   Clawd peeks over the top of a note, claws on its edge. On the note, lines of
-  writing are laid out as a play button and circled in Claude orange: a video
+  writing are laid out as a play button and circled in hand-drawn orange: a video
   turned into notes. Clawd is the App's sprite (ClawdSprite in
-  ClaudeComponents.swift); the orange is Theme.claudeOrange.
+  HandDrawnComponents.swift); the orange is Theme.handDrawnOrange.
 -->
 <style>
   :root { color-scheme: light dark; --bg: #ecebe6; --fg: #1f1e1b; }
@@ -101,7 +101,7 @@ function markerLoop(ctx, cx, cy, rx, ry, width, seed, color) {
 function drawAppIcon(ctx, Path2D) {
   const C = {
     tile: '#1A1917',
-    orange: '#D97857',  // Theme.claudeOrange
+    orange: '#D97857',  // Theme.handDrawnOrange
     eye: '#1A1A1A',     // Theme.clawdEye
     paper: '#FBF8F1',
     fold: '#E6DFD0',

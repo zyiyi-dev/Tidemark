@@ -3,9 +3,8 @@ import SwiftUI
 // MARK: - Thinking spark
 
 /// A job row's live mark: a spark that, while the job is working, keeps
-/// morphing dot → four rays → six → twelve and back, the way Claude Code's
-/// glyph steps through · ✢ ✶ ✻, drifting slowly as it goes.  The other
-/// phases hold one still shape.
+/// morphing dot → four rays → six → twelve and back (· ✢ ✶ ✻), drifting
+/// slowly as it goes.  The other phases hold one still shape.
 struct ThinkingSpark: View {
     enum Phase: Equatable {
         /// Work in flight: the only phase that moves.
@@ -54,8 +53,8 @@ struct ThinkingSpark: View {
 
     private var color: Color {
         switch phase {
-        case .thinking, .settled: Theme.claudeOrange
-        case .waiting: Theme.claudeOrange.opacity(0.6)
+        case .thinking, .settled: Theme.handDrawnOrange
+        case .waiting: Theme.handDrawnOrange.opacity(0.6)
         }
     }
 
@@ -89,7 +88,7 @@ struct ThinkingSpark: View {
 
 // MARK: - Clawd
 
-/// One frame of Clawd, the pixel crab from Claude Code's welcome banner.
+/// One frame of Clawd, the pixel crab.
 struct ClawdPose: Equatable {
     enum Eyes: Equatable { case open, closed }
     var eyes: Eyes = .open
@@ -112,7 +111,7 @@ struct ClawdPose: Equatable {
     }
 }
 
-/// Clawd drawn from the half-block grid of the terminal banner
+/// Clawd drawn from this half-block grid:
 ///
 ///      ▐▛███▜▌
 ///     ▝▜█████▛▘
@@ -166,7 +165,7 @@ struct ClawdSprite: View {
                 add(&eyes, column, 1)
             }
         }
-        context.fill(shell, with: .color(Theme.claudeOrange))
+        context.fill(shell, with: .color(Theme.handDrawnOrange))
         context.fill(eyes, with: .color(Theme.clawdEye))
     }
 }
@@ -315,7 +314,7 @@ struct ClawdStage: View {
     }
 
     /// A pen line level with his feet.  Walked stretches sit on a graphite
-    /// wash, the stretch he is on on Claude's orange and boils, and the road
+    /// wash, the stretch he is on on hand-drawn orange and boils, and the road
     /// ahead is a faint dashed pencil line.
     private func drawRoad(size: CGSize, boil: Int, in context: GraphicsContext) {
         guard !road.isEmpty else { return }
@@ -562,7 +561,7 @@ struct ClawdStage: View {
                 context.fill(sheet, with: .color(Theme.clawdPaper))
                 context.stroke(sheet, with: .color(Theme.line), lineWidth: 1)
             }
-            context.fill(box(6, -3.2, 6, 0.6), with: .color(Theme.claudeOrange))
+            context.fill(box(6, -3.2, 6, 0.6), with: .color(Theme.handDrawnOrange))
             context.fill(box(6, -1.9, 4, 0.6), with: .color(Theme.muted.opacity(0.6)))
         case .lens:
             let front: CGFloat = heading >= 0 ? 20.5 : -2.5
@@ -587,12 +586,12 @@ struct ClawdStage: View {
             let scrap = box(7.5, top, 3, 2.4)
             context.fill(scrap, with: .color(Theme.clawdPaper))
             context.stroke(scrap, with: .color(Theme.clawdEye.opacity(0.7)), lineWidth: max(cell * 0.3, 0.8))
-            context.fill(box(8.1, top + 1, 1.8, 0.45), with: .color(Theme.claudeOrange))
+            context.fill(box(8.1, top + 1, 1.8, 0.45), with: .color(Theme.handDrawnOrange))
         case .sparkles(let phase):
             let spots: [(CGFloat, CGFloat)] = [(-3.5, 1), (19.5, -0.5), (8.5, -5.5)]
             for (index, spot) in spots.enumerated() where (phase + index) % 3 != 0 {
-                context.fill(box(spot.0 - 1, spot.1, 3, 1), with: .color(Theme.claudeOrange))
-                context.fill(box(spot.0, spot.1 - 1, 1, 3), with: .color(Theme.claudeOrange))
+                context.fill(box(spot.0 - 1, spot.1, 3, 1), with: .color(Theme.handDrawnOrange))
+                context.fill(box(spot.0, spot.1 - 1, 1, 3), with: .color(Theme.handDrawnOrange))
             }
         }
     }
@@ -602,7 +601,7 @@ struct ClawdStage: View {
 enum RoadStretch: Equatable {
     /// Done: ink over a soft graphite wash.
     case walked
-    /// Where he is: ink over a Claude-orange wash, boiling.
+    /// Where he is: ink over a hand-drawn orange wash, boiling.
     case current
     /// Still to come: a faint dashed pencil line.
     case ahead
@@ -614,7 +613,7 @@ enum RoadStretch: Equatable {
     var wash: Color? {
         switch self {
         case .walked: Theme.accent.opacity(0.14)
-        case .current: Theme.claudeOrange.opacity(0.48)
+        case .current: Theme.handDrawnOrange.opacity(0.48)
         case .trouble: Theme.warning.opacity(0.48)
         case .ahead, .plain: nil
         }
@@ -1140,7 +1139,7 @@ struct InkDoodle: View {
 
 /// The five stages as small ink sketches under the road.  Walked stages sit
 /// on a graphite patch printed a little off the line, the current one on a
-/// Claude-orange patch that boils while the job is live, and stages ahead
+/// hand-drawn orange patch that boils while the job is live, and stages ahead
 /// are pencil-faint.
 struct StageSketches: View {
     let kinds: [KnowledgeFlowNodeKind]
@@ -1189,7 +1188,7 @@ struct StageSketches: View {
     private func wash(_ kind: KnowledgeFlowNodeKind) -> Color? {
         switch kind {
         case .complete: Theme.accent.opacity(0.14)
-        case .current: Theme.claudeOrange.opacity(0.55)
+        case .current: Theme.handDrawnOrange.opacity(0.55)
         case .warning: Theme.warning.opacity(0.5)
         case .pending, .cancelled: nil
         }
@@ -1281,7 +1280,7 @@ struct InkProgressRing: View {
                                seed: 60 + boil, overshoot: 0, start: -.pi / 2)
             }
             .trim(from: 0, to: min(max(progress, 0), 1))
-            .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            .stroke(Theme.handDrawnOrange, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
         }
     }
 }
@@ -1308,7 +1307,7 @@ struct InkLinkLabel: View {
             Text(title)
                 .overlay(alignment: .bottom) {
                     if hovering {
-                        HandDrawnRule(color: Theme.claudeOrange, lineWidth: 1.2, seed: 3)
+                        HandDrawnRule(color: Theme.handDrawnOrange, lineWidth: 1.2, seed: 3)
                             .frame(height: 3)
                             .offset(y: 3)
                             .transition(.opacity)

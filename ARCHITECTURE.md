@@ -27,7 +27,7 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 | 启动、菜单栏与就绪 | `TidemarkApp.swift`、`ApplicationDelegate.swift`、`MenuBarController.swift`、`StartupPlanner.swift`、`MenuBarDisplayRequestBuffer.swift`、`AppState+Startup.swift` | 只有从未配置的工作区才全屏引导；菜单栏是自持的 `NSStatusItem` |
 | 界面状态与提交 | `AppState.swift`（被观察的状态与会话代次）、`AppState+Jobs.swift`、`JobResponses.swift`、`WorkbenchView.swift` | 提交期间输入变化、工作区切换丢弃在途结果 |
 | 任务列表与草稿 | `JobsView.swift`、`JobSidebar.swift`、`JobDetailColumn.swift`、`JobDetailView.swift`、`StatusDot.swift`、`HistoryActivityChart.swift`、`JobOrdering.swift`、`HistoryArchive.swift`、`KnowledgeFlow.swift`、`DraftReviewView.swift` | 删除与历史窗口不在 Swift 另造状态机 |
-| 玻璃、主题与设置 | `Theme.swift`、`WindowGlass.swift`、`MotionComponents.swift`、`ClaudeComponents.swift`、`SketchScenes.swift`、`GlassSegmentedControl.swift`、`SettingsTabBar.swift`、`SettingsView.swift`、`SettingsSupport.swift`、`SetupComponents.swift`、`OnboardingView.swift` | 见[界面分层](#界面分层) |
+| 玻璃、主题与设置 | `Theme.swift`、`WindowGlass.swift`、`MotionComponents.swift`、`HandDrawnComponents.swift`、`SketchScenes.swift`、`GlassSegmentedControl.swift`、`SettingsTabBar.swift`、`SettingsView.swift`、`SettingsSupport.swift`、`SetupComponents.swift`、`OnboardingView.swift` | 见[界面分层](#界面分层) |
 | 本地化 | `AppLocalization.swift`、`Resources/zh-Hans.lproj`、`Resources/en.lproj`、`messages.py` | 中英文同步；worker 只发代码，不写界面句子 |
 | 资源包定位 | `AppResources.swift` | 先找 `Contents/Resources`，再找可执行文件旁；不得直接用 `Bundle.module` |
 | 工作区与依赖 | `Workspace.swift`、`VaultSetupForm.swift`、`Dependencies.swift`；`workspace.py` | 依赖检测只读 |
@@ -91,9 +91,9 @@ App 把「跟随界面」解析成 `zh` 或 `en` 后才交给 worker（启动配
 
 ## 界面分层
 
-工具栏、主操作、横幅和浮层用系统 Liquid Glass；内容卡和滚动内容里不用玻璃。颜色和动效常量都在 `Theme.swift`：主强调色是墨色 `Theme.accent`，状态反馈用系统语义色（`positive`/`warning`/`danger`），Claude 橙 `Theme.claudeOrange` 只给 Clawd 和少量手绘强调。
+工具栏、主操作、横幅和浮层用系统 Liquid Glass；内容卡和滚动内容里不用玻璃。颜色和动效常量都在 `Theme.swift`：主强调色是墨色 `Theme.accent`，状态反馈用系统语义色（`positive`/`warning`/`danger`），手绘橙 `Theme.handDrawnOrange` 只给 Clawd 和少量手绘强调。
 
-- **手绘积木**（`ClaudeComponents.swift`）：`HandDrawn` 的线条全部由种子决定，`InkSketch` 一笔画出，状态记号用 `InkGlyph` / `InkLabel` 而不是 SF Symbols，`InkSpinner` 代替系统转圈。循环动画只在工作进行中播放；Clawd 常驻低帧率像素动画，「减弱动态效果」时静止。
+- **手绘积木**（`HandDrawnComponents.swift`）：`HandDrawn` 的线条全部由种子决定，`InkSketch` 一笔画出，状态记号用 `InkGlyph` / `InkLabel` 而不是 SF Symbols，`InkSpinner` 代替系统转圈。循环动画只在工作进行中播放；Clawd 常驻低帧率像素动画，「减弱动态效果」时静止。
 - **场景**（`SketchScenes.swift`）：`TrottingClawd`、空白页分镜 `WelcomeStoryboard`、`SpeechBubble`、详情页 `JourneyLogView`、侧栏 `MiniRoad` 等。
 - **喂 Clawd**：没有文字输入框。⌘V（`ClawdPasteMonitor`，仅工作台窗口且无文本编辑器聚焦时）、拖入的文本/链接或剪贴板里的视频链接交给 `AppState.feed`，去重后并入 `input`（最多 20 条）。「开工！」先播送件动画再调用 `submit()`；动画期间 `clawdLaunching` 让 `feed` 拒收，页面消失或 `sessionEpoch` 变化则取消、不提交。
 

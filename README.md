@@ -192,4 +192,6 @@ scripts/verify.zsh
 
 ## 许可证
 
-[Apache-2.0](LICENSE)。
+[Apache-2.0](LICENSE) 仅覆盖本项目自己的代码和文档。
+
+本项目是独立项目，与 Anthropic 无关，未获其认可或赞助。界面里的像素角色 Clawd 属于其权利人，不在本仓库 Apache-2.0 授权范围内。

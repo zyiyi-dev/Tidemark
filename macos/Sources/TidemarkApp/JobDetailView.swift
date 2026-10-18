@@ -140,7 +140,7 @@ struct JobDetail: View {
             }
             // The same orange pen stroke that underlines the welcome page,
             // a little different for every job.
-            HandDrawnRule(style: .squiggle, color: Theme.claudeOrange, lineWidth: 2, seed: titleSeed)
+            HandDrawnRule(style: .squiggle, color: Theme.handDrawnOrange, lineWidth: 2, seed: titleSeed)
                 .frame(width: 64, height: 8)
                 .padding(.bottom, 2)
             if let url = URL(string: job.link), !job.link.isEmpty {

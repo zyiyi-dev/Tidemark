@@ -822,7 +822,7 @@ private struct SettingsSectionTitle: View {
             Text(title.localizedDisplay(for: appLanguage))
             HandDrawnRule(
                 style: .squiggle,
-                color: Theme.claudeOrange,
+                color: Theme.handDrawnOrange,
                 lineWidth: 1.4,
                 seed: title.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
             )

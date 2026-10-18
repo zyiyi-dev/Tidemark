@@ -248,7 +248,7 @@ struct CategoryMapPicker: View {
                     path: { rect in
                         HandDrawn.line(CGPoint(x: 0, y: rect.midY), CGPoint(x: rect.maxX, y: rect.midY), wobble: 0.5, seed: 31)
                     },
-                    color: nameRejected ? Theme.warning : Theme.claudeOrange,
+                    color: nameRejected ? Theme.warning : Theme.handDrawnOrange,
                     lineWidth: 1.2
                 )
                 .frame(height: 2)
@@ -298,7 +298,7 @@ struct CategoryMapPicker: View {
             }
             if editingHere {
                 HStack(spacing: 8) {
-                    Circle().fill(Theme.claudeOrange).frame(width: 4, height: 4)
+                    Circle().fill(Theme.handDrawnOrange).frame(width: 4, height: 4)
                     nameField
                 }
                 .padding(.horizontal, 6)
@@ -374,7 +374,7 @@ struct CategoryBranchLines: View {
                 SketchShape { _ in
                     branchLines(depths, fresh: fresh, rowHeight: height, trunkX: trunkX, indent: indent, seed: seed).fresh
                 }
-                .stroke(Theme.claudeOrange, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3]))
+                .stroke(Theme.handDrawnOrange, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3]))
             }
             .frame(width: CGFloat(depths.max() ?? 1) * indent + 6, height: height * CGFloat(depths.count))
             .allowsHitTesting(false)
@@ -438,7 +438,7 @@ private struct CategoryMapRow: View {
                     InkDoodle(kind: .folder, size: 20)
                 } else {
                     Circle()
-                        .fill(node.isNew ? Theme.claudeOrange : Theme.ink.opacity(0.55))
+                        .fill(node.isNew ? Theme.handDrawnOrange : Theme.ink.opacity(0.55))
                         .frame(width: 4, height: 4)
                 }
                 Text(verbatim: node.name)
@@ -448,7 +448,7 @@ private struct CategoryMapRow: View {
                 if isCurrent {
                     note("当前", color: .secondary)
                 } else if node.isNew {
-                    note("新建", color: Theme.claudeOrange)
+                    note("新建", color: Theme.handDrawnOrange)
                 }
             }
             .padding(.horizontal, 6)
@@ -464,7 +464,7 @@ private struct CategoryMapRow: View {
                                 radius: 8, wobble: 0.6, seed: isPicked ? 23 : 17
                             )
                         },
-                        color: isPicked ? Theme.claudeOrange : Theme.ink.opacity(0.3),
+                        color: isPicked ? Theme.handDrawnOrange : Theme.ink.opacity(0.3),
                         lineWidth: isPicked ? 1.4 : 1
                     )
                     .id(isPicked)

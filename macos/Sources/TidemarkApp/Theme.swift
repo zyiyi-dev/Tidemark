@@ -109,18 +109,18 @@ enum Theme {
 
     /// The App's main accent is ink, the way Anthropic's own pages do it: a
     /// warm near-black on light, ivory on dark.  Status feedback keeps the
-    /// system's semantic colours; Claude's orange is for Clawd, the sidebar
+    /// system's semantic colours; hand-drawn orange is for Clawd, the sidebar
     /// spark, the stage being worked on and some hand-drawn highlights.
     static let accent = Color(nsColor: appearanceColor(
         "tidemark.accent",
         dark: NSColor(calibratedRed: 0.94, green: 0.93, blue: 0.89, alpha: 1),
         light: NSColor(calibratedRed: 0.12, green: 0.12, blue: 0.11, alpha: 1)
     ))
-    /// Claude's orange, the same in both appearances: Clawd's shell, the
+    /// Hand-drawn orange, the same in both appearances: Clawd's shell, the
     /// thinking spark in the sidebar, the wash under the current stage and
     /// hand-drawn highlights such as the marker button and picked circles.
     /// Clawd's eyes are the dark of a terminal, never the backdrop.
-    static let claudeOrange = Color(nsColor: NSColor(calibratedRed: 0.85, green: 0.47, blue: 0.34, alpha: 1))
+    static let handDrawnOrange = Color(nsColor: NSColor(calibratedRed: 0.85, green: 0.47, blue: 0.34, alpha: 1))
     static let clawdEye = Color(nsColor: NSColor(calibratedWhite: 0.1, alpha: 1))
     /// The note Clawd carries while a job is being stored.
     static let clawdPaper = Color(nsColor: NSColor(calibratedWhite: 0.97, alpha: 1))
@@ -359,8 +359,7 @@ enum Theme {
     // MARK: - Spark and Clawd
 
     /// Each shape of the thinking spark (dot, four rays, six, twelve) holds for
-    /// this long while it morphs into the next, the way Claude Code's glyph
-    /// steps through · ✢ ✶ ✻.
+    /// this long while it morphs into the next: · ✢ ✶ ✻.
     static let sparkFrameDuration: Double = 0.34
     /// Slow drift of the whole spark while it thinks.
     static let sparkSpinDegreesPerSecond: Double = 22
