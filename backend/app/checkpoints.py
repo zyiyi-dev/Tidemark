@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Iterable
 
 from app.fs_utils import replace_synced_temp, write_synced_temp
-from app.legacy_messages import legacy_message
 from app.messages import MessageRuntimeError, MessageValueError, msg
 from app.models import (
     Analysis,
@@ -147,24 +146,6 @@ def _load_versioned_payload(text: str, version: int) -> dict[str, object] | None
     return payload
 
 
-def _load_research_payload(text: str) -> dict[str, object] | None:
-    """A research or organized checkpoint at the current version; version 1 is upgraded.
-
-    The upgrade keeps the draft and evidence instead of redoing them with the model.
-    """
-    payload = json.loads(text)
-    if isinstance(payload, dict) and payload.get("schema_version") == 1:
-        usage = _require_fields(payload["usage"], _USAGE_FIELDS)
-        state = usage["research_state"]
-        if isinstance(state, dict) and isinstance(state.get("stop_reason"), str):
-            reason = state["stop_reason"]
-            state["stop_reason"] = legacy_message(reason) if reason else None
-        payload["schema_version"] = RESEARCH_CHECKPOINT_VERSION
-    if not isinstance(payload, dict) or payload.get("schema_version") != RESEARCH_CHECKPOINT_VERSION:
-        return None
-    return payload
-
-
 def _analysis_from_checkpoint(value: object) -> Analysis | None:
     if not isinstance(value, dict):
         return None
@@ -274,7 +255,7 @@ def load_organized_checkpoint(
     if markdown is None or result_text is None:
         return None
     try:
-        payload = _load_research_payload(result_text)
+        payload = _load_versioned_payload(result_text, RESEARCH_CHECKPOINT_VERSION)
         if payload is None:
             return None
         _require_fields(payload, ("note", "usage", "analysis", "markdown_sha256"))
@@ -322,7 +303,7 @@ def load_research_checkpoint(
     if checkpoint_text is None:
         return None
     try:
-        payload = _load_research_payload(checkpoint_text)
+        payload = _load_versioned_payload(checkpoint_text, RESEARCH_CHECKPOINT_VERSION)
         if payload is None:
             return None
         _require_fields(payload, ("transcript_sha256", "analysis", "evidence", "usage"))

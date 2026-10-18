@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from app.messages import msg
 
 from tests.fakes import bootstrap_fields
 
@@ -301,253 +300,88 @@ def test_structured_transcript_of_other_version_is_ignored(tmp_path: Path, versi
     assert store.load_transcription() is None
 
 
-# --- Task database: older versions upgrade; newer versions and other layouts refuse to open. ---
+# --- Task database: released versions upgrade; others and other layouts refuse to open. ---
 
 
-def _version_1_schema() -> str:
-    from app.database import SCHEMA
-
-    current = "    description TEXT NOT NULL,\n    source TEXT NOT NULL,"
-    assert SCHEMA.count(current) == 1
-    return SCHEMA.replace(
-        current,
-        "    description TEXT NOT NULL,\n"
-        "    include_rules_json TEXT NOT NULL DEFAULT '[]',\n"
-        "    exclude_rules_json TEXT NOT NULL DEFAULT '[]',\n"
-        "    source TEXT NOT NULL,",
-    )
-
-
-def test_every_older_database_version_has_an_upgrade_step() -> None:
+def test_every_released_database_version_has_an_upgrade_step() -> None:
     from app.database import SCHEMA_VERSION
-    from app.database_migrations import STEPS
+    from app.database_migrations import FIRST_RELEASED_VERSION, STEPS
 
-    assert sorted(STEPS) == list(range(1, SCHEMA_VERSION))
-
-
-def test_only_upgrades_read_old_sentences() -> None:
-    """The old-text table converts stored data once; reads never fall back to it."""
-    import ast
-
-    backend = Path(__file__).resolve().parents[1]
-    users: dict[str, set[str]] = {}
-    for source in [*sorted((backend / "app").glob("*.py")), backend / "run.py"]:
-        if source.name == "legacy_messages.py":
-            continue
-        tree = ast.parse(source.read_text(encoding="utf-8"))
-        imports = {
-            node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-        } | {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-        if "app.legacy_messages" not in imports:
-            continue
-        users[source.name] = {
-            function.name
-            for function in ast.walk(tree)
-            if isinstance(function, ast.FunctionDef)
-            and any(isinstance(node, ast.Name) and node.id == "legacy_message" for node in ast.walk(function))
-        }
-    assert users == {
-        "database_migrations.py": {"_messages_from_text", "_encoded", "_column"},
-        "checkpoints.py": {"_load_research_payload"},
-    }
-    swift = backend.parent / "macos" / "Sources"
-    assert not [path for path in swift.rglob("*.swift") if "legacy" in path.read_text(encoding="utf-8").lower()]
+    assert sorted(STEPS) == list(range(FIRST_RELEASED_VERSION, SCHEMA_VERSION))
 
 
-def test_version_1_database_upgrades_in_place_and_keeps_its_records(tmp_path: Path) -> None:
-    import sqlite3
-
-    from app.database import SCHEMA_VERSION, Database, _SCHEMA_LAYOUTS, _table_layouts
-
-    path = tmp_path / "jobs.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(_version_1_schema())
-        conn.execute(
-            "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
-            "VALUES ('kept', 'https://v.douyin.com/kept/', 'succeeded', '完成', 't0', 't0')"
-        )
-        conn.execute(
-            "INSERT INTO categories (path, normalized_path, parent_path, description, source, status, "
-            "creation_reason, created_at, updated_at) "
-            "VALUES ('技术', '技术', '', '已有分类', 'user', 'active', '用户确认', 't0', 't0')"
-        )
-        conn.execute("PRAGMA user_version=1")
-    conn.close()
-
-    database = Database(path)
-    database.initialize()
-
-    assert database.get_job("kept")["source_url"] == "https://v.douyin.com/kept/"
-    category = database.get_category("技术")
-    assert (category.description, category.source, category.creation_reason) == ("已有分类", "user", "用户确认")
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert _table_layouts(conn) == _SCHEMA_LAYOUTS
-    conn.close()
-
-
-def test_version_2_upgrade_renames_only_the_old_writing_stage_label(tmp_path: Path) -> None:
+def test_database_from_before_the_first_release_refuses_to_open(tmp_path: Path) -> None:
     import sqlite3
 
     from app.database import SCHEMA, Database
+    from app.database_migrations import FIRST_RELEASED_VERSION
 
     path = tmp_path / "jobs.sqlite3"
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA)
-        for job_id, stage in (("old", "按 Skill 生成知识文章"), ("other", "联网核实 按 Skill 生成知识文章")):
-            conn.execute(
-                "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
-                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, 't0', 't0')",
-                (job_id, stage),
-            )
-        conn.execute("PRAGMA user_version=2")
+        conn.execute(f"PRAGMA user_version={FIRST_RELEASED_VERSION - 1}")
     conn.close()
 
-    database = Database(path)
-    database.initialize()
-
-    # The later upgrade to messages carries the renamed label into its code.
-    assert database.get_job("old")["stage"] == msg("stage.writing").to_dict()
-    assert database.get_job("other")["stage"] == msg("stage.verifying_query", query="按 Skill 生成知识文章").to_dict()
-
-
-def test_version_3_upgrade_renames_only_the_old_download_stage_label(tmp_path: Path) -> None:
-    import sqlite3
-
-    from app.database import SCHEMA, Database
-
-    path = tmp_path / "jobs.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(SCHEMA)
-        for job_id, stage in (("old", "下载抖音音频"), ("other", "等待下载")):
-            conn.execute(
-                "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
-                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, 't0', 't0')",
-                (job_id, stage),
-            )
-        conn.execute("PRAGMA user_version=3")
-    conn.close()
-
-    database = Database(path)
-    database.initialize()
-
-    assert database.get_job("old")["stage"] == msg("stage.fetching_video", platform=msg("platform.douyin")).to_dict()
-    assert database.get_job("other")["stage"] == msg("stage.waiting_download").to_dict()
-
-
-def test_version_5_upgrade_turns_stored_sentences_into_messages(tmp_path: Path) -> None:
-    import json
-    import sqlite3
-
-    from app.database import SCHEMA, Database
-
-    path = tmp_path / "jobs.sqlite3"
-    details = {
-        "visual_error": "画面理解模型的回复不是有效 JSON",
-        "index_error": "",
-        "research_state": {"status": "paused", "stop_reason": "检索服务连续三次临时失败，未切换其他服务"},
-        "category": "待归类",
-        "note_language": "zh",
-    }
-    rows = (
-        ("known", "确认写入草稿", "", "临时文件清理失败：目录正被占用", details),
-        ("pattern", "理解画面：细看 4/8 处", "同名笔记已存在且内容不同：Java/笔记.md", "",
-         {"research_state": {"stop_reason": ""}, "note_language": "en"}),
-        ("unknown", "某个旧版阶段", "Connection reset by peer", "", {"note_language": "zh"}),
-        ("not-an-object", "等待下载", "", "", ["visual_error"]),
-    )
-    with sqlite3.connect(path) as conn:
-        conn.executescript(SCHEMA)
-        for job_id, stage, error, cleanup_error, job_details in rows:
-            conn.execute(
-                "INSERT INTO jobs (id, source_url, status, stage, error, cleanup_error, details_json, created_at, updated_at) "
-                "VALUES (?, 'https://v.douyin.com/a/', 'failed', ?, ?, ?, ?, 't0', 't0')",
-                (job_id, stage, error, cleanup_error, json.dumps(job_details, ensure_ascii=False)),
-            )
-        conn.execute("PRAGMA user_version=5")
-    conn.close()
-
-    database = Database(path)
-    database.initialize()
-
-    known = database.get_job("known")
-    assert (known["stage"], known["error"]) == (msg("stage.awaiting_confirmation").to_dict(), None)
-    assert known["cleanup_error"] == msg("job.cleanup_failed", reason=msg("legacy.text", text="目录正被占用")).to_dict()
-    assert known["details"] == {
-        "visual_error": msg("vision.invalid_reply").to_dict(),
-        "index_error": None,
-        "research_state": {"status": "paused", "stop_reason": msg("research.temporary_failures").to_dict()},
-        "category": "待归类",
-        "note_language": "zh",
-    }
-    pattern = database.get_job("pattern")
-    assert pattern["stage"] == msg("stage.vision_look", done=4, total=8).to_dict()
-    assert pattern["error"] == msg("vault.note_exists_different", path="Java/笔记.md").to_dict()
-    assert pattern["details"] == {"research_state": {"stop_reason": None}, "note_language": "en"}
-    # Text no release step knows is kept whole for the App to show as is.
-    unknown = database.get_job("unknown")
-    assert unknown["stage"] == msg("legacy.text", text="某个旧版阶段").to_dict()
-    assert unknown["error"] == msg("legacy.text", text="Connection reset by peer").to_dict()
-    # Details that are not an object stay as stored; the columns are still upgraded.
-    assert database.get_job("not-an-object")["stage"] == msg("stage.waiting_download").to_dict()
-
-
-def test_version_4_upgrade_marks_only_jobs_without_a_note_language_as_chinese(tmp_path: Path) -> None:
-    import json
-    import sqlite3
-
-    from app.database import SCHEMA, Database
-
-    path = tmp_path / "jobs.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(SCHEMA)
-        for job_id, details in (
-            ("empty", "{}"),
-            ("other", '{"video_understanding": true, "category": "技术"}'),
-            ("english", '{"note_language": "en"}'),
-        ):
-            conn.execute(
-                "INSERT INTO jobs (id, source_url, status, stage, details_json, created_at, updated_at) "
-                "VALUES (?, 'https://v.douyin.com/a/', 'awaiting_confirmation', '确认写入草稿', ?, 't0', 't0')",
-                (job_id, details),
-            )
-        conn.execute("PRAGMA user_version=4")
-    conn.close()
-
-    database = Database(path)
-    database.initialize()
-
-    assert database.get_job("empty")["details"] == {"note_language": "zh"}
-    assert database.get_job("other")["details"] == {"video_understanding": True, "category": "技术", "note_language": "zh"}
-    assert database.get_job("english")["details"] == {"note_language": "en"}
-    assert {database.get_job(job_id)["updated_at"] for job_id in ("empty", "other", "english")} == {"t0"}
-    with sqlite3.connect(path) as conn:
-        stored = conn.execute("SELECT details_json FROM jobs WHERE id='other'").fetchone()[0]
-    conn.close()
-    assert json.loads(stored)["category"] == "技术"
-
-
-def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path) -> None:
-    # Labelled version 1 but already missing a column the 1 → 2 step drops.
-    import sqlite3
-
-    from app.database import SCHEMA, Database
-
-    path = tmp_path / "jobs.sqlite3"
-    partial = _version_1_schema().replace("    exclude_rules_json TEXT NOT NULL DEFAULT '[]',\n", "")
-    assert partial != SCHEMA
-    with sqlite3.connect(path) as conn:
-        conn.executescript(partial)
-        conn.execute("PRAGMA user_version=1")
-    conn.close()
-
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(RuntimeError, match="拒绝打开"):
         Database(path).initialize()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(categories)")]
-        assert "include_rules_json" in columns
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == FIRST_RELEASED_VERSION - 1
     conn.close()
+
+
+def _one_version_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step) -> Path:
+    """A current database, with the App one version ahead and ``step`` to get there."""
+    import sqlite3
+
+    from app import database, database_migrations
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(database.SCHEMA)
+        conn.execute(
+            "INSERT INTO jobs (id, source_url, status, stage, created_at, updated_at) "
+            "VALUES ('kept', 'https://v.douyin.com/kept/', 'failed', '', 't0', 't0')"
+        )
+        conn.execute(f"PRAGMA user_version={database.SCHEMA_VERSION}")
+    conn.close()
+    monkeypatch.setattr(database_migrations, "STEPS", {database.SCHEMA_VERSION: step})
+    monkeypatch.setattr(database, "SCHEMA_VERSION", database.SCHEMA_VERSION + 1)
+    return path
+
+
+def _stored(path: Path) -> tuple[str, int]:
+    import sqlite3
+
+    with sqlite3.connect(path) as conn:
+        url = conn.execute("SELECT source_url FROM jobs WHERE id='kept'").fetchone()[0]
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    return url, version
+
+
+def test_upgrade_step_runs_and_stamps_the_new_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import database
+
+    path = _one_version_behind(
+        tmp_path, monkeypatch, lambda conn: conn.execute("UPDATE jobs SET source_url='https://v.douyin.com/moved/'")
+    )
+    database.Database(path).initialize()
+
+    assert _stored(path) == ("https://v.douyin.com/moved/", database.SCHEMA_VERSION)
+
+
+def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import database
+
+    def step(conn) -> None:
+        conn.execute("UPDATE jobs SET source_url='https://v.douyin.com/moved/'")
+        raise RuntimeError("升级步骤失败")
+
+    path = _one_version_behind(tmp_path, monkeypatch, step)
+    with pytest.raises(RuntimeError, match="升级步骤失败"):
+        database.Database(path).initialize()
+
+    assert _stored(path) == ("https://v.douyin.com/kept/", database.SCHEMA_VERSION - 1)
 
 
 def test_database_with_current_version_but_other_columns_refuses_to_open(tmp_path: Path) -> None:

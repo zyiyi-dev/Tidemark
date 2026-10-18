@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from app.checkpoints import CheckpointPathError, JobCheckpointStore
-from app.messages import msg
 from app.models import (
     Analysis,
     CategoryDecision,
@@ -243,27 +242,16 @@ def test_checkpoints_roundtrip_note_usage_analysis_and_research_state(tmp_path: 
     assert store.load_research("其他转写") is None
 
 
-@pytest.mark.parametrize(("stored", "upgraded"), [
-    ("检索服务连续三次临时失败，未切换其他服务", msg("research.temporary_failures").to_dict()),
-    ("", None),
-])
-def test_version_1_research_and_organized_checkpoints_keep_the_draft_with_a_coded_stop_reason(
-    tmp_path: Path, stored: str, upgraded
-) -> None:
+def test_research_and_organized_checkpoints_of_another_version_are_ignored(tmp_path: Path) -> None:
     store = make_store(tmp_path)
-    note = OrganizedNote("笔记", "Java", "# 笔记\n")
-    usage = Usage(research_state={"status": "paused", "search_count": 3, "stop_reason": upgraded})
+    usage = Usage(research_state={"status": "paused", "search_count": 3, "stop_reason": None})
     analysis = Analysis("笔记", "Java", "知识讲解")
-    store.save_organized(note, usage, analysis)
+    store.save_organized(OrganizedNote("笔记", "Java", "# 笔记\n"), usage, analysis)
     store.save_research("转写内容", analysis, [], usage)
     for path in (store.organized_result_path, store.research_path):
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema_version"] = 1
-        payload["usage"]["research_state"]["stop_reason"] = stored
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-    restored_note, organized_usage, _ = store.load_organized()
-    _, _, research_usage = store.load_research("转写内容")
-    assert restored_note == note
-    for restored in (organized_usage, research_usage):
-        assert restored.research_state == {"status": "paused", "search_count": 3, "stop_reason": upgraded}
+    assert store.load_organized() is None
+    assert store.load_research("转写内容") is None

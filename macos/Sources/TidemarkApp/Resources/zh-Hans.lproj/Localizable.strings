@@ -304,7 +304,6 @@
 "engine.qwen3" = "Qwen3-ASR";
 "engine.apple" = "Apple 语音识别";
 "error.unexpected" = "处理出错：{detail}";
-"legacy.text" = "{text}";
 "cleanup.interrupted" = "上次临时文件清理被服务退出中断，可再次清理";
 "job.delete_only_succeeded" = "只能删除已成功录入的历史记录";
 "submission.duplicate_links" = "提交内容中包含重复链接";

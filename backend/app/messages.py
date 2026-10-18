@@ -8,8 +8,7 @@ service's own redacted error text), a whole number, a nested message, or a
 list of messages.
 
 Jobs store their ``stage``, ``error`` and ``cleanup_error`` as encoded messages
-(see ``encode``/``decode``); the task database upgrade to schema 5 converted the
-Chinese sentences older releases stored.
+(see ``encode``/``decode``).
 """
 
 from __future__ import annotations
@@ -176,7 +175,6 @@ CODES: dict[str, tuple[str, ...]] = {
     "engine.qwen3": (),
     "engine.apple": (),
     "error.unexpected": ("detail",),
-    "legacy.text": ("text",),
     "cleanup.interrupted": (),
     "job.delete_only_succeeded": (),
     "submission.duplicate_links": (),

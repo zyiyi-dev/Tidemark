@@ -618,7 +618,6 @@
 "engine.qwen3" = "Qwen3-ASR";
 "engine.apple" = "Apple Speech";
 "error.unexpected" = "Something went wrong: {detail}";
-"legacy.text" = "{text}";
 "cleanup.interrupted" = "The previous cleanup was interrupted when the service exited and can be run again";
 "job.delete_only_succeeded" = "Only a completed history record can be deleted";
 "submission.duplicate_links" = "The submission contains duplicate links";

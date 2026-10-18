@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import INITIAL_CATEGORIES, settings
-from app.database_migrations import upgrade
+from app.database_migrations import FIRST_RELEASED_VERSION, upgrade
 from app.messages import Message, MessageValueError, decode, encode, msg
 from app.models import ACTIVE_STATUSES, DUPLICATE_BLOCKING_STATUSES, CategorySpec, VideoMetadata
 from app.workspace import WorkspaceCategory, load_workspace_categories
@@ -273,7 +273,7 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             existing_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if existing_version > SCHEMA_VERSION:
+            if existing_version > SCHEMA_VERSION or 0 < existing_version < FIRST_RELEASED_VERSION:
                 raise RuntimeError("任务数据库版本与当前 App 不一致，拒绝打开")
             if 0 < existing_version < SCHEMA_VERSION:
                 # One transaction: the raise rolls back every step, version included.
