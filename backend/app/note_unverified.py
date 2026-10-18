@@ -505,7 +505,7 @@ def _add_leftover_callout(lines: list[str], leftovers: list[str], words: NoteWor
     return [*lines[:before], "", *chunk, *tail]
 
 
-def apply_unverified_callouts(markdown: str, claims: list[str], language: str = "zh") -> str:
+def apply_unverified_callouts(markdown: str, claims: list[str], *, language: str) -> str:
     """Warn about every listed claim once; inline marks on unlisted sentences are dropped.
 
     ``claims`` is in the order the writer saw it numbered; ``language`` is the note's.

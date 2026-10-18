@@ -741,14 +741,14 @@ class JobManager:
     @staticmethod
     def _repair_placeholder_title(note: OrganizedNote, job: dict[str, Any]) -> OrganizedNote:
         language = job_note_language(job)
-        note.markdown = NoteFormatter.refresh_evidence_field(note.markdown, language)
+        note.markdown = NoteFormatter.refresh_evidence_field(note.markdown, language=language)
         if NoteFormatter.usable_note_title(note.title):
             return note
         metadata = JobProcessor._metadata_from_job(job)
         resolved = (
             NoteFormatter.usable_note_title(metadata.title)
             or NoteFormatter.original_video_title_from_markdown(note.markdown)
-            or NoteFormatter.fallback_note_title(language)
+            or NoteFormatter.fallback_note_title(language=language)
         )
         note.title = resolved
         note.markdown = NoteFormatter.apply_title(note.markdown, resolved)

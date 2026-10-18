@@ -191,12 +191,12 @@ class _OrganizeRun:
 
     def finalize(self, markdown: str) -> str:
         return TranscriptOrganizer._finalize_markdown(
-            markdown, self.analysis, self.metadata, self.evidence, self.language
+            markdown, self.analysis, self.metadata, self.evidence, language=self.language
         )
 
     def validate(self, markdown: str) -> list[str]:
         return TranscriptOrganizer._validate_markdown(
-            markdown, self.metadata, self.related_notes, self.evidence, self.language
+            markdown, self.metadata, self.related_notes, self.evidence, language=self.language
         )
 
 
@@ -211,7 +211,8 @@ class TranscriptOrganizer:
         vault_context_provider: Callable[[str], list[RetrievedNote]] | None = None,
         include_vault_excerpts: bool | None = None,
         research_control: Any = None,
-        note_language: str = "zh",
+        *,
+        note_language: str,
     ) -> None:
         wording(note_language)
         self.note_language = note_language
@@ -286,7 +287,8 @@ class TranscriptOrganizer:
         analysis: Analysis,
         metadata: VideoMetadata,
         evidence: list[Evidence] | None = None,
-        language: str = "zh",
+        *,
+        language: str,
     ) -> str:
         traced = list(evidence or [])
         return NoteFormatter.finalize_markdown(
@@ -311,7 +313,8 @@ class TranscriptOrganizer:
         metadata: VideoMetadata,
         related_notes: list[RetrievedNote] | None = None,
         evidence: list[Evidence] | None = None,
-        language: str = "zh",
+        *,
+        language: str,
     ) -> list[str]:
         return NoteFormatter.validate_markdown(
             markdown,
@@ -372,12 +375,12 @@ class TranscriptOrganizer:
         run.evidence = research.evidence
         search_attempts = research.search_attempts
 
-        quality_warnings = self._content_unresolved_from_evidence(analysis, run.evidence, run.language)
+        quality_warnings = self._content_unresolved_from_evidence(analysis, run.evidence, language=run.language)
         if initial_markdown is None:
             markdown = await self._render(run, search_attempts)
         else:
             markdown = initial_markdown
-        quality_warnings.extend(extract_quality_warnings(markdown, run.language))
+        quality_warnings.extend(extract_quality_warnings(markdown, language=run.language))
         if (
             initial_usage is not None
             and initial_markdown is not None
@@ -385,9 +388,9 @@ class TranscriptOrganizer:
         ):
             reasons = initial_usage.review_reasons
             if initial_usage.review_status == "blocked":
-                reasons = self._blocked_reasons(reasons, run.language)
+                reasons = self._blocked_reasons(reasons, language=run.language)
             quality_warnings.extend(self._reader_review_warnings(reasons, analysis, run.evidence, run.language))
-        quality_warnings = content_unresolved_warnings(quality_warnings, run.language)
+        quality_warnings = content_unresolved_warnings(quality_warnings, language=run.language)
         markdown = await self._finalize_or_repair(run, remove_quality_warnings(markdown))
 
         restored_review = (
@@ -411,7 +414,7 @@ class TranscriptOrganizer:
             category=decision.path,
             markdown=markdown.rstrip() + "\n",
             unresolved=content_unresolved_warnings(
-                extract_quality_warnings(markdown, run.language), run.language
+                extract_quality_warnings(markdown, language=run.language), language=run.language
             ),
             sources=unique_by_url(research.sources, lambda source: source.url),
         )
@@ -637,19 +640,20 @@ class TranscriptOrganizer:
                 self._record_review(run.usage, "blocked", list(review.reasons))
         if run.usage.review_status == "blocked":
             warnings = self._reader_review_warnings(
-                self._blocked_reasons(review.reasons, run.language), analysis, evidence, run.language
+                self._blocked_reasons(review.reasons, language=run.language), analysis, evidence, run.language
             )
         return reviewed, warnings
 
     @staticmethod
-    def _blocked_reasons(reasons: list[str], language: str = "zh") -> list[str]:
+    def _blocked_reasons(reasons: list[str], *, language: str) -> list[str]:
         """Blocked-review reasons in reader wording; a reason without a content prefix gets one."""
         prefix = wording(language).blocked_prefix + ("：" if language == "zh" else ": ")
         return [
             text
-            if content_unresolved_warnings([text], language) or is_workflow_quality_warning(text, language)
+            if content_unresolved_warnings([text], language=language)
+            or is_workflow_quality_warning(text, language=language)
             else prefix + text
-            for text in humanize_quality_warnings(list(reasons or []), language)
+            for text in humanize_quality_warnings(list(reasons or []), language=language)
         ]
 
     def _record_review(self, usage: Usage, status: str, reasons: list[str]) -> None:
@@ -666,7 +670,7 @@ class TranscriptOrganizer:
     ) -> str:
         markdown = self._insert_quality_warnings(
             remove_quality_warnings(markdown),
-            content_unresolved_warnings(quality_warnings, run.language),
+            content_unresolved_warnings(quality_warnings, language=run.language),
             run.analysis,
             run.language,
         )
@@ -699,7 +703,7 @@ class TranscriptOrganizer:
             NoteFormatter.usable_note_title(NoteFormatter.extract_title(markdown))
             or NoteFormatter.usable_note_title(metadata.title)
             or NoteFormatter.usable_note_title(analysis.proposed_title)
-            or NoteFormatter.fallback_note_title(language)
+            or NoteFormatter.fallback_note_title(language=language)
         )
 
     def _category_specs(self) -> list[CategorySpec]:
@@ -781,15 +785,16 @@ class TranscriptOrganizer:
         language: str,
     ) -> list[str]:
         synthesized = TranscriptOrganizer._content_unresolved_from_evidence(
-            analysis, evidence, language
+            analysis, evidence, language=language
         )
-        return content_unresolved_warnings([*(reasons or []), *synthesized], language)
+        return content_unresolved_warnings([*(reasons or []), *synthesized], language=language)
 
     @staticmethod
     def _content_unresolved_from_evidence(
         analysis: Analysis,
         evidence: list[Evidence],
-        language: str = "zh",
+        *,
+        language: str,
     ) -> list[str]:
         # Claims in the 未核实 list already have a callout in the body; one summary
         # line keeps the note flagged without repeating them.
@@ -809,7 +814,7 @@ class TranscriptOrganizer:
             items.append(
                 words.listed_conflict_summary if claim in listed else f"{words.conflict_prefix}{separator}{claim}"
             )
-        return content_unresolved_warnings(items, language)
+        return content_unresolved_warnings(items, language=language)
 
     @staticmethod
     def _evidence_targets_key_sentence(analysis: Analysis, item: Evidence) -> bool:

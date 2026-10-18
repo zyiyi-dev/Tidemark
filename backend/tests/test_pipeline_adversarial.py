@@ -671,7 +671,7 @@ async def test_medium_confidence_registered_path_is_not_used_without_confirmatio
             CategorySpec("Java", "", "Java 工程实践"),
         ],
     )
-    organizer = TranscriptOrganizer(MediumClient())
+    organizer = TranscriptOrganizer(MediumClient(), note_language="zh")
     analysis = Analysis(
         proposed_title="也许是 Java",
         category="Java",

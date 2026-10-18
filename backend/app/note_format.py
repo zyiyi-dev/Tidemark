@@ -126,7 +126,7 @@ class NoteFormatter:
         *,
         fallback_title: str = "",
         fallback_tags: list[str] | None = None,
-        language: str = "zh",
+        language: str,
     ) -> str:
         repaired = cls.strip_markdown_fence(markdown)
         repaired = cls._close_frontmatter_before_h1(repaired)
@@ -135,9 +135,9 @@ class NoteFormatter:
             return repaired
         frontmatter, body = parsed
         frontmatter = cls._repair_title_and_tags(frontmatter, body, fallback_title, fallback_tags)
-        body = cls._normalize_abstract_headers(body, language)
-        body = cls._promote_leading_summary_quote(body, language)
-        body = cls.normalize_abstract(body, language)
+        body = cls._normalize_abstract_headers(body, language=language)
+        body = cls._promote_leading_summary_quote(body, language=language)
+        body = cls.normalize_abstract(body, language=language)
         body = cls.place_title_before_abstract(body)
         body = cls.limit_non_abstract_callouts(body)
         return f"---\n{frontmatter}---\n{body}".strip()
@@ -196,7 +196,7 @@ class NoteFormatter:
         return f"---\n{frontmatter}\n---\n{body}"
 
     @staticmethod
-    def _promote_leading_summary_quote(body: str, language: str = "zh") -> str:
+    def _promote_leading_summary_quote(body: str, *, language: str) -> str:
         """Without any abstract, turn the first standalone quote after the H1 into one."""
         lines = body.splitlines()
         if not lines:
@@ -231,7 +231,7 @@ class NoteFormatter:
         return body
 
     @classmethod
-    def _normalize_abstract_headers(cls, body: str, language: str = "zh") -> str:
+    def _normalize_abstract_headers(cls, body: str, *, language: str) -> str:
         """Merge adjacent independent summary headers; ignore `> [!abstract] 其他标题`."""
         structural = mask_fenced_code(body)
         header = (
@@ -255,7 +255,7 @@ class NoteFormatter:
         return [part.strip() for part in parts if part.strip()]
 
     @classmethod
-    def normalize_abstract(cls, body: str, language: str = "zh") -> str:
+    def normalize_abstract(cls, body: str, *, language: str) -> str:
         """Reshape the first independent abstract into one conclusion line plus 1–5 bullets."""
         lines = body.splitlines()
         structural_lines = mask_fenced_code(body).splitlines()
@@ -399,7 +399,7 @@ class NoteFormatter:
         evidence: list[dict[str, str]] | None = None,
         unverified_claims: list[str] | None = None,
         allowed_external_urls: set[str] | None = None,
-        language: str = "zh",
+        language: str,
     ) -> str:
         repaired = cls.local_repair_markdown(
             markdown,
@@ -409,7 +409,7 @@ class NoteFormatter:
         )
         repaired = cls.remove_reference_section(repaired)
         repaired = cls.remove_original_video_info_callout(repaired)
-        repaired = cls.replace_pending_warning(repaired, language)
+        repaired = cls.replace_pending_warning(repaired, language=language)
         repaired = cls._clean_body_and_title(
             repaired,
             original_title=original_title,
@@ -426,14 +426,14 @@ class NoteFormatter:
         ):
             if value.strip():
                 fields[key] = value.strip()
-        formatted_evidence = cls.format_evidence_lines(evidence, language)
+        formatted_evidence = cls.format_evidence_lines(evidence, language=language)
         if formatted_evidence:
             fields["evidence"] = formatted_evidence
         else:
             # evidence lists research sources only; one the model wrote itself is dropped.
             repaired = cls._drop_frontmatter_key(repaired, "evidence")
         repaired = cls.upsert_frontmatter_fields(repaired, fields)
-        return note_unverified.apply_unverified_callouts(repaired, unverified_claims or [], language)
+        return note_unverified.apply_unverified_callouts(repaired, unverified_claims or [], language=language)
 
     @classmethod
     def stamp_note_metadata(
@@ -444,7 +444,7 @@ class NoteFormatter:
         completed_at: str,
         original_title: str = "",
         allowed_external_urls: set[str] | None = None,
-        language: str = "zh",
+        language: str,
     ) -> str:
         cleaned = cls._clean_body_and_title(
             markdown,
@@ -453,7 +453,7 @@ class NoteFormatter:
             allowed_urls=allowed_external_urls,
             language=language,
         )
-        cleaned = cls.refresh_evidence_field(cleaned, language)
+        cleaned = cls.refresh_evidence_field(cleaned, language=language)
         return cls.upsert_frontmatter_fields(
             cleaned,
             {
@@ -482,7 +482,7 @@ class NoteFormatter:
             fallback_title=fallback_title,
             language=language,
         )
-        cleaned = cls.insert_original_video_title(cleaned, effective_original, language)
+        cleaned = cls.insert_original_video_title(cleaned, effective_original, language=language)
         return cls.remove_body_urls(cleaned, allowed_external_urls=allowed_urls)
 
     @classmethod
@@ -511,7 +511,7 @@ class NoteFormatter:
         return title
 
     @staticmethod
-    def fallback_note_title(language: str = "zh") -> str:
+    def fallback_note_title(*, language: str) -> str:
         return wording(language).fallback_note_title
 
     @classmethod
@@ -543,7 +543,7 @@ class NoteFormatter:
         *,
         original_title: str = "",
         fallback_title: str = "",
-        language: str = "zh",
+        language: str,
     ) -> str:
         current = cls.extract_title(markdown)
         if cls.usable_note_title(current):
@@ -552,7 +552,7 @@ class NoteFormatter:
             cls.usable_note_title(original_title)
             or cls.original_video_title_from_markdown(markdown)
             or cls.usable_note_title(fallback_title)
-            or cls.fallback_note_title(language)
+            or cls.fallback_note_title(language=language)
         )
         return cls.apply_title(markdown, resolved)
 
@@ -572,7 +572,7 @@ class NoteFormatter:
         return f"---\n{frontmatter.rstrip()}\n---\n{body}".rstrip() + "\n"
 
     @classmethod
-    def insert_original_video_title(cls, markdown: str, title: str, language: str = "zh") -> str:
+    def insert_original_video_title(cls, markdown: str, title: str, *, language: str) -> str:
         """Keep exactly one `原视频标题：` line, directly below the H1."""
         original_title = cls.usable_note_title(title)
         lines = markdown.splitlines()
@@ -634,7 +634,7 @@ class NoteFormatter:
     # --- Evidence and frontmatter fields -----------------------------------------------------
 
     @classmethod
-    def format_evidence_lines(cls, evidence: Any, language: str = "zh") -> list[str]:
+    def format_evidence_lines(cls, evidence: Any, *, language: str) -> list[str]:
         lines = (cls._format_evidence_line(item, language) for item in cls._coerce_evidence_items(evidence))
         return list(dict.fromkeys(line for line in lines if line))
 
@@ -683,12 +683,12 @@ class NoteFormatter:
     @classmethod
     def refresh_research_metadata(
         cls, markdown: str, *, verification: str,
-        evidence: list[dict[str, str]], evidence_enabled: bool, language: str = "zh",
+        evidence: list[dict[str, str]], evidence_enabled: bool, language: str,
     ) -> str:
         """Refresh managed properties without running body/title repair on an edited draft."""
         _, body = split_frontmatter_block(markdown)
         fields: dict[str, Any] = {"verification": verification}
-        formatted = cls.format_evidence_lines(evidence, language) if evidence_enabled else []
+        formatted = cls.format_evidence_lines(evidence, language=language) if evidence_enabled else []
         if formatted:
             fields["evidence"] = formatted
         else:
@@ -698,11 +698,11 @@ class NoteFormatter:
         return frontmatter + body
 
     @classmethod
-    def refresh_evidence_field(cls, markdown: str, language: str = "zh") -> str:
+    def refresh_evidence_field(cls, markdown: str, *, language: str) -> str:
         loaded = cls._frontmatter_mapping(markdown)
         if loaded is None:
             return markdown
-        formatted = cls.format_evidence_lines(loaded.get("evidence"), language)
+        formatted = cls.format_evidence_lines(loaded.get("evidence"), language=language)
         if not formatted or formatted == loaded.get("evidence"):
             return markdown
         return cls.upsert_frontmatter_fields(markdown, {"evidence": formatted})
@@ -723,9 +723,8 @@ class NoteFormatter:
             frontmatter, body = "", markdown.lstrip("\n")
         else:
             frontmatter, body = parsed
+        # Callers pass evidence already formatted in the note's language.
         for key, value in fields.items():
-            if key == "evidence":
-                value = NoteFormatter.format_evidence_lines(value)
             if value is None or value == "" or value == []:
                 continue
             line = NoteFormatter._format_frontmatter_field(key, value)
@@ -761,7 +760,7 @@ class NoteFormatter:
         return markdown.rstrip()
 
     @staticmethod
-    def replace_pending_warning(markdown: str, language: str = "zh") -> str:
+    def replace_pending_warning(markdown: str, *, language: str) -> str:
         return re.sub(
             r"(?mi)^>\s*\[!warning\]\s*待核实\s*$",
             f"> [!warning] {wording(language).quality_title}",
@@ -926,7 +925,8 @@ class NoteFormatter:
         expected_original_video_url: str = "",
         allowed_wiki_targets: set[str] | None = None,
         allowed_external_urls: set[str] | None = None,
-        language: str = "zh",
+        *,
+        language: str,
     ) -> list[str]:
         """Reader-facing reasons the finished note breaks the note policy; empty when valid.
 

@@ -77,7 +77,7 @@ def analysis_system_prompt(
     preferred_category: str = "",
     *,
     with_visuals: bool = False,
-    language: str = "zh",
+    language: str,
 ) -> str:
     words = wording(language)
     category_specs = categories or [
@@ -138,7 +138,7 @@ def render_system_prompt(
     related_notes: list[RetrievedNote] | None = None,
     *,
     with_visuals: bool = False,
-    language: str = "zh",
+    language: str,
 ) -> str:
     words = wording(language)
     if related_notes:
@@ -194,7 +194,7 @@ def render_system_prompt(
     )
 
 
-def review_system_prompt(policy: str, *, with_visuals: bool = False, language: str = "zh") -> str:
+def review_system_prompt(policy: str, *, with_visuals: bool = False, language: str) -> str:
     words = wording(language)
     original_title_label = words.original_title_prefix.rstrip()
     return (

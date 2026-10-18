@@ -44,7 +44,7 @@ source: https://v.douyin.com/a/
 """
 
 def test_valid_markdown_passes_without_search() -> None:
-    assert NoteFormatter.validate_markdown(VALID) == []
+    assert NoteFormatter.validate_markdown(VALID, language="zh") == []
 
 
 def test_finalize_writes_trace_fields_without_body_urls() -> None:
@@ -66,6 +66,7 @@ def test_finalize_writes_trace_fields_without_body_urls() -> None:
             }
         ],
         unverified_claims=["准确率为 99%"],
+        language="zh",
     )
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
     body = finalized.split("---", 2)[2]
@@ -85,6 +86,7 @@ def test_finalize_writes_trace_fields_without_body_urls() -> None:
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -93,7 +95,7 @@ UNVERIFIED_99 = "> [!warning] 未核实\n> “准确率为 99%”与查到的来
 
 def test_unverified_mark_becomes_one_callout_for_marked_claim() -> None:
     marked = VALID.replace("正文内容。", "准确率为 99%（未核实）。")
-    result = apply_unverified_callouts(marked, ["准确率为 99%"])
+    result = apply_unverified_callouts(marked, ["准确率为 99%"], language="zh")
     assert "（未核实）" not in result
     assert result.count("[!warning] 未核实") == 1
     assert "准确率为 99%。\n\n" + UNVERIFIED_99 + "\n\n## 总结" in result
@@ -110,7 +112,7 @@ def test_unverified_mark_becomes_one_callout_for_marked_claim() -> None:
 )
 def test_unverified_mark_after_sentence_end_is_not_warned_twice(sentence: str) -> None:
     markdown = VALID.replace("正文内容。", sentence)
-    result = apply_unverified_callouts(markdown, ["准确率为 99%"])
+    result = apply_unverified_callouts(markdown, ["准确率为 99%"], language="zh")
     assert "未核实）" not in result and "(未核实)" not in result
     assert result.count("[!warning] 未核实") == 1
     assert "准确率为 99%" in result.split("[!warning] 未核实", 1)[1]
@@ -118,21 +120,21 @@ def test_unverified_mark_after_sentence_end_is_not_warned_twice(sentence: str) -
 
 def test_unverified_callout_is_idempotent_with_repeated_claim() -> None:
     markdown = VALID.replace("正文内容。", "准确率为 99%。\n准确率为 99%。")
-    once = apply_unverified_callouts(markdown, ["准确率为 99%"])
+    once = apply_unverified_callouts(markdown, ["准确率为 99%"], language="zh")
     assert "准确率为 99%。\n准确率为 99%。\n\n" + UNVERIFIED_99 in once
     assert once.count("[!warning] 未核实") == 1
-    assert apply_unverified_callouts(once, ["准确率为 99%"]) == once
+    assert apply_unverified_callouts(once, ["准确率为 99%"], language="zh") == once
 
 def test_core_summary_allows_short_content_without_padding() -> None:
     too_short = VALID.replace("> - 要点三\n", "")
-    errors = NoteFormatter.validate_markdown(too_short)
+    errors = NoteFormatter.validate_markdown(too_short, language="zh")
     assert errors == []
     empty = too_short.replace("> - 要点一\n", "").replace("> - 要点二\n", "")
-    assert "核心摘要必须包含一句结论和 1–5 个要点" in NoteFormatter.validate_markdown(empty)
+    assert "核心摘要必须包含一句结论和 1–5 个要点" in NoteFormatter.validate_markdown(empty, language="zh")
 
 def test_duplicate_abstract_and_summary_are_rejected() -> None:
     duplicated = VALID + "\n> [!abstract] 核心摘要\n> 重复。\n> - 一\n> - 二\n> - 三\n\n## 总结\n\n重复。\n"
-    errors = NoteFormatter.validate_markdown(duplicated)
+    errors = NoteFormatter.validate_markdown(duplicated, language="zh")
     assert "必须且只能包含一个核心摘要 Callout" in errors
     assert "必须且只能包含一个总结章节，标题固定为 `## 总结`" in errors
 
@@ -152,6 +154,7 @@ def test_finalization_removes_transcript_footnotes_and_keeps_one_original_title(
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="实际原视频标题",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
 
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
@@ -163,6 +166,7 @@ def test_finalization_removes_transcript_footnotes_and_keeps_one_original_title(
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 def test_stamp_creates_frontmatter_when_markdown_has_none() -> None:
@@ -171,6 +175,7 @@ def test_stamp_creates_frontmatter_when_markdown_has_none() -> None:
         original_video_url="https://www.douyin.com/video/123",
         completed_at="2026-08-10T12:34:56+08:00",
         original_title="原视频",
+        language="zh",
     )
     frontmatter = __import__("yaml").safe_load(stamped.split("---", 2)[1])
     assert frontmatter["source"] == "https://www.douyin.com/video/123"
@@ -189,6 +194,7 @@ def test_success_stamp_writes_clickable_source_and_recorded_time_without_losing_
         original_video_url="https://www.douyin.com/video/123",
         completed_at="2026-08-10T12:34:56+08:00",
         original_title="原视频",
+        language="zh",
     )
 
     frontmatter = __import__("yaml").safe_load(stamped.split("---", 2)[1])
@@ -211,7 +217,7 @@ def test_success_stamp_writes_clickable_source_and_recorded_time_without_losing_
     ],
 )
 def test_wiki_links_must_name_an_allowed_note(body, allowed, valid) -> None:
-    errors = NoteFormatter.validate_markdown(VALID.replace("正文内容。", body), allowed_wiki_targets=allowed)
+    errors = NoteFormatter.validate_markdown(VALID.replace("正文内容。", body), allowed_wiki_targets=allowed, language="zh")
     assert ("不得包含 Wiki 链接" not in errors) is valid
 
 
@@ -231,13 +237,13 @@ def test_fence_normalization_only_unwraps_a_whole_fenced_note(text: str, expecte
 
 def test_links_to_unobserved_pages_on_an_observed_host_are_rejected() -> None:
     markdown = VALID.replace("正文内容。", "[同 host 虚构页](https://official.example/fabricated)")
-    errors = NoteFormatter.validate_markdown(markdown, allowed_external_urls={"https://official.example/observed"})
+    errors = NoteFormatter.validate_markdown(markdown, allowed_external_urls={"https://official.example/observed"}, language="zh")
     assert "正文不得包含未关联证据来源的链接" in errors
 
 
 def test_title_and_tags_outside_frontmatter_do_not_pass_validation() -> None:
     invalid = "---\nsource: test\n---\ntitle: 正文伪字段\ntags: [正文伪字段]\n# 标题\n"
-    errors = NoteFormatter.validate_markdown(invalid)
+    errors = NoteFormatter.validate_markdown(invalid, language="zh")
     assert "YAML 必须包含 title" in errors
     assert "YAML tags 必须包含 3–5 个主题标签" in errors
 
@@ -246,6 +252,7 @@ def test_local_repair_fixes_missing_yaml_fields_without_model() -> None:
     repaired = NoteFormatter.local_repair_markdown(
         broken,
         fallback_tags=["人工智能", "知识管理", "工作流"],
+        language="zh",
     )
     assert repaired.startswith("---\n")
     assert 'title: "本地修复标题"' in repaired.split("---", 2)[1]
@@ -256,20 +263,21 @@ def test_local_repair_replaces_invalid_source_tags_with_analysis_tags() -> None:
     repaired = NoteFormatter.local_repair_markdown(
         broken,
         fallback_tags=["人工智能", "知识管理", "工作流"],
+        language="zh",
     )
 
     assert "抖音" not in repaired.split("---", 2)[1]
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 
 def test_topic_tags_containing_source_words_are_kept_but_source_tags_are_rejected() -> None:
     topics = ["短视频运营", "视频剪辑", "字幕翻译"]
     assert Analysis.from_dict({"tags": [*topics, "抖音", "视频", "字幕", "Douyin"]}).tags == topics
     kept = VALID.replace("tags: [人工智能, 工作流, 知识管理]", "tags: [短视频运营, 视频剪辑, 字幕翻译]")
-    assert NoteFormatter.validate_markdown(kept) == []
+    assert NoteFormatter.validate_markdown(kept, language="zh") == []
     for source in ("抖音", "视频", "字幕", "Douyin"):
         rejected = VALID.replace("tags: [人工智能, 工作流, 知识管理]", f"tags: [人工智能, 工作流, {source}]")
-        assert "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签" in NoteFormatter.validate_markdown(rejected)
+        assert "YAML tags 不得使用抖音、YouTube、B站、视频或字幕等来源标签" in NoteFormatter.validate_markdown(rejected, language="zh")
 
 
 def test_local_repair_replaces_scalar_and_multiline_invalid_tags_without_duplicate_key() -> None:
@@ -285,6 +293,7 @@ def test_local_repair_replaces_scalar_and_multiline_invalid_tags_without_duplica
         repaired = NoteFormatter.local_repair_markdown(
             broken,
             fallback_tags=["人工智能", "知识管理", "工作流"],
+            language="zh",
         )
 
         frontmatter_text = repaired.split("---", 2)[1]
@@ -294,7 +303,7 @@ def test_local_repair_replaces_scalar_and_multiline_invalid_tags_without_duplica
             "知识管理",
             "工作流",
         ]
-        assert NoteFormatter.validate_markdown(repaired) == []
+        assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 def test_local_repair_limits_extra_callouts_without_dropping_content() -> None:
     excessive = VALID.replace(
@@ -306,13 +315,13 @@ def test_local_repair_limits_extra_callouts_without_dropping_content() -> None:
         ),
     )
 
-    repaired = NoteFormatter.local_repair_markdown(excessive)
+    repaired = NoteFormatter.local_repair_markdown(excessive, language="zh")
 
     assert "> [!note] 第一项" in repaired
     assert "> [!tip] 第二项" in repaired
     assert "> **第三项**" in repaired
     assert "第三项内容。" in repaired
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 def test_local_repair_normalizes_abstract_from_existing_article_content() -> None:
     malformed = VALID.replace(
@@ -332,13 +341,13 @@ def test_local_repair_normalizes_abstract_from_existing_article_content() -> Non
         "正文第一项事实。\n\n正文第二项事实。",
     )
 
-    repaired = NoteFormatter.local_repair_markdown(malformed)
+    repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
     assert "> 第一行结论。" in repaired
     assert "> - 第二行补充结论。" in repaired
     assert "> - 已有要点" in repaired
     assert "> - 正文第一项事实。" not in repaired
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 
 def test_local_repair_collapses_adjacent_summary_callout_headers_in_either_order() -> None:
@@ -351,10 +360,10 @@ def test_local_repair_collapses_adjacent_summary_callout_headers_in_either_order
     for duplicate_headers in cases:
         malformed = VALID.replace("> [!abstract] 核心摘要", duplicate_headers)
 
-        repaired = NoteFormatter.local_repair_markdown(malformed)
+        repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
         assert repaired == VALID.strip()
-        assert NoteFormatter.validate_markdown(repaired) == []
+        assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 
 def test_local_repair_does_not_modify_duplicate_summary_headers_inside_fence() -> None:
@@ -372,7 +381,7 @@ def test_local_repair_does_not_modify_duplicate_summary_headers_inside_fence() -
         "# 测试文章\n\n" + fenced + "\n\n",
     )
 
-    repaired = NoteFormatter.local_repair_markdown(malformed)
+    repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
     assert repaired == malformed.strip()
 
@@ -385,7 +394,7 @@ def test_local_repair_keeps_real_quoted_body_between_summary_like_headers() -> N
         "> [!abstract] 核心摘要",
     )
 
-    repaired = NoteFormatter.local_repair_markdown(malformed)
+    repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
     assert "> [!note] 核心摘要" in repaired
     assert "> 这是引用块正文，不能删除。" in repaired
@@ -402,7 +411,7 @@ def test_local_repair_keeps_summary_like_callout_with_a_real_other_title() -> No
         "> - 其他标题的要点",
     )
 
-    repaired = NoteFormatter.local_repair_markdown(malformed)
+    repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
     assert repaired == malformed.strip()
 
@@ -415,7 +424,7 @@ def test_validation_rejects_abstract_marker_inside_an_existing_quote_block() -> 
         "> [!abstract]",
     )
 
-    errors = NoteFormatter.validate_markdown(nested)
+    errors = NoteFormatter.validate_markdown(nested, language="zh")
 
     assert any(
         error.startswith("Callout 标记必须位于引用块首行，不能在同一引用块内重复")
@@ -431,7 +440,7 @@ def test_validation_accepts_abstract_in_an_independent_quote_block() -> None:
         "> [!abstract]",
     )
 
-    assert NoteFormatter.validate_markdown(independent) == []
+    assert NoteFormatter.validate_markdown(independent, language="zh") == []
 
 
 def test_local_repair_places_h1_before_the_abstract() -> None:
@@ -443,10 +452,10 @@ def test_local_repair_places_h1_before_the_abstract() -> None:
         "> - 要点三\n\n# 测试文章\n\n## 正文",
     )
 
-    repaired = NoteFormatter.local_repair_markdown(malformed)
+    repaired = NoteFormatter.local_repair_markdown(malformed, language="zh")
 
     assert repaired.index("# 测试文章") < repaired.index("> [!abstract] 核心摘要")
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 
 def test_finalization_repairs_unclosed_yaml_and_leading_summary_quote() -> None:
@@ -475,6 +484,7 @@ custom_field: keep
         fallback_tags=["前端开发", "工具链", "JavaScript"],
         original_title="原视频标题",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
 
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
@@ -484,11 +494,13 @@ custom_field: keep
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 def test_successful_note_rejects_unresolved_warning_callout() -> None:
     errors = NoteFormatter.validate_markdown(
         VALID + "\n> [!warning] 待核实\n> - 数字没有权威来源\n",
+        language="zh",
     )
     assert "成功笔记不得包含待核实项" in errors
 
@@ -501,6 +513,7 @@ def test_only_content_limitations_are_written_to_final_body() -> None:
             "未搜索：没有找到可追溯来源",
             "归档目录“Java”仍需人工复核：分类还不够确定",
         ],
+        language="zh",
     )
     assert "> [!warning] 质量提示" in warned
     assert warned.index("[!abstract]") < warned.index("[!warning]") < warned.index("## 正文")
@@ -508,18 +521,19 @@ def test_only_content_limitations_are_written_to_final_body() -> None:
     assert "没有返回有效 JSON" not in warned
     assert "未搜索：没有找到可追溯来源" not in warned
     assert "归档目录“Java”仍需人工复核" not in warned
-    assert extract_quality_warnings(warned) == [CONTENT_LIMITATION]
-    assert NoteFormatter.validate_markdown(warned) == []
+    assert extract_quality_warnings(warned, language="zh") == [CONTENT_LIMITATION]
+    assert NoteFormatter.validate_markdown(warned, language="zh") == []
 
 def test_pending_warning_and_inline_links_are_repaired_locally() -> None:
     repaired = NoteFormatter.replace_pending_warning(
-        VALID + "\n> [!warning] 待核实\n> - [收益细节](https://official.example/doc)没有公开来源\n"
+        VALID + "\n> [!warning] 待核实\n> - [收益细节](https://official.example/doc)没有公开来源\n",
+        language="zh"
     )
     repaired = NoteFormatter.remove_body_urls(repaired)
 
     assert "[!warning] 待核实" not in repaired
     assert "https://official.example/doc" not in repaired
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 def test_reference_section_is_removed() -> None:
     markdown = VALID + (
@@ -540,16 +554,16 @@ def test_original_video_info_callout_is_removed() -> None:
 
     assert "原视频信息" not in repaired
     assert "无标题和描述信息" not in repaired
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 def test_original_video_title_is_displayed_below_ai_article_title() -> None:
-    repaired = NoteFormatter.insert_original_video_title(VALID, "真实的抖音作品文案")
-    repaired = NoteFormatter.insert_original_video_title(repaired, "真实的抖音作品文案")
+    repaired = NoteFormatter.insert_original_video_title(VALID, "真实的抖音作品文案", language="zh")
+    repaired = NoteFormatter.insert_original_video_title(repaired, "真实的抖音作品文案", language="zh")
 
     assert "# 测试文章\n\n原视频标题：真实的抖音作品文案" in repaired
     assert repaired.count("原视频标题：") == 1
     assert "[!quote]" not in repaired
-    assert NoteFormatter.validate_markdown(repaired) == []
+    assert NoteFormatter.validate_markdown(repaired, language="zh") == []
 
 def test_fenced_markdown_example_survives_title_and_info_cleanup() -> None:
     example = (
@@ -564,7 +578,7 @@ def test_fenced_markdown_example_survives_title_and_info_cleanup() -> None:
     assert finalized.count("原视频标题：") == 2
 
     headless = VALID.replace("# 测试文章\n", "").replace("正文内容。", example)
-    assert NoteFormatter.insert_original_video_title(headless, "实际原视频标题") == headless
+    assert NoteFormatter.insert_original_video_title(headless, "实际原视频标题", language="zh") == headless
 
 
 @pytest.mark.parametrize("title", [r"正则 \d 与数字", r"分组 \1 引用", r"换行 \n 字面"])
@@ -576,18 +590,19 @@ def test_apply_title_keeps_backslashes_literal(title: str) -> None:
 
 
 def test_missing_original_video_title_does_not_leave_a_placeholder() -> None:
-    assert NoteFormatter.insert_original_video_title(VALID, "") == VALID
+    assert NoteFormatter.insert_original_video_title(VALID, "", language="zh") == VALID
 
 
 def test_placeholder_original_title_is_not_inserted() -> None:
     assert "原视频标题" not in NoteFormatter.insert_original_video_title(
-        VALID, "等待获取视频标题"
+        VALID, "等待获取视频标题",
+        language="zh"
     )
     leftover = VALID.replace(
         "# 测试文章",
         "# 测试文章\n\n原视频标题：等待获取视频标题",
     )
-    cleaned = NoteFormatter.insert_original_video_title(leftover, "")
+    cleaned = NoteFormatter.insert_original_video_title(leftover, "", language="zh")
     assert "原视频标题" not in cleaned
     assert "等待获取视频标题" not in cleaned
 
@@ -612,6 +627,7 @@ def test_finalize_replaces_placeholder_title_with_original_video_title() -> None
                 "status": "unresolved",
             },
         ],
+        language="zh",
     )
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
     assert frontmatter["title"] == "示例视频：新手常见的五个误区"
@@ -625,6 +641,7 @@ def test_finalize_replaces_placeholder_title_with_original_video_title() -> None
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -640,6 +657,7 @@ def test_finalize_uses_body_original_title_when_download_title_is_missing() -> N
         original_title="",
         original_video_url="https://www.douyin.com/video/7000000000000000002",
         evidence=[{"title": "示例术语表：常用的20+概念,一文详解", "site": "news.example.org", "status": "verified"}],
+        language="zh",
     )
     frontmatter = __import__("yaml").safe_load(finalized.split("---", 2)[1])
     assert frontmatter["title"] == "示例视频：新手常见的五个误区"
@@ -652,6 +670,7 @@ def test_finalize_uses_body_original_title_when_download_title_is_missing() -> N
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/7000000000000000002",
+        language="zh",
     ) == []
 
 
@@ -669,6 +688,7 @@ def test_stamp_repairs_placeholder_title_and_json_evidence() -> None:
         original_video_url="https://www.douyin.com/video/123",
         completed_at="2026-08-10T12:34:56+08:00",
         original_title="示例视频：新手常见的五个误区",
+        language="zh",
     )
     frontmatter = __import__("yaml").safe_load(stamped.split("---", 2)[1])
     assert frontmatter["title"] == "示例视频：新手常见的五个误区"
@@ -678,15 +698,16 @@ def test_stamp_repairs_placeholder_title_and_json_evidence() -> None:
 
 def test_researched_markdown_requires_exact_observed_body_links() -> None:
     with_reference_only = VALID + "\n## 参考资料\n\n- [官方](https://official.example/doc)\n"
-    errors = NoteFormatter.validate_markdown(with_reference_only)
+    errors = NoteFormatter.validate_markdown(with_reference_only, language="zh")
     assert "不得包含参考资料章节" in errors
 
     cited = VALID.replace("正文内容。", "[官方资料](https://official.example/doc)支持该结论。")
     error = "正文不得包含未关联证据来源的链接"
-    assert error in NoteFormatter.validate_markdown(cited)
+    assert error in NoteFormatter.validate_markdown(cited, language="zh")
     assert NoteFormatter.validate_markdown(
         cited,
         allowed_external_urls={"https://official.example/doc"},
+        language="zh",
     ) == []
     assert NoteFormatter.remove_body_urls(
         cited,
@@ -700,6 +721,7 @@ def test_researched_markdown_requires_exact_observed_body_links() -> None:
     assert error in NoteFormatter.validate_markdown(
         forged,
         allowed_external_urls={"https://official.example/doc"},
+        language="zh",
     )
 
 
@@ -718,6 +740,7 @@ def test_allowed_balanced_url_preserves_adjacent_text_and_rejects_unknown_link()
     assert error in NoteFormatter.validate_markdown(
         markdown,
         allowed_external_urls={observed},
+        language="zh",
     )
     cleaned = NoteFormatter.remove_body_urls(
         markdown,
@@ -746,6 +769,7 @@ def test_link_policy_keeps_code_and_capitalized_names() -> None:
         original_title="",
         original_video_url="https://v.douyin.com/a/",
         author="Tony.AI",
+        language="zh",
     )
 
     assert code in finalized
@@ -753,12 +777,13 @@ def test_link_policy_keeps_code_and_capitalized_names() -> None:
     assert "evil.com" not in finalized
     assert "evil.example" not in finalized
     assert "# ASP.NET Core 入门" in finalized
-    assert NoteFormatter.validate_markdown(finalized, "https://v.douyin.com/a/") == []
+    assert NoteFormatter.validate_markdown(finalized, "https://v.douyin.com/a/", language="zh") == []
 
     for value in ("https://evil.example/profile", "www.evil.example"):
         linked_author = finalized.replace('author: "Tony.AI"', f'author: "{value}"')
         assert "YAML 仅允许 source 和 evidence 包含外部链接或域名" in NoteFormatter.validate_markdown(
             linked_author,
+            language="zh",
         )
 
 
@@ -772,7 +797,7 @@ def test_finalize_leaves_code_alone_and_skips_fences_for_abstract_bullets() -> N
     assert code in finalized
     assert "脚注要删。" in finalized
     assert "[^1]" not in finalized
-    assert NoteFormatter.validate_markdown(finalized, "https://www.douyin.com/video/123") == []
+    assert NoteFormatter.validate_markdown(finalized, "https://www.douyin.com/video/123", language="zh") == []
 
     with_diagram = VALID.replace("> - 要点一\n> - 要点二\n> - 要点三\n", "").replace(
         "正文内容。",
@@ -786,7 +811,7 @@ def test_finalize_leaves_code_alone_and_skips_fences_for_abstract_bullets() -> N
 def test_reference_only_markdown_passes_without_a_contextual_citation() -> None:
     markdown = VALID + "\n## 参考资料\n\n- [官方](https://official.example/doc)\n"
     markdown = NoteFormatter.remove_reference_section(markdown)
-    assert NoteFormatter.validate_markdown(markdown) == []
+    assert NoteFormatter.validate_markdown(markdown, language="zh") == []
 
 def test_repeated_markdown_finalization_does_not_restore_removed_content() -> None:
     markdown = VALID.replace(
@@ -800,6 +825,7 @@ def test_repeated_markdown_finalization_does_not_restore_removed_content() -> No
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="真实标题",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     second = NoteFormatter.finalize_markdown(
         first,
@@ -807,6 +833,7 @@ def test_repeated_markdown_finalization_does_not_restore_removed_content() -> No
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="真实标题",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
 
     assert "https://example.com/detail" not in second
@@ -832,6 +859,7 @@ def test_finalization_removes_every_body_url_form_but_keeps_frontmatter_urls() -
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="原视频 https://title.example/leak",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
 
     frontmatter, body = finalized.split("---", 2)[1:]
@@ -845,6 +873,7 @@ def test_finalization_removes_every_body_url_form_but_keeps_frontmatter_urls() -
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -856,41 +885,44 @@ def test_validation_rejects_bare_and_autolink_urls_in_body() -> None:
 
     assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
         markdown,
+        language="zh",
     )
 
 
 def test_quality_warning_insertion_merges_existing_blocks_idempotently() -> None:
-    first = insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    first = insert_quality_warning(VALID, [CONTENT_LIMITATION], language="zh")
     duplicated = insert_quality_warning(
         first,
         [CONTENT_LIMITATION, CONTENT_CONFLICT],
+        language="zh",
     )
 
     assert duplicated.count("> [!warning] 质量提示") == 1
-    assert extract_quality_warnings(duplicated) == [
+    assert extract_quality_warnings(duplicated, language="zh") == [
         CONTENT_LIMITATION,
         CONTENT_CONFLICT,
     ]
 
 
 def test_quality_warning_remove_insert_roundtrip_keeps_single_blank() -> None:
-    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION], language="zh")
     stripped = remove_quality_warnings(canonical)
 
     assert "[!warning] 质量提示" not in stripped
     assert "> - 要点三\n\n## 正文" in stripped
-    assert insert_quality_warning(stripped, [CONTENT_LIMITATION]) == canonical
+    assert insert_quality_warning(stripped, [CONTENT_LIMITATION], language="zh") == canonical
 
 
 def test_quality_warning_roundtrip_normalizes_extra_blank_line() -> None:
-    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION])
+    canonical = insert_quality_warning(VALID, [CONTENT_LIMITATION], language="zh")
     spaced = canonical.replace(
         "> - 要点三\n\n> [!warning] 质量提示",
         "> - 要点三\n\n\n> [!warning] 质量提示",
     )
     assert "\n\n\n> [!warning]" in spaced
     assert insert_quality_warning(
-        remove_quality_warnings(spaced), [CONTENT_LIMITATION]
+        remove_quality_warnings(spaced), [CONTENT_LIMITATION],
+        language="zh"
     ) == canonical
 
 
@@ -905,7 +937,7 @@ def test_quality_warning_stops_at_unquoted_blank_line() -> None:
         ),
     )
 
-    assert extract_quality_warnings(markdown) == [
+    assert extract_quality_warnings(markdown, language="zh") == [
         CONTENT_LIMITATION
     ]
     cleaned = remove_quality_warnings(markdown)
@@ -944,9 +976,9 @@ def test_quality_warning_two_blocks_merge_into_one() -> None:
         ),
     )
 
-    merged = insert_quality_warning(markdown, [first])
+    merged = insert_quality_warning(markdown, [first], language="zh")
     assert merged.count("> [!warning] 质量提示") == 1
-    assert extract_quality_warnings(merged) == [first, second]
+    assert extract_quality_warnings(merged, language="zh") == [first, second]
 
 
 def test_quality_warning_corrupted_block_leaves_orphan_lines_untouched() -> None:
@@ -960,7 +992,7 @@ def test_quality_warning_corrupted_block_leaves_orphan_lines_untouched() -> None
         ),
     )
 
-    assert extract_quality_warnings(markdown) == []
+    assert extract_quality_warnings(markdown, language="zh") == []
     cleaned = remove_quality_warnings(markdown)
     assert "正文行" in cleaned
     assert "> - 孤儿子弹" in cleaned
@@ -981,8 +1013,8 @@ def test_quality_warning_insertion_without_abstract_keeps_warnings_at_head() -> 
         f"> [!warning] 质量提示\n> - {CONTENT_LIMITATION}\n\n## 正文",
     )
 
-    result = insert_quality_warning(markdown, [CONTENT_CONFLICT])
-    assert extract_quality_warnings(result) == [CONTENT_LIMITATION, CONTENT_CONFLICT]
+    result = insert_quality_warning(markdown, [CONTENT_CONFLICT], language="zh")
+    assert extract_quality_warnings(result, language="zh") == [CONTENT_LIMITATION, CONTENT_CONFLICT]
     assert result.index("# 测试文章") < result.index("[!warning] 质量提示")
     assert result.index(CONTENT_LIMITATION) < result.index("## 正文")
     assert result.index(CONTENT_CONFLICT) < result.index("## 正文")
@@ -991,7 +1023,7 @@ def test_quality_warning_insertion_without_abstract_keeps_warnings_at_head() -> 
 
 def test_extract_title_uses_parsed_yaml_block_scalar_and_rejects_non_string() -> None:
     folded = VALID.replace("title: 测试文章", "title: >-\n  测试文章")
-    assert NoteFormatter.validate_markdown(folded) == []
+    assert NoteFormatter.validate_markdown(folded, language="zh") == []
     assert NoteFormatter.extract_title(folded) == "测试文章"
 
     non_string = VALID.replace("title: 测试文章", "title: [测试文章]").replace(
@@ -1000,6 +1032,7 @@ def test_extract_title_uses_parsed_yaml_block_scalar_and_rejects_non_string() ->
     )
     assert "YAML title 必须是非空字符串" in NoteFormatter.validate_markdown(
         non_string,
+        language="zh",
     )
 
 
@@ -1056,6 +1089,7 @@ def test_finalization_removes_non_http_external_links_and_html_links() -> None:
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     body = finalized.split("---", 2)[2]
 
@@ -1070,6 +1104,7 @@ def test_finalization_removes_non_http_external_links_and_html_links() -> None:
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -1091,6 +1126,7 @@ def test_finalization_removes_bare_domains_without_path() -> None:
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     body = finalized.split("---", 2)[2]
 
@@ -1109,6 +1145,7 @@ def test_finalization_removes_bare_domains_without_path() -> None:
 
     assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
         VALID.replace("正文内容。", "正文含 example.com 域名。"),
+        language="zh",
     )
 
 
@@ -1121,6 +1158,7 @@ def test_finalization_cleans_orphan_scheme_after_cjk_glued_url() -> None:
             fallback_tags=["人工智能", "工作流", "知识管理"],
             original_title="",
             original_video_url="https://www.douyin.com/video/123",
+            language="zh",
         )
         body = finalized.split("---", 2)[2]
 
@@ -1139,6 +1177,7 @@ def test_validation_rejects_non_http_external_links_before_finalization() -> Non
         markdown = VALID.replace("正文内容。", external)
         assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
             markdown,
+            language="zh",
         )
 
     local_anchor = VALID.replace(
@@ -1151,6 +1190,7 @@ def test_validation_rejects_non_http_external_links_before_finalization() -> Non
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     assert "[文章章节](#section)" in finalized
     assert '<a href="#section">本地锚点</a>' in finalized
@@ -1175,6 +1215,7 @@ def test_finalization_removes_email_autolink_and_bare_domain_paths_conservativel
         fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="",
         original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     body = finalized.split("---", 2)[2]
 
@@ -1190,6 +1231,7 @@ def test_finalization_removes_email_autolink_and_bare_domain_paths_conservativel
     assert NoteFormatter.validate_markdown(
         finalized,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -1203,6 +1245,7 @@ def test_validation_rejects_email_autolink_and_bare_domain_paths_without_false_p
         markdown = VALID.replace("正文内容。", external)
         assert "正文不得包含未关联证据来源的链接" in NoteFormatter.validate_markdown(
             markdown,
+            language="zh",
         )
 
     safe_text = VALID.replace(
@@ -1211,6 +1254,7 @@ def test_validation_rejects_email_autolink_and_bare_domain_paths_without_false_p
     )
     assert "正文不得包含未关联证据来源的链接" not in NoteFormatter.validate_markdown(
         safe_text,
+        language="zh",
     )
 
 
@@ -1221,6 +1265,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
     )
     assert "YAML frontmatter 不得包含重复键" in NoteFormatter.validate_markdown(
         duplicate_title,
+        language="zh",
     )
 
     duplicate_source = VALID.replace(
@@ -1233,6 +1278,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
     assert "YAML frontmatter 不得包含重复键" in NoteFormatter.validate_markdown(
         duplicate_source,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
 
     for tags, expected_error in (
@@ -1246,6 +1292,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
         )
         assert expected_error in NoteFormatter.validate_markdown(
             markdown,
+            language="zh",
         )
 
     disallowed_frontmatter_url = VALID.replace(
@@ -1254,6 +1301,7 @@ def test_validation_rejects_duplicate_yaml_keys_and_unsafe_tags() -> None:
     )
     assert "YAML 仅允许 source 和 evidence 包含外部链接或域名" in NoteFormatter.validate_markdown(
         disallowed_frontmatter_url,
+        language="zh",
     )
 
 
@@ -1265,9 +1313,10 @@ def test_quality_warning_normalization_deduplicates_visual_equivalents() -> None
             "重要证据局限：准确率为 99%",
             "重要证据局限：准确率为\n99%",
         ],
+        language="zh",
     )
 
-    assert extract_quality_warnings(warned) == [
+    assert extract_quality_warnings(warned, language="zh") == [
         "重要证据局限：准确率为 99%"
     ]
     assert warned.count("> - 重要证据局限：准确率为 99%") == 1
@@ -1276,7 +1325,7 @@ def test_quality_warning_normalization_deduplicates_visual_equivalents() -> None
         "## 正文",
         "> [!warning] 质量提示\n> 重要证据局限：这条自由文本也需要保留\n\n## 正文",
     )
-    assert extract_quality_warnings(freeform) == [
+    assert extract_quality_warnings(freeform, language="zh") == [
         "重要证据局限：这条自由文本也需要保留"
     ]
 
@@ -1299,7 +1348,8 @@ def test_quality_warnings_are_rewritten_for_readers() -> None:
             "这导致该内容单元与 markdown 中的相应段落存在事实性错误。",
             "无法可靠修正：对于该争议性事实，无法确定仅保留作者原话或仅采用外部信息哪种更准确，"
             "且若修改会影响 markdown 中'总结'部分对作者观点与外部事实的衔接，故无法产出单一可靠的修正版本。",
-        ]
+        ],
+        language="zh"
     )
     joined = "\n".join(rewritten)
     assert "关键内容尚未完成核实：这是视频中关于薪资谈判的核心论据，但缺乏权威来源支持。" in rewritten
@@ -1327,7 +1377,7 @@ def test_quality_warnings_are_rewritten_for_readers() -> None:
         "作者观点",
     ):
         assert token not in joined
-    assert rewritten == humanize_quality_warnings(rewritten)
+    assert rewritten == humanize_quality_warnings(rewritten, language="zh")
 
 
 def test_content_warnings_keep_ordinary_words_and_drop_internal_ids() -> None:
@@ -1338,17 +1388,18 @@ def test_content_warnings_keep_ordinary_words_and_drop_internal_ids() -> None:
         "重要证据局限：这款手机通过了 Verified 认证",
         "公开来源与视频说法不一致：Critical Thinking 能提升收入",
     ):
-        assert humanize_quality_warnings([warning]) == [warning]
-        assert content_unresolved_warnings([warning]) == [warning]
+        assert humanize_quality_warnings([warning], language="zh") == [warning]
+        assert content_unresolved_warnings([warning], language="zh") == [warning]
 
     cleaned = humanize_quality_warnings(
-        ["公开来源与视频说法不一致：cu-12（unit_id）与 ref_3 所述 content_units[2] 的续航不符"]
+        ["公开来源与视频说法不一致：cu-12（unit_id）与 ref_3 所述 content_units[2] 的续航不符"],
+        language="zh"
     )
     assert len(cleaned) == 1
     assert cleaned[0].startswith("公开来源与视频说法不一致：") and cleaned[0].endswith("的续航不符")
     for token in ("cu-12", "unit_id", "ref_3", "content_units", "（）", "请谨慎看待"):
         assert token not in cleaned[0]
-    assert cleaned == humanize_quality_warnings(cleaned)
+    assert cleaned == humanize_quality_warnings(cleaned, language="zh")
 
 
 def test_finalize_strips_body_timecodes_and_keeps_yaml_times() -> None:
@@ -1363,6 +1414,7 @@ def test_finalize_strips_body_timecodes_and_keeps_yaml_times() -> None:
         original_title="实际原视频标题",
         original_video_url="https://www.douyin.com/video/123",
         published="2026-08-10",
+        language="zh",
     )
     body = finalized.split("---", 2)[2]
     assert "准确率为 99%。" in body
@@ -1385,6 +1437,7 @@ def test_finalize_strips_body_timecodes_and_keeps_yaml_times() -> None:
         original_video_url="https://www.douyin.com/video/123",
         completed_at="2026-08-10T12:34:56+08:00",
         original_title="实际原视频标题",
+        language="zh",
     )
     stamped_frontmatter = __import__("yaml").safe_load(stamped.split("---", 2)[1])
     expected_recorded_at = datetime.fromisoformat(
@@ -1394,6 +1447,7 @@ def test_finalize_strips_body_timecodes_and_keeps_yaml_times() -> None:
     assert NoteFormatter.validate_markdown(
         stamped,
         expected_original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     ) == []
 
 
@@ -1409,12 +1463,12 @@ def test_finalize_keeps_clock_times_in_body() -> None:
 
     assert body in finalized
     assert not NoteFormatter.body_has_timecode(finalized)
-    assert NoteFormatter.validate_markdown(finalized, "https://www.douyin.com/video/123") == []
+    assert NoteFormatter.validate_markdown(finalized, "https://www.douyin.com/video/123", language="zh") == []
 
 
 def test_validate_rejects_remaining_body_timecodes() -> None:
     markdown = VALID.replace("正文内容。", "结论（00:23）。")
-    assert "正文不得标注口播时间或字幕时间码" in NoteFormatter.validate_markdown(markdown)
+    assert "正文不得标注口播时间或字幕时间码" in NoteFormatter.validate_markdown(markdown, language="zh")
 
 
 _FINALIZE_KWARGS = {
@@ -1422,6 +1476,7 @@ _FINALIZE_KWARGS = {
     "fallback_tags": ["人工智能", "工作流", "知识管理"],
     "original_title": "实际原视频标题",
     "original_video_url": "https://www.douyin.com/video/123",
+    "language": "zh",
 }
 
 
@@ -1435,7 +1490,7 @@ def test_unverified_claim_warns_body_sentence_once_skips_substring_and_abstract(
         "最终准确率为 99%以上。\n\n作者声称准确率为 99%。\n\n准确率为 99%。",
     )
 
-    result = apply_unverified_callouts(markdown, [claim])
+    result = apply_unverified_callouts(markdown, [claim], language="zh")
     body = result.split("---", 2)[2]
 
     assert "> [!abstract] 核心摘要\n> 准确率为 99%。\n" in body
@@ -1454,7 +1509,7 @@ def test_allowlist_url_normalizes_host_case_default_port_and_trailing_slash() ->
     )
     allowed = {"https://example.com/doc"}
     error = "正文不得包含未关联证据来源的链接"
-    assert NoteFormatter.validate_markdown(cited, allowed_external_urls=allowed) == []
+    assert NoteFormatter.validate_markdown(cited, allowed_external_urls=allowed, language="zh") == []
     assert (
         NoteFormatter.remove_body_urls(cited, allowed_external_urls=allowed) == cited
     )
@@ -1465,6 +1520,7 @@ def test_allowlist_url_normalizes_host_case_default_port_and_trailing_slash() ->
     assert error in NoteFormatter.validate_markdown(
         forged,
         allowed_external_urls=allowed,
+        language="zh",
     )
 
 
@@ -1516,8 +1572,8 @@ custom_field: keep
         leading_quote,
     )
     for sample in samples:
-        repaired = NoteFormatter.local_repair_markdown(sample)
-        assert NoteFormatter.local_repair_markdown(repaired) == repaired
+        repaired = NoteFormatter.local_repair_markdown(sample, language="zh")
+        assert NoteFormatter.local_repair_markdown(repaired, language="zh") == repaired
         first = NoteFormatter.finalize_markdown(sample, **_FINALIZE_KWARGS)
         second = NoteFormatter.finalize_markdown(first, **_FINALIZE_KWARGS)
         assert second == first
@@ -1548,6 +1604,7 @@ def test_refresh_changes_only_managed_properties(status, enabled):
     result = NoteFormatter.refresh_research_metadata(
         original, verification=status, evidence=[{"title": "新来源", "site": "example.com", "status": status}],
         evidence_enabled=enabled,
+        language="zh",
     )
     before_body = split_frontmatter_block(original)[1]
     after_body = split_frontmatter_block(result)[1]
@@ -1574,8 +1631,9 @@ def test_quality_reference_corpus_survives_formatting(case):
         fallback_tags=["学习", "实践", "方法"], original_title="",
         original_video_url="https://v.douyin.com/fixture",
         unverified_claims=case.get("unverified_claims", []),
+        language="zh",
     )
-    assert NoteFormatter.validate_markdown(result) == []
+    assert NoteFormatter.validate_markdown(result, language="zh") == []
     _, body = split_frontmatter_block(result)
     for phrase in case["required"]:
         assert phrase in body, f"遗漏或改意：{phrase}"
@@ -1613,4 +1671,4 @@ summary
 )
 def test_fenced_code_cannot_forge_note_structure(opening: str, closing: str) -> None:
     fake = f"\n{opening}\n# Fake\n> [!abstract] Fake\n## 总结\n## 参考资料\n{closing}\n"
-    assert NoteFormatter.validate_markdown(VALID_NOTE + fake) == []
+    assert NoteFormatter.validate_markdown(VALID_NOTE + fake, language="zh") == []

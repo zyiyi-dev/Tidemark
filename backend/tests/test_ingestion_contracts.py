@@ -607,7 +607,7 @@ async def test_deleted_quality_warning_does_not_return_when_old_draft_is_committ
 
     saved = manager.writer.target.read_text(encoding="utf-8")
     assert _DRAFT_CONTENT_WARNING not in saved
-    assert extract_quality_warnings(saved) == []
+    assert extract_quality_warnings(saved, language="zh") == []
     assert committed["details"]["unresolved"] == []
 
 

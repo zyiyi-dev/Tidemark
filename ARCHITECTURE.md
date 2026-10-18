@@ -59,7 +59,7 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 
 ## 笔记语言
 
-App 把「跟随界面」解析成 `zh` 或 `en` 后才交给 worker（启动配置 `note_language`，运行中 `POST /api/settings/note-language`；跟随界面时界面语言一改就重发）。worker 在任务创建时把它快照进 `details.note_language`，之后的每一步（整理、重试、继续检索、重新核实草稿、写入时盖章）都读任务里的值，读不到就是 bug，不在读取处补默认值；旧任务由数据库第 4 → 5 步统一标成 `zh`。系统写进笔记的固定文字集中在 `note_language.py`：每种语言一份 `NoteWording`（Callout 标题与提示句、总结标题、原视频标题前缀、质量提示、YAML 的内容类型与 evidence 状态等），YAML 键名不分语言。识别宽、输出严：结构识别两种语言的写法都认，所以定稿可重复跑且结果不变；输出与校验只用任务语言的写法（总结标题必须是该语言的）。规则仍只有一份：`note_policy.md` 和各阶段提示词用中文写，提示词里加一句成品语言并把固定写法换成该语言的；分析阶段 `content_units` 保留字幕原文，不翻译。
+App 把「跟随界面」解析成 `zh` 或 `en` 后才交给 worker（启动配置 `note_language`，运行中 `POST /api/settings/note-language`；跟随界面时界面语言一改就重发）。worker 在任务创建时把它快照进 `details.note_language`，之后的每一步（整理、重试、继续检索、重新核实草稿、写入时盖章）都读任务里的值，读不到就是 bug，不在读取处补默认值；往下的函数一律必须显式传入笔记语言（参数没有默认值，`test_note_language.py` 有守卫测试），worker 启动时缺 `TIDEMARK_NOTE_LANGUAGE` 也直接失败；旧任务由数据库第 4 → 5 步统一标成 `zh`。系统写进笔记的固定文字集中在 `note_language.py`：每种语言一份 `NoteWording`（Callout 标题与提示句、总结标题、原视频标题前缀、质量提示、YAML 的内容类型与 evidence 状态等），YAML 键名不分语言。识别宽、输出严：结构识别两种语言的写法都认，所以定稿可重复跑且结果不变；输出与校验只用任务语言的写法（总结标题必须是该语言的）。规则仍只有一份：`note_policy.md` 和各阶段提示词用中文写，提示词里加一句成品语言并把固定写法换成该语言的；分析阶段 `content_units` 保留字幕原文，不翻译。
 
 ## 视频理解
 

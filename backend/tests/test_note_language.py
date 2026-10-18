@@ -1,5 +1,6 @@
 """English notes: the words the system writes follow the job's note language."""
 
+import ast
 import asyncio
 import io
 import os
@@ -78,6 +79,37 @@ def _finalize(markdown: str = ENGLISH_RENDER, **fields) -> str:
     return NoteFormatter.finalize_markdown(markdown, **options)
 
 
+# Parameters named `language` that mean the spoken language of the audio, not the note's.
+_SPOKEN_LANGUAGE_PARAMETERS = {("dashscope_client.py", "transcribe"), ("dashscope_client.py", "_build_asr_payload")}
+
+
+def test_no_function_falls_back_to_a_note_language() -> None:
+    """The note language is fixed at the job snapshot and the launch config, then passed down.
+
+    A default anywhere below would let a call that forgets it write an English job in Chinese.
+    """
+    defaulted = []
+    for path in sorted((Path(__file__).resolve().parents[1] / "app").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            positional = [*node.args.posonlyargs, *node.args.args]
+            with_defaults = [arg.arg for arg in positional[len(positional) - len(node.args.defaults):]]
+            with_defaults += [
+                arg.arg for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if default is not None
+            ]
+            for name in with_defaults:
+                if name in {"language", "note_language"} and (path.name, node.name) not in _SPOKEN_LANGUAGE_PARAMETERS:
+                    defaulted.append(f"{path.name}:{node.lineno} {node.name}({name})")
+    assert defaulted == []
+
+
+def test_worker_without_a_note_language_does_not_start(monkeypatch) -> None:
+    monkeypatch.delenv("TIDEMARK_NOTE_LANGUAGE", raising=False)
+    with pytest.raises(ValueError, match="zh 或 en"):
+        _note_language_from_environment()
+
+
 def test_unknown_note_language_is_rejected() -> None:
     with pytest.raises(ValueError):
         wording("fr")
@@ -103,11 +135,11 @@ def test_english_evidence_labels_cover_every_status() -> None:
         {"title": "A", "site": "a.example", "status": "unresolved"},
         {"title": "B", "site": "b.example", "status": "conflicted"},
     ]
-    assert NoteFormatter.format_evidence_lines(items, "en") == [
+    assert NoteFormatter.format_evidence_lines(items, language="en") == [
         "A (a.example, no supporting source found)",
         "B (b.example, conflicts with sources)",
     ]
-    assert NoteFormatter.format_evidence_lines(items, "zh") == ["A（a.example，未找到依据）", "B（b.example，来源不符）"]
+    assert NoteFormatter.format_evidence_lines(items, language="zh") == ["A（a.example，未找到依据）", "B（b.example，来源不符）"]
 
 
 def test_english_note_needs_the_english_summary_heading() -> None:
@@ -121,8 +153,8 @@ def test_english_note_needs_the_english_summary_heading() -> None:
 
 
 def test_untitled_english_note_gets_an_english_title() -> None:
-    assert NoteFormatter.fallback_note_title("en") == "Untitled video note"
-    assert NoteFormatter.fallback_note_title("zh") == "未命名视频笔记"
+    assert NoteFormatter.fallback_note_title(language="en") == "Untitled video note"
+    assert NoteFormatter.fallback_note_title(language="zh") == "未命名视频笔记"
 
 
 def test_prompts_state_the_language_and_use_its_fixed_words() -> None:
@@ -136,7 +168,7 @@ def test_prompts_state_the_language_and_use_its_fixed_words() -> None:
     assert ENGLISH.tag_rule in analysis
     review = review_system_prompt("规则", language="en")
     assert "Original video title:" in review and "[!warning] Unverified" in review
-    assert "全文用中文写" in render_system_prompt("规则") and "`## 总结`" in render_system_prompt("规则")
+    assert "全文用中文写" in render_system_prompt("规则", language="zh") and "`## 总结`" in render_system_prompt("规则", language="zh")
 
 
 def test_english_quality_warning_uses_english_words_and_is_idempotent() -> None:
@@ -154,30 +186,30 @@ def _with_body(sentence: str) -> str:
 
 def test_english_unverified_mark_becomes_an_english_warning() -> None:
     claim = "The method is 99% accurate."
-    once = apply_unverified_callouts(_with_body(f"The method is 99% accurate (unverified 1)."), [claim], "en")
+    once = apply_unverified_callouts(_with_body(f"The method is 99% accurate (unverified 1)."), [claim], language="en")
     assert "(unverified" not in once
     assert f"> [!warning] {ENGLISH.unverified_title}" in once and ENGLISH.unverified_single_suffix.strip() in once
     assert not any(token in once for token in CHINESE_FIXED)
-    assert apply_unverified_callouts(once, [claim], "en") == once
+    assert apply_unverified_callouts(once, [claim], language="en") == once
 
 
 def test_cross_language_mark_names_the_claim_and_quotes_it() -> None:
     claim = "这项技术的准确率为 99%"
-    once = apply_unverified_callouts(_with_body("This technique is 99% accurate (unverified 1)."), [claim], "en")
+    once = apply_unverified_callouts(_with_body("This technique is 99% accurate (unverified 1)."), [claim], language="en")
     assert f"> [!warning] {ENGLISH.unverified_title}" in once
     assert ENGLISH.unverified_original.format(claim=claim) in once
     assert "This technique is 99% accurate" in once and "(unverified" not in once
-    assert apply_unverified_callouts(once, [claim], "en") == once
+    assert apply_unverified_callouts(once, [claim], language="en") == once
 
 
 def test_cross_language_mark_without_the_claims_numbers_is_dropped() -> None:
     claim = "这项技术的准确率为 99%"
-    once = apply_unverified_callouts(_with_body("This technique works well (unverified 1)."), [claim], "en")
+    once = apply_unverified_callouts(_with_body("This technique works well (unverified 1)."), [claim], language="en")
     assert "(unverified" not in once
     # The claim is still warned about, in the leftover list before the summary.
     assert ENGLISH.unverified_leftover_intro in once and claim in once
     assert once.index(ENGLISH.unverified_leftover_intro) < once.index("## Summary")
-    assert apply_unverified_callouts(once, [claim], "en") == once
+    assert apply_unverified_callouts(once, [claim], language="en") == once
 
 
 def test_chinese_wording_is_unchanged() -> None:
@@ -275,7 +307,7 @@ def test_bootstrap_exports_a_valid_note_language(monkeypatch, tmp_path: Path) ->
 
 
 def test_environment_note_language_is_validated(monkeypatch) -> None:
-    monkeypatch.delenv("TIDEMARK_NOTE_LANGUAGE", raising=False)
+    monkeypatch.setenv("TIDEMARK_NOTE_LANGUAGE", "zh")
     assert _note_language_from_environment() == "zh"
     monkeypatch.setenv("TIDEMARK_NOTE_LANGUAGE", "en")
     assert _note_language_from_environment() == "en"

@@ -478,7 +478,7 @@ async def test_acknowledge_warnings_records_review_without_touching_any_note(tmp
     warning = "公开来源与视频说法不一致：这项事实"
     markdown = "# 标题\n\n> [!abstract] 核心摘要\n> 结论\n> - 一\n\n## 正文\n\n其余内容保持不变。\n"
     if warned:
-        markdown = insert_quality_warning(markdown, [warning])
+        markdown = insert_quality_warning(markdown, [warning], language="zh")
     note = vault / "待归类" / "测试.md"
     note.write_text(markdown, encoding="utf-8")
     neighbor = vault / "待归类" / "旁注.md"

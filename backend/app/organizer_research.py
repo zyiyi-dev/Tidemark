@@ -91,7 +91,7 @@ _STOPPED_BY_USER = "用户停止检索并生成草稿"
 _STOPPED_IN_FLIGHT = "用户停止检索；有未确认的进行中请求，已用现有材料生成草稿"
 
 
-def planner_system_prompt(policy: str, language: str = "zh") -> str:
+def planner_system_prompt(policy: str, *, language: str) -> str:
     name = wording(language).prompt_name
     return (
         "你是视频字幕整理工作台的核实员：用搜索和读页查证视频里的说法，给每个疑点下结论。"
@@ -167,7 +167,7 @@ async def research_evidence(
     initial_evidence: list[Evidence] | None = None,
     checkpoint: ResearchCheckpoint | None = None,
     control: ResearchControl | None = None,
-    note_language: str = "zh",
+    note_language: str,
 ) -> ResearchOutcome:
     session = _ResearchSession(
         analysis,
@@ -220,7 +220,7 @@ class _ResearchSession:
         control: ResearchControl | None,
     ) -> None:
         self.analysis = analysis
-        self.system_prompt = planner_system_prompt(note_policy, note_language)
+        self.system_prompt = planner_system_prompt(note_policy, language=note_language)
         self.client = client
         self.fetcher = fetcher
         self.progress = progress

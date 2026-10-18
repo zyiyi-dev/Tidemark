@@ -62,7 +62,8 @@ def _video_understanding_enabled_from_environment() -> bool:
 
 
 def _note_language_from_environment() -> str:
-    language = os.environ.get("TIDEMARK_NOTE_LANGUAGE", "zh").strip() or "zh"
+    """run.py sets it from the App's launch config; there is no fallback language."""
+    language = os.environ.get("TIDEMARK_NOTE_LANGUAGE", "").strip()
     if language not in NOTE_LANGUAGES:
         raise ValueError("TIDEMARK_NOTE_LANGUAGE 必须是 zh 或 en")
     return language
@@ -89,7 +90,7 @@ class NoteOutputPreferences:
     a job is created, so a job keeps the language it was submitted with.
     """
 
-    def __init__(self, evidence_enabled: bool = True, language: str = "zh") -> None:
+    def __init__(self, evidence_enabled: bool = True, *, language: str) -> None:
         self._evidence_enabled = bool(evidence_enabled)
         self._language = self._validated_language(language)
 
@@ -232,7 +233,7 @@ class Settings:
 
 
 settings = Settings()
-note_output = NoteOutputPreferences(settings.note_evidence_enabled, settings.note_language)
+note_output = NoteOutputPreferences(settings.note_evidence_enabled, language=settings.note_language)
 processing = ProcessingPreferences(settings.asr_engine, settings.video_understanding_enabled)
 
 # Output budgets are estimates, not live-model measurements. A 60-minute Chinese

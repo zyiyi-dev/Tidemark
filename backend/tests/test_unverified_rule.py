@@ -41,6 +41,7 @@ FINALIZE = {
     "fallback_tags": ["人工智能", "工作流", "知识管理"],
     "original_title": "",
     "original_video_url": "https://v.douyin.com/a/",
+    "language": "zh",
 }
 
 
@@ -161,7 +162,7 @@ def test_contradicted_claim_is_marked_and_must_not_be_asserted() -> None:
 
 def test_model_marks_outside_the_list_are_dropped_without_a_warning() -> None:
     markdown = NOTE.replace("{body}", "我每天吃 5 个鸡蛋（未核实）。一般人每天需要 60 克蛋白质（未核实）。")
-    result = apply_unverified_callouts(markdown, [])
+    result = apply_unverified_callouts(markdown, [], language="zh")
     assert result == NOTE.replace("{body}", "我每天吃 5 个鸡蛋。一般人每天需要 60 克蛋白质。")
     finalized = NoteFormatter.finalize_markdown(markdown, unverified_claims=[], **FINALIZE)
     assert "未核实" not in finalized
@@ -179,11 +180,11 @@ def test_listed_claims_get_one_stable_warning() -> None:
 
 def test_writer_prompts_only_mark_the_system_list() -> None:
     policy = settings.note_policy_path.read_text(encoding="utf-8")
-    system = render_system_prompt(policy)
+    system = render_system_prompt(policy, language="zh")
     assert "写成作者的说法，不当确定事实" in system
     assert "其它句子一律不写 `（未核实）`" in system
     # Self-reported numbers are personal accounts, so analysis never sends them to research.
-    analysis = analysis_system_prompt(policy)
+    analysis = analysis_system_prompt(policy, language="zh")
     for example in ("我每天吃 5 个鸡蛋", "我月入三万"):
         assert example in analysis
 
@@ -191,9 +192,9 @@ def test_writer_prompts_only_mark_the_system_list() -> None:
 def test_inconclusive_evidence_raises_no_quality_warning_and_no_unverified_label() -> None:
     analysis = _analysis("这项技术的准确率为 99%")
     inconclusive = [_evidence("unresolved", "证据不足以支持该说法")]
-    assert TranscriptOrganizer._content_unresolved_from_evidence(analysis, inconclusive) == []
-    assert TranscriptOrganizer._content_unresolved_from_evidence(analysis, [_evidence("conflicted")]) == [
+    assert TranscriptOrganizer._content_unresolved_from_evidence(analysis, inconclusive, language="zh") == []
+    assert TranscriptOrganizer._content_unresolved_from_evidence(analysis, [_evidence("conflicted")], language="zh") == [
         "公开来源与视频说法不一致：部分说法与查到的来源不符，见正文“未核实”提示"
     ]
-    lines = NoteFormatter.format_evidence_lines([{"title": "某文章", "site": "a.example", "status": "unresolved"}])
+    lines = NoteFormatter.format_evidence_lines([{"title": "某文章", "site": "a.example", "status": "unresolved"}], language="zh")
     assert lines and all("未核实" not in line for line in lines)

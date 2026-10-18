@@ -35,6 +35,7 @@ def test_marks_in_one_paragraph_merge_into_a_list_callout() -> None:
     result = apply_unverified_callouts(
         note("作者说**速度**提升 3 倍（未核实）。[官方文档](https://a.example)称免费（未核实）。\n第二行。"),
         ["作者说速度提升 3 倍", "官方文档称免费"],
+        language="zh",
     )
     assert result.count("[!warning] 未核实") == 1
     assert (
@@ -54,6 +55,7 @@ def test_claim_equal_to_title_is_warned_in_the_body_and_refinalize_is_stable() -
         "fallback_tags": ["人工智能", "工作流", "知识管理"],
         "original_video_url": "https://v.douyin.com/a/",
         "unverified_claims": [title],
+        "language": "zh",
     }
     for original_title in ("每天喝八杯水会伤肾吗", title):
         first = NoteFormatter.finalize_markdown(markdown, original_title=original_title, **kwargs)
@@ -64,14 +66,15 @@ def test_claim_equal_to_title_is_warned_in_the_body_and_refinalize_is_stable() -
 
 def test_abstract_mark_is_removed_without_a_callout() -> None:
     markdown = note("正文内容。").replace("> 一句话结论。", "> 准确率为 99%（未核实）。")
-    result = apply_unverified_callouts(markdown, [])
+    result = apply_unverified_callouts(markdown, [], language="zh")
     assert "> 准确率为 99%。\n" in result
     assert "[!warning] 未核实" not in result
 
 
 def test_mark_in_other_callout_puts_warning_after_that_callout() -> None:
     result = apply_unverified_callouts(
-        note("> [!tip] 补充\n> 这类工具通常免费（未核实）。\n\n正文。"), ["这类工具通常免费"]
+        note("> [!tip] 补充\n> 这类工具通常免费（未核实）。\n\n正文。"), ["这类工具通常免费"],
+        language="zh"
     )
     assert (
         "> [!tip] 补充\n> 这类工具通常免费。\n\n"
@@ -81,40 +84,40 @@ def test_mark_in_other_callout_puts_warning_after_that_callout() -> None:
 
 def test_list_and_table_marks_warn_after_the_whole_block() -> None:
     body = "- 第一步（未核实）\n- 第二步\n\n| 项目 | 价格 |\n|---|---|\n| 会员 | 30 元（未核实） |\n| 其它 | 免费 |"
-    result = apply_unverified_callouts(note(body), ["第一步", "会员 30 元"])
+    result = apply_unverified_callouts(note(body), ["第一步", "会员 30 元"], language="zh")
     assert f"- 第一步\n- 第二步\n\n> [!warning] 未核实\n> “第一步”{SUFFIX}\n\n| 项目" in result
     assert f"| 其它 | 免费 |\n\n> [!warning] 未核实\n> “会员，30 元”{SUFFIX}\n\n## 总结" in result
 
 
 def test_long_sentence_is_truncated_with_ellipsis() -> None:
     sentence = "这" * 100
-    result = apply_unverified_callouts(note(f"{sentence}（未核实）。"), [sentence])
+    result = apply_unverified_callouts(note(f"{sentence}（未核实）。"), [sentence], language="zh")
     assert f"> “{'这' * 80}…”{SUFFIX}" in result
 
 
 def test_mark_in_code_fence_stays() -> None:
     body = "```text\n示例（未核实）\n```"
-    assert apply_unverified_callouts(note(body), []) == note(body)
+    assert apply_unverified_callouts(note(body), [], language="zh") == note(body)
 
 
 def test_unmatched_claim_goes_to_one_callout_before_summary() -> None:
     claims = ["视频里说这个方法三天就能见效", "作者提到 2024 年用户增长两倍"]
-    once = apply_unverified_callouts(note("正文内容。"), claims)
+    once = apply_unverified_callouts(note("正文内容。"), claims, language="zh")
     assert (
         "正文内容。\n\n> [!warning] 未核实\n"
         "> 视频中还有以下说法与查到的来源不符，引用或照做前请自行核对：\n"
         "> - 视频里说这个方法三天就能见效\n"
         "> - 作者提到 2024 年用户增长两倍\n\n## 总结"
     ) in once
-    assert apply_unverified_callouts(once, claims) == once
-    extended = apply_unverified_callouts(once, [*claims, "另一个完全不同的说法需要核对"])
+    assert apply_unverified_callouts(once, claims, language="zh") == once
+    extended = apply_unverified_callouts(once, [*claims, "另一个完全不同的说法需要核对"], language="zh")
     assert extended.count("[!warning] 未核实") == 1
     assert "> - 另一个完全不同的说法需要核对\n\n## 总结" in extended
 
 
 def test_paraphrased_claim_is_covered_by_marked_sentence() -> None:
     body = "这项技术准确率高达 99%（未核实）。"
-    result = apply_unverified_callouts(note(body), ["作者声称这项技术的准确率为 99%"])
+    result = apply_unverified_callouts(note(body), ["作者声称这项技术的准确率为 99%"], language="zh")
     assert result.count("[!warning] 未核实") == 1
     assert "视频中还有" not in result
 
@@ -137,17 +140,17 @@ def test_coverage_keeps_subject_and_polarity() -> None:
 def test_personal_or_opposite_sentence_is_not_warned_for_a_listed_claim() -> None:
     claim = "这项技术的准确率为 99%"
     personal = "我在测试中测得这项技术的准确率为 99%"
-    result = apply_unverified_callouts(note(f"{personal}（未核实）。"), [claim])
+    result = apply_unverified_callouts(note(f"{personal}（未核实）。"), [claim], language="zh")
     assert f"{personal}。" in result
     assert f"“{personal}”" not in result
     assert f"> - {claim}\n" in result or f"“{claim}”" in result
     assert result.count("[!warning] 未核实") == 1
-    assert apply_unverified_callouts(result, [claim]) == result
+    assert apply_unverified_callouts(result, [claim], language="zh") == result
 
     listed = "该产品适合所有儿童长期使用"
     opposite = "我不认为该产品适合所有儿童长期使用"
     written = note(f"{opposite}。\n\n> [!warning] 未核实\n> “{opposite}”{SUFFIX}")
-    result = apply_unverified_callouts(written, [listed])
+    result = apply_unverified_callouts(written, [listed], language="zh")
     assert f"“{opposite}”" not in result
     assert f"> - {listed}\n" in result
 
@@ -161,11 +164,11 @@ def test_personal_or_opposite_sentence_is_not_warned_for_a_listed_claim() -> Non
     ],
 )
 def test_opposite_marked_sentence_is_not_warned_for_a_listed_claim(claim: str, opposite: str) -> None:
-    result = apply_unverified_callouts(note(f"{opposite}（未核实）。"), [claim])
+    result = apply_unverified_callouts(note(f"{opposite}（未核实）。"), [claim], language="zh")
     assert f"“{opposite}”" not in result
     assert f"{opposite}。" in result
     assert f"“{claim}”" in result or f"> - {claim}\n" in result
-    assert apply_unverified_callouts(result, [claim]) == result
+    assert apply_unverified_callouts(result, [claim], language="zh") == result
 
 
 def test_double_negation_keeps_the_listed_stance() -> None:
@@ -184,10 +187,10 @@ def test_double_negation_keeps_the_listed_stance() -> None:
 def test_truncated_unlisted_callout_item_is_dropped(item: str) -> None:
     claim = "这款设备具有防水功能"
     written = note(f"说明。\n\n> [!warning] 未核实\n> - {item}\n> - 另一条也写在这里")
-    result = apply_unverified_callouts(written, [claim])
+    result = apply_unverified_callouts(written, [claim], language="zh")
     assert item not in result
     assert f"“{claim}”" in result or f"> - {claim}\n" in result
-    assert apply_unverified_callouts(result, [claim]) == result
+    assert apply_unverified_callouts(result, [claim], language="zh") == result
 
 
 @pytest.mark.parametrize(
@@ -195,15 +198,15 @@ def test_truncated_unlisted_callout_item_is_dropped(item: str) -> None:
     ["这" * 78 + "不行了啊啊啊", "这" * 78 + "12345 个", "我" * 100],
 )
 def test_system_truncated_item_survives_refinalize(claim: str) -> None:
-    once = apply_unverified_callouts(note("正文内容。"), [claim, "另一个完全不同的说法需要核对"])
+    once = apply_unverified_callouts(note("正文内容。"), [claim, "另一个完全不同的说法需要核对"], language="zh")
     assert "…\n" in once
-    assert apply_unverified_callouts(once, [claim, "另一个完全不同的说法需要核对"]) == once
+    assert apply_unverified_callouts(once, [claim, "另一个完全不同的说法需要核对"], language="zh") == once
 
 
 def test_new_mark_merges_into_following_callout_on_refinalize() -> None:
     claims = ["甲说法成立", "乙说法也成立"]
-    once = apply_unverified_callouts(note("甲说法成立（未核实）。"), claims[:1])
-    again = apply_unverified_callouts(once.replace("甲说法成立。", "甲说法成立。乙说法也成立（未核实）。"), claims)
+    once = apply_unverified_callouts(note("甲说法成立（未核实）。"), claims[:1], language="zh")
+    again = apply_unverified_callouts(once.replace("甲说法成立。", "甲说法成立。乙说法也成立（未核实）。"), claims, language="zh")
     assert again.count("[!warning] 未核实") == 1
     assert "> - 甲说法成立\n> - 乙说法也成立\n" in again
 
@@ -214,13 +217,14 @@ def test_finalize_is_idempotent_and_valid_with_callouts() -> None:
         "fallback_tags": ["人工智能", "工作流", "知识管理"],
         "original_title": "",
         "original_video_url": "https://v.douyin.com/a/",
+        "language": "zh",
     }
     markdown = note("甲说法成立（未核实）。\n\n乙段落有原句这个方法三天就能见效。")
     claims = ["甲说法成立", "这个方法三天就能见效", "从未出现在正文里的说法"]
     first = NoteFormatter.finalize_markdown(markdown, unverified_claims=claims, **kwargs)
     assert NoteFormatter.finalize_markdown(first, unverified_claims=claims, **kwargs) == first
     assert first.count("[!warning] 未核实") == 3
-    assert NoteFormatter.validate_markdown(first) == []
+    assert NoteFormatter.validate_markdown(first, language="zh") == []
 
 
 # --- Callout and Mermaid limits ----------------------------------------------------------------
@@ -234,14 +238,14 @@ def test_four_supplements_and_two_other_callouts_pass() -> None:
     body = tips(4) + "\n\n> [!note] 注意\n> 一。\n\n> [!info] 背景\n> 二。\n\n" + (
         f"> [!warning] 未核实\n> “某句”{SUFFIX}"
     )
-    assert NoteFormatter.validate_markdown(note(body)) == []
+    assert NoteFormatter.validate_markdown(note(body), language="zh") == []
 
 
 def test_fifth_supplement_and_third_other_callout_fail() -> None:
-    errors = NoteFormatter.validate_markdown(note(tips(5)))
+    errors = NoteFormatter.validate_markdown(note(tips(5)), language="zh")
     assert "补充 Callout 最多四个" in errors
     others = "\n\n".join(f"> [!note] 注意{index}\n> 内容。" for index in range(3))
-    assert "非摘要 Callout 最多两个" in NoteFormatter.validate_markdown(note(others))
+    assert "非摘要 Callout 最多两个" in NoteFormatter.validate_markdown(note(others), language="zh")
 
 
 def test_extra_supplements_are_downgraded_instead_of_failing() -> None:
@@ -250,7 +254,7 @@ def test_extra_supplements_are_downgraded_instead_of_failing() -> None:
     assert limited.count("> [!tip] 补充") == 4
     assert limited.count("> **补充**") == 1
     assert "> **注意2**" in limited
-    assert NoteFormatter.validate_markdown(limited) == []
+    assert NoteFormatter.validate_markdown(limited, language="zh") == []
 
 
 def mermaid(content: str) -> str:
@@ -265,12 +269,12 @@ def test_three_valid_mermaid_diagrams_pass() -> None:
             mermaid("mindmap\n  root((主题))\n    分支"),
         ]
     )
-    assert NoteFormatter.validate_markdown(note(body)) == []
+    assert NoteFormatter.validate_markdown(note(body), language="zh") == []
 
 
 def test_fourth_mermaid_diagram_fails() -> None:
     body = "\n\n".join(mermaid("graph LR\n  A --> B") for _ in range(4))
-    assert "Mermaid 最多三张" in NoteFormatter.validate_markdown(note(body))
+    assert "Mermaid 最多三张" in NoteFormatter.validate_markdown(note(body), language="zh")
 
 
 @pytest.mark.parametrize(
@@ -306,10 +310,11 @@ def test_rich_article_keeps_tables_diagrams_and_supplements_across_refinalize() 
         "original_title": "",
         "original_video_url": "https://v.douyin.com/fixture",
         "unverified_claims": case["unverified_claims"],
+        "language": "zh",
     }
     first = NoteFormatter.finalize_markdown(case["reference_markdown"], **kwargs)
     assert NoteFormatter.finalize_markdown(first, **kwargs) == first
     assert first.count("[!warning] 未核实") == 1
-    assert NoteFormatter.validate_markdown(first) == []
+    assert NoteFormatter.validate_markdown(first, language="zh") == []
     for phrase in case["required"]:
         assert phrase in first

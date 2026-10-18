@@ -23,6 +23,8 @@ def _ensure_isolated_test_env() -> None:
     elif not os.environ.get("TIDEMARK_TEST_ROOT", "").strip():
         raise RuntimeError("测试模式缺少 TIDEMARK_TEST_ROOT")
     os.environ.setdefault("TIDEMARK_DISABLE_NETWORK", "1")
+    # The App always sends a note language; tests stand in for it with Chinese.
+    os.environ.setdefault("TIDEMARK_NOTE_LANGUAGE", "zh")
     install_test_network_guard()
 
 

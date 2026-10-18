@@ -136,31 +136,31 @@ def _jargon(language: str) -> re.Pattern[str]:
     return _PIPELINE_JARGON if language == "zh" else _INTERNAL_IDS
 
 
-def _has_pipeline_talk(text: str, language: str = "zh") -> bool:
+def _has_pipeline_talk(text: str, *, language: str) -> bool:
     return bool(_jargon(language).search(text) or "复核模型" in text)
 
 
-def _clean_extracted_claim(text: str, language: str = "zh") -> str:
+def _clean_extracted_claim(text: str, *, language: str) -> str:
     quote_chars = r"[‘'「\"“”’」]" if language == "zh" else r"[\"“”]"
     cleaned = re.sub(quote_chars + "{2,}", "、" if language == "zh" else ", ", str(text))
     cleaned = re.sub(quote_chars, "", cleaned)
     cleaned = _jargon(language).sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ：:，,。.;；")
-    if len(cleaned) < 2 or cleaned in _SECTION_LABELS or _has_pipeline_talk(cleaned, language):
+    if len(cleaned) < 2 or cleaned in _SECTION_LABELS or _has_pipeline_talk(cleaned, language=language):
         return ""
     return cleaned
 
 
-def _extract_reader_claim(text: str, language: str = "zh") -> str:
+def _extract_reader_claim(text: str, *, language: str) -> str:
     asserted = _ASSERTED_CLAIM.search(text)
     if asserted:
-        claim = _clean_extracted_claim(asserted.group(1), language)
+        claim = _clean_extracted_claim(asserted.group(1), language=language)
         if claim:
             return claim
     quoted = (
         r"[‘'「\"“]([^'’」\"”]{2,160})[’'」\"”]" if language == "zh" else r"[\"“]([^\"”]{2,160})[\"”]"
     )
-    quotes = [_clean_extracted_claim(item, language) for item in re.findall(quoted, text)]
+    quotes = [_clean_extracted_claim(item, language=language) for item in re.findall(quoted, text)]
     quotes = [item for item in quotes if item]
     if quotes:
         return max(quotes, key=len)
@@ -170,17 +170,17 @@ def _extract_reader_claim(text: str, language: str = "zh") -> str:
         re.IGNORECASE,
     )
     if parenthetical:
-        claim = _clean_extracted_claim(parenthetical.group(1), language)
+        claim = _clean_extracted_claim(parenthetical.group(1), language=language)
         if claim:
             return claim
     cleaned = _jargon(language).sub(" ", text)
     cleaned = re.sub(r"[（(][^）)]{0,24}[）)]", " ", cleaned)
-    return _clean_extracted_claim(cleaned, language) if len(cleaned) >= 8 else ""
+    return _clean_extracted_claim(cleaned, language=language) if len(cleaned) >= 8 else ""
 
 
 def _rewrite_pipeline_talk(text: str, words: NoteWording) -> str:
     fallback = words.pipeline_fallback_warning
-    claim = _extract_reader_claim(text, words.language)
+    claim = _extract_reader_claim(text, language=words.language)
     if not claim:
         return fallback
     separator = "：" if words.language == "zh" else ": "
@@ -190,10 +190,10 @@ def _rewrite_pipeline_talk(text: str, words: NoteWording) -> str:
         rewritten = f"{words.pipeline_missing_source_prefix}{separator}{claim}"
     else:
         rewritten = f"{words.pipeline_check_prefix}{separator}{claim}"
-    return fallback if _has_pipeline_talk(rewritten, words.language) else rewritten
+    return fallback if _has_pipeline_talk(rewritten, language=words.language) else rewritten
 
 
-def humanize_quality_warning(warning: str, language: str = "zh") -> str:
+def humanize_quality_warning(warning: str, *, language: str) -> str:
     words = wording(language)
     text = _collapse_whitespace(str(warning))
     if not text:
@@ -211,13 +211,13 @@ def humanize_quality_warning(warning: str, language: str = "zh") -> str:
         # Already reader-facing: keep the claim's words, drop only internal identifiers.
         text = re.sub(r"[（(]\s*[)）]", "", _INTERNAL_IDS.sub("", text))
         return re.sub(r"(?<=[：:])\s+" if language == "zh" else r"(?<=：)\s+", "", _collapse_whitespace(text))
-    if _has_pipeline_talk(text, language):
+    if _has_pipeline_talk(text, language=language):
         return _rewrite_pipeline_talk(text, words)
     return text
 
 
-def humanize_quality_warnings(warnings: list[str], language: str = "zh") -> list[str]:
-    humanized = (humanize_quality_warning(warning, language) for warning in warnings)
+def humanize_quality_warnings(warnings: list[str], *, language: str) -> list[str]:
+    humanized = (humanize_quality_warning(warning, language=language) for warning in warnings)
     return list(dict.fromkeys(value for value in humanized if value))
 
 
@@ -225,17 +225,17 @@ def _is_content_unresolved_text(humanized: str) -> bool:
     return humanized.startswith(_CONTENT_UNRESOLVED_PREFIXES)
 
 
-def content_unresolved_warnings(warnings: list[str] | None, language: str = "zh") -> list[str]:
+def content_unresolved_warnings(warnings: list[str] | None, *, language: str) -> list[str]:
     """Humanized, de-duplicated warnings about the note content itself (not the workflow)."""
-    humanized = (humanize_quality_warning(warning, language) for warning in warnings or [])
+    humanized = (humanize_quality_warning(warning, language=language) for warning in warnings or [])
     return list(dict.fromkeys(value for value in humanized if _is_content_unresolved_text(value)))
 
 
-def is_workflow_quality_warning(warning: str, language: str = "zh") -> bool:
+def is_workflow_quality_warning(warning: str, *, language: str) -> bool:
     raw = _collapse_whitespace(str(warning))
     if not raw:
         return False
-    humanized = humanize_quality_warning(raw, language)
+    humanized = humanize_quality_warning(raw, language=language)
     if _is_content_unresolved_text(humanized):
         return False
     text = humanized or raw
@@ -282,7 +282,7 @@ def _quote_warning_text(line: str) -> str:
     return _collapse_whitespace(re.sub(r"^>\s?", "", line))
 
 
-def extract_quality_warnings(markdown: str, language: str = "zh") -> list[str]:
+def extract_quality_warnings(markdown: str, *, language: str) -> list[str]:
     lines = markdown.splitlines()
     return content_unresolved_warnings(
         [
@@ -290,7 +290,7 @@ def extract_quality_warnings(markdown: str, language: str = "zh") -> list[str]:
             for start, end in _quality_warning_blocks(lines)
             for index in range(start + 1, end)
         ],
-        language,
+        language=language,
     )
 
 
@@ -510,12 +510,12 @@ def insert_quality_warning(
     warnings: list[str],
     *,
     anchors: list[str] | None = None,
-    language: str = "zh",
+    language: str,
 ) -> str:
     """Rebuild all 质量提示 callouts: local ones after the paragraph they concern, the rest at the head."""
     words = wording(language)
     merged_warnings = content_unresolved_warnings(
-        [*extract_quality_warnings(markdown, language), *warnings], language
+        [*extract_quality_warnings(markdown, language=language), *warnings], language=language
     )
     markdown = remove_quality_warnings(markdown)
     if not merged_warnings:

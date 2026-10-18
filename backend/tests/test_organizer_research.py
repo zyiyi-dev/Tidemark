@@ -119,7 +119,8 @@ async def research(analysis, client, fetcher=None, usage=None, control=None, **k
     usage = usage if usage is not None else Usage()
     control = control or ResearchControl(provider="bailian")
     outcome = await research_evidence(
-        analysis, client, fetcher or NoOpFetcher(), idle_progress, usage, note_policy="", control=control, **kwargs
+        analysis, client, fetcher or NoOpFetcher(), idle_progress, usage,
+        note_policy="", control=control, note_language="zh", **kwargs,
     )
     return outcome, usage
 

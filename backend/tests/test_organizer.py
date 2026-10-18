@@ -124,7 +124,7 @@ async def test_empty_ledger_retries_analysis_once(tmp_path: Path, recovers: bool
     empty = analysis_reply()
     retry = analysis_reply({"text": "核心结论"}) if recovers else empty
     client = StageClient(analysis=[empty, retry], render=VALID)
-    organizer = TranscriptOrganizer(client, write_note_policy(tmp_path))
+    organizer = TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh")
 
     if not recovers:
         with pytest.raises(AnalysisParseError, match="分析未抽出内容账本") as exc_info:
@@ -146,7 +146,7 @@ async def test_fabricated_analysis_retries_once_then_reports_alignment_failure(t
 
     with pytest.raises(AnalysisParseError, match="对齐"):
         await run(
-            TranscriptOrganizer(client, write_note_policy(tmp_path)),
+            TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"),
             "这是一段真实的测试字幕，只说明如何记录当天观察到的天气情况。",
             initial_analysis=fake if resume else None,
         )
@@ -173,7 +173,7 @@ async def test_new_analysis_recovers_segments_without_a_second_analysis_call(tmp
     client = StageClient(analysis=(json.dumps(reply, ensure_ascii=False), [], Usage(input_tokens=11, output_tokens=7)),
                          render=VALID)
 
-    _, usage, analysis, _ = await TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()).organize(
+    _, usage, analysis, _ = await TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh").organize(
         video_metadata(), TranscriptionResult(literal, segments), idle_progress
     )
 
@@ -238,7 +238,7 @@ async def test_authors_usual_category_goes_to_analysis_and_not_to_the_writer(tmp
     client = StageClient(analysis=analysis_reply({"text": "这是一段足够长的测试字幕"}), render=VALID)
 
     await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()),
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"),
         preferred_category="/Java/",
     )
 
@@ -256,7 +256,7 @@ async def test_truncated_analysis_tokens_reach_the_job_record(tmp_path: Path) ->
 
     client = StageClient(analysis=billed_rejection(TRUNCATED, 9000, 8000))
     with pytest.raises(DashScopeError, match="长度上限"):
-        await run(TranscriptOrganizer(client, write_note_policy(tmp_path)), progress=progress)
+        await run(TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"), progress=progress)
     assert reports[-1] == ("分析字幕与核实需求", 58, {"input_tokens": 9000, "output_tokens": 8000})
 
 
@@ -277,7 +277,7 @@ async def test_unsearched_critical_claim_is_not_marked_unverified(tmp_path: Path
         render=VALID.replace("正文内容。", "作者声称准确率为 99%（未核实）。"),
     )
 
-    note, _, _, _ = await TranscriptOrganizer(client, write_note_policy(tmp_path)).organize(
+    note, _, _, _ = await TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh").organize(
         video_metadata(author="示例作者", published_at="2026-08-10"),
         transcript("作者声称这项技术的准确率为 99%，但没有给出可核实来源。"),
         idle_progress,
@@ -299,7 +299,8 @@ async def test_vault_excerpts_reach_only_the_render_and_allow_internal_wikilinks
     client = StageClient(analysis=analysis_reply({"text": "核心结论"}),
                          render=VALID.replace("正文内容。", "参见 [[马化腾访谈]]。"))
     organizer = TranscriptOrganizer(
-        client, write_note_policy(tmp_path), vault_context_provider=lambda _query: related, include_vault_excerpts=True
+        client, write_note_policy(tmp_path), vault_context_provider=lambda _query: related, include_vault_excerpts=True,
+        note_language="zh"
     )
 
     note, _, _, _ = await run(organizer, "这是一段足够长的测试字幕，核心结论是相关笔记标题进入成文阶段。")
@@ -310,7 +311,7 @@ async def test_vault_excerpts_reach_only_the_render_and_allow_internal_wikilinks
     assert "商业/马化腾访谈.md" in prompts["render"][1]["content"]
     assert "[[马化腾访谈]]" in note.markdown
     assert "http" not in note.markdown.split("---", 2)[2]
-    custom = TranscriptOrganizer(object(), write_note_policy(tmp_path), vault_context_provider=lambda _query: [])
+    custom = TranscriptOrganizer(object(), write_note_policy(tmp_path), vault_context_provider=lambda _query: [], note_language="zh")
     assert custom.include_vault_excerpts is settings.vault_context_enabled
 
 
@@ -323,7 +324,7 @@ async def test_vault_context_search_does_not_block_event_loop() -> None:
         assert release.wait(3)
         return []
 
-    organizer = TranscriptOrganizer(StageClient(analysis=RuntimeError("context completed")), vault_context_provider=slow_search)
+    organizer = TranscriptOrganizer(StageClient(analysis=RuntimeError("context completed")), vault_context_provider=slow_search, note_language="zh")
     task = asyncio.create_task(run(organizer))
     try:
         assert await asyncio.to_thread(entered.wait, 2)
@@ -355,7 +356,7 @@ async def test_only_the_final_render_thinks_and_a_rejected_thinking_request_retr
     if request_format:
         client.model_configs = {"ingestion": ModelConfig("https://models.example/v1", "custom-secret", request_format, "custom")}
 
-    note, _, _, _ = await run(TranscriptOrganizer(client, write_note_policy(tmp_path)), "作者声称这项技术的准确率为 99%，但没有给出可核实来源。")
+    note, _, _, _ = await run(TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"), "作者声称这项技术的准确率为 99%，但没有给出可核实来源。")
 
     assert "准确率为 99%" in note.markdown
     thinking = [(stage, kwargs.get("enable_thinking", False)) for stage, _, kwargs in client.requests]
@@ -375,7 +376,7 @@ async def test_truncated_render_tokens_reach_the_research_checkpoint(tmp_path: P
         saved.append((usage.input_tokens, usage.output_tokens))
 
     with pytest.raises(DashScopeError, match="长度上限"):
-        await TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()).organize(
+        await TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh").organize(
             video_metadata(), TranscriptionResult(line, [TranscriptSegment("s1", 0, 1, line)]), idle_progress,
             checkpoint=checkpoint,
         )
@@ -388,7 +389,7 @@ async def test_restored_invalid_draft_attempts_one_repair(tmp_path: Path) -> Non
     analysis = Analysis("恢复草稿", "Java", "观点型", category_decision=CategoryDecision("Java", "high", "Java 内容"))
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path)),
+        TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh"),
         initial_analysis=analysis, initial_markdown="---\ntitle: 恢复草稿\n---\n# 恢复草稿\n",
     )
 
@@ -414,6 +415,7 @@ def test_evidence_allowlist_keeps_literal_urls_and_normalized_identity() -> None
         errors = TranscriptOrganizer._validate_markdown(
             VALID.replace("正文内容。", f"参见 [官方]({url})。"), video_metadata(canonical_url="https://v.douyin.com/a/"),
             evidence=evidence,
+            language="zh",
         )
         assert not any("链接" in item for item in errors)
     mirrored = [SearchSource("官方", literal), SearchSource("官方镜像", "https://example.com/doc")]
@@ -460,12 +462,12 @@ async def test_semantic_review_retries_unparseable_json_once_and_counts_every_ca
     review_args = (transcript(), Analysis("测试标题", "Java", "知识讲解"), [], VALID, "")
 
     if error is None:
-        review, usage = await TranscriptOrganizer(client)._quality_review(*review_args)
+        review, usage = await TranscriptOrganizer(client, note_language="zh")._quality_review(*review_args)
         assert review.status == "pass"
         assert client.requests[1][1][0]["content"].endswith("上次的回复不是有效的 JSON。请重新复核，只返回一个完整的 JSON 对象，不加解释或代码围栏。")
     else:
         with pytest.raises(error) as exc_info:
-            await TranscriptOrganizer(client)._quality_review(*review_args)
+            await TranscriptOrganizer(client, note_language="zh")._quality_review(*review_args)
         usage = exc_info.value.usage
     assert client.calls == ["review", "review"]
     assert (usage.input_tokens, usage.output_tokens) == tokens
@@ -483,7 +485,7 @@ async def test_review_sees_each_claim_with_capped_evidence_and_does_not_think() 
     ]
     client = StageClient(review=review_reply())
 
-    await TranscriptOrganizer(client)._quality_review(transcript(), calibration_analysis(), evidence, VALID, "")
+    await TranscriptOrganizer(client, note_language="zh")._quality_review(transcript(), calibration_analysis(), evidence, VALID, "")
 
     (_stage, messages, kwargs), = client.requests
     user = messages[1]["content"]
@@ -507,7 +509,7 @@ async def test_corrected_review_is_saved_before_finalizing_and_restores_without_
 
     text = "需要核实的观点。这是一段足够长的测试字幕，用来验证修正版草稿提前落盘。"
     _, _, saved_analysis, saved_evidence = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()), text,
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"), text,
         initial_analysis=claim_analysis(), initial_evidence=[conflict()], draft_checkpoint=draft_checkpoint,
     )
     assert client.calls == ["render", "review"]
@@ -515,7 +517,7 @@ async def test_corrected_review_is_saved_before_finalizing_and_restores_without_
 
     restored_client = StageClient()
     note, usage, _, _ = await run(
-        TranscriptOrganizer(restored_client, write_note_policy(tmp_path), research_control=skip_search()), text,
+        TranscriptOrganizer(restored_client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"), text,
         initial_analysis=saved_analysis, initial_evidence=saved_evidence, initial_markdown=drafts[-2],
         initial_usage=Usage(review_used=True, review_model=settings.review_model, review_status="corrected"),
     )
@@ -534,7 +536,7 @@ async def test_blocked_review_reasons_are_rewritten_for_readers(tmp_path: Path) 
     client = StageClient(render=VALID, review=review_reply("blocked", reasons))
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()),
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"),
         "校招薪资固定且无议价空间。这是一段测试字幕，用来验证质量提示不会泄漏内部编号。",
         initial_analysis=claim_analysis("校招薪资固定且无议价空间", "cu-7", confidence="medium"),
         initial_evidence=[conflict("cu-7", critical=True)],
@@ -562,7 +564,7 @@ async def test_blocked_or_broken_correction_reaches_the_reader_as_blocked(tmp_pa
     )
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()),
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"),
         "GPT-4 于 2022 年发布。这是一段测试字幕，用来验证复核结论能否到达读者。",
         initial_analysis=claim_analysis("GPT-4 于 2022 年发布"), initial_evidence=[evidence],
     )
@@ -578,16 +580,17 @@ async def test_blocked_or_broken_correction_reaches_the_reader_as_blocked(tmp_pa
 @pytest.mark.asyncio
 async def test_restored_reviewed_draft_skips_models_and_drops_deleted_workflow_warning(tmp_path: Path) -> None:
     restored = NoteFormatter.finalize_markdown(
-        insert_quality_warning(VALID.replace("正文内容。", "修正后的正文内容。"), ["内容复核已恢复"]),
+        insert_quality_warning(VALID.replace("正文内容。", "修正后的正文内容。"), ["内容复核已恢复"], language="zh"),
         fallback_title="测试文章", fallback_tags=["人工智能", "工作流", "知识管理"],
         original_title="原视频", original_video_url="https://www.douyin.com/video/123",
+        language="zh",
     )
     verified = Evidence("核实项", "关键事实", "官方确认", sources=[SearchSource("官方", "https://official.example/doc")],
                         status="verified", unit_ids=["u1"])
     client = StageClient()
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()), CLAIM_TEXT,
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"), CLAIM_TEXT,
         initial_analysis=claim_analysis(), initial_evidence=[verified], initial_markdown=restored,
         initial_usage=Usage(review_used=True, review_model=settings.review_model, review_status="pass", review_reasons=["已确认"]),
     )
@@ -603,12 +606,12 @@ async def test_restored_reviewed_draft_skips_models_and_drops_deleted_workflow_w
 @pytest.mark.parametrize("review_status", ["blocked", "unavailable"])
 async def test_restored_content_warning_is_deduplicated_and_kept_unresolved(tmp_path: Path, review_status: str) -> None:
     warning = "公开来源与视频说法不一致：某项重要事实"
-    restored = insert_quality_warning(VALID, [warning]).replace(
+    restored = insert_quality_warning(VALID, [warning], language="zh").replace(
         "## 正文", f"> [!warning] 质量提示\n> 以下内容仍需人工复核：\n> - {warning}\n\n## 正文"
     )
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(StageClient(), write_note_policy(tmp_path)),
+        TranscriptOrganizer(StageClient(), write_note_policy(tmp_path), note_language="zh"),
         initial_analysis=Analysis("测试文章", "Java", "观点型", tags=["人工智能", "工作流", "知识管理"],
                                   category_decision=CategoryDecision("Java", "high", "Java 内容")),
         initial_usage=Usage(review_used=True, review_status=review_status, review_reasons=[
@@ -618,7 +621,7 @@ async def test_restored_content_warning_is_deduplicated_and_kept_unresolved(tmp_
     )
 
     assert note.markdown.count("> [!warning] 质量提示") == 1
-    assert note.unresolved == extract_quality_warnings(note.markdown)
+    assert note.unresolved == extract_quality_warnings(note.markdown, language="zh")
     assert set(note.unresolved) == {warning, "公开来源与视频说法不一致：这项 事实"}
     assert usage.review_status == review_status
 
@@ -630,7 +633,7 @@ async def test_restored_review_usage_without_draft_renders_without_a_new_review(
                         sources=[SearchSource("官方", "https://official.example/doc")])
 
     note, usage, _, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search()), CLAIM_TEXT,
+        TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=skip_search(), note_language="zh"), CLAIM_TEXT,
         initial_analysis=claim_analysis(), initial_evidence=[verified],
         initial_usage=Usage(review_used=True, review_status="pass"),
     )
@@ -669,7 +672,7 @@ async def test_reanalysis_drops_old_verified_conclusion_but_keeps_page_cache(tmp
         ],
         render=VALID.replace("正文内容。", "量子传感器需要真空隔离。"),
     )
-    organizer = TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=ResearchControl(provider="bailian"))
+    organizer = TranscriptOrganizer(client, write_note_policy(tmp_path), research_control=ResearchControl(provider="bailian"), note_language="zh")
 
     class UnexpectedFetcher:
         async def fetch_many(self, *_args, **_kwargs):
@@ -709,7 +712,7 @@ async def test_reanalysis_drops_old_verified_conclusion_but_keeps_page_cache(tmp
 def test_category_resolution(path, confidence, create_new, expected, candidate) -> None:
     analysis = Analysis("t", path, "知识讲解", category_decision=CategoryDecision(
         path, confidence, "理由", create_new=create_new, description="摄影原理与实践"))
-    organizer = TranscriptOrganizer(StageClient())
+    organizer = TranscriptOrganizer(StageClient(), note_language="zh")
 
     decision = organizer._resolve_category(analysis, organizer._category_specs())
 
@@ -750,7 +753,7 @@ async def test_new_category_suggestion_waits_for_the_user_even_when_the_folder_e
                                                  category_decision=decision), render=VALID)
 
     note, _, analysis, _ = await run(
-        TranscriptOrganizer(client, write_note_policy(tmp_path), category_registry=registry),
+        TranscriptOrganizer(client, write_note_policy(tmp_path), category_registry=registry, note_language="zh"),
         "冲突目录应进入待归类。这是一段足够长的字幕，用来验证目录冲突不会阻塞任务。",
     )
 
@@ -762,7 +765,7 @@ async def test_new_category_suggestion_waits_for_the_user_even_when_the_folder_e
 @pytest.mark.asyncio
 async def test_final_validation_failure_does_not_create_category_directory(tmp_path: Path, monkeypatch) -> None:
     registry, database, vault = make_registry(tmp_path)
-    organizer = TranscriptOrganizer(StageClient(render=VALID), write_note_policy(tmp_path), category_registry=registry)
+    organizer = TranscriptOrganizer(StageClient(render=VALID), write_note_policy(tmp_path), category_registry=registry, note_language="zh")
     monkeypatch.setattr("app.organizer.insert_quality_warning", lambda *_args, **_kwargs: "最终机械验收必然失败")
     analysis = Analysis(
         "新分类笔记", "软件工程/交付实践", "知识讲解", tags=["软件工程", "交付", "实践"],

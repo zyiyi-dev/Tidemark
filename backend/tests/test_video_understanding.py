@@ -227,6 +227,7 @@ def test_the_picture_rule_appears_only_when_the_material_has_picture_segments() 
         "<s2> 看这段代码",
     ]
     for build in (analysis_system_prompt, render_system_prompt, review_system_prompt):
-        assert "标“画面”的句段" in build("# 规则", with_visuals=True)
+        assert "标“画面”的句段" in build("# 规则", with_visuals=True, language="zh")
         # Without video understanding the prompts stay as they were.
-        assert "画面" not in build("# 规则") and build("# 规则") == build("# 规则", with_visuals=False)
+        plain = build("# 规则", language="zh")
+        assert "画面" not in plain and plain == build("# 规则", with_visuals=False, language="zh")

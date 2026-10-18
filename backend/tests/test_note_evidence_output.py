@@ -105,7 +105,7 @@ def _assert_source_and_quality_kept(markdown: str) -> None:
     loaded = _frontmatter(markdown)
     assert loaded.get("source")
     assert loaded.get("verification") == "unresolved"
-    warnings = extract_quality_warnings(markdown)
+    warnings = extract_quality_warnings(markdown, language="zh")
     assert warnings
     assert any(CONTENT_WARNING in item for item in warnings)
 
@@ -179,7 +179,7 @@ def test_evidence_url_allowlist_ignores_host_case_port_and_slash() -> None:
         "[来源](https://Docs.Python.org:443/3/)正文。",
     )
     allowed = {"https://docs.python.org/3"}
-    assert NoteFormatter.validate_markdown(markdown, allowed_external_urls=allowed) == []
+    assert NoteFormatter.validate_markdown(markdown, allowed_external_urls=allowed, language="zh") == []
     assert (
         NoteFormatter.remove_body_urls(markdown, allowed_external_urls=allowed)
         == markdown

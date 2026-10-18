@@ -86,7 +86,7 @@ class Provider:
 
 
 def organizer(client, tmp_path: Path) -> TranscriptOrganizer:
-    return TranscriptOrganizer(client, write_note_policy(tmp_path))
+    return TranscriptOrganizer(client, write_note_policy(tmp_path), note_language="zh")
 
 
 async def organize(client, tmp_path: Path, chars: int = 40, text: TranscriptionResult | None = None):
