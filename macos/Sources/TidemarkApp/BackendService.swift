@@ -146,7 +146,7 @@ final class BackendService: ObservableObject {
         statusText = "服务已停止"
     }
 
-    #if TIDEMARK_DEPENDENCY_TESTS
+    #if DEBUG
     func adoptOwnedProcessForTests(_ child: Process) {
         process = child
         processGroupID = BackendProcessStopper.isolatedProcessGroup(for: child)

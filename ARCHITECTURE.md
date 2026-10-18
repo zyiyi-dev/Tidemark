@@ -29,7 +29,7 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 | 任务列表与草稿 | `JobsView.swift`、`JobSidebar.swift`、`JobDetailColumn.swift`、`JobDetailView.swift`、`StatusDot.swift`、`HistoryActivityChart.swift`、`JobOrdering.swift`、`HistoryArchive.swift`、`KnowledgeFlow.swift`、`DraftReviewView.swift` | 删除与历史窗口不在 Swift 另造状态机 |
 | 玻璃、主题与设置 | `Theme.swift`、`WindowGlass.swift`、`MotionComponents.swift`、`HandDrawnComponents.swift`、`SketchScenes.swift`、`GlassSegmentedControl.swift`、`SettingsTabBar.swift`、`SettingsView.swift`、`SettingsSupport.swift`、`SetupComponents.swift`、`OnboardingView.swift` | 见[界面分层](#界面分层) |
 | 本地化 | `AppLocalization.swift`、`Resources/zh-Hans.lproj`、`Resources/en.lproj`、`messages.py` | 中英文同步；worker 只发代码，不写界面句子 |
-| 资源包定位 | `AppResources.swift` | 先找 `Contents/Resources`，再找可执行文件旁；不得直接用 `Bundle.module` |
+| 资源包定位 | `AppResources.swift` | 先找 `Contents/Resources`，再找可执行文件旁；`swift test` 的 Debug 构建再找测试包所在的构建目录；不得直接用 `Bundle.module` |
 | 工作区与依赖 | `Workspace.swift`、`VaultSetupForm.swift`、`Dependencies.swift`；`workspace.py` | 依赖检测只读 |
 | 通信与解码 | `APIClient.swift`、`Models.swift`、`SettingsStatus.swift`、`Research.swift`、`SSEParser.swift`、`VideoLinkInput.swift`；`main.py`、`models.py` | 接口版本同号；SSE 先快照再增量 |
 | 视频下载与字幕 | `downloader.py`、`browser_downloader.py`、`subtitles.py`、`media_tools.py`、`security.py`；`VideoLinkInput.swift` | 平台表两端一致；抖音只走匿名 Chrome，YouTube/B站只走 yt-dlp |
@@ -41,7 +41,7 @@ Swift 路径相对于 `macos/Sources/TidemarkApp/`，Python 路径相对于 `bac
 | 整理、核实、格式 | `organizer.py`、`organizer_research.py`、`search_tools.py`、`page_fetcher.py`、`organizer_protocols.py`、`dashscope_client.py`、`note_format.py`、`note_markdown.py`、`note_links.py`、`note_quality_warnings.py`、`note_unverified.py` | Vault 数据不进联网搜索；单页失败不暂停整次核实 |
 | 目录、写入与移动 | `categories.py`、`organizer_category_policy.py`、`vault.py`、`fs_utils.py`、`main.py` | 不越出 Vault、不跟随符号链接；移动先记下新路径再删旧路径 |
 | 对账与索引 | `workspace.py`、`vault_index.py`；`AppState+Workspace.swift`、`WorkspaceSync.swift` | 索引内容不进入联网搜索 |
-| 测试隔离 | `test_guard.py`、`backend/tests/conftest.py` | 临时根目录、网络禁用 |
+| 测试隔离 | `test_guard.py`、`backend/tests/conftest.py`；`../../Tests/TidemarkAppTests/TestSupport.swift`（`AppTests`、`WithoutWorker`） | 临时根目录、网络禁用；Swift 测试逐个运行，工作目录旁没有可启动的 worker |
 
 ## 任务与草稿
 

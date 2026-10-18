@@ -6,7 +6,16 @@ import Foundation
 enum AppResources {
     static let bundleName = "Tidemark_TidemarkApp.bundle"
 
+    #if DEBUG
+    /// `swift test` loads this code from a test bundle inside SwiftPM's helper
+    /// tool, so `.main` is the helper; the build directory holding the test
+    /// bundle has the development layout.
     static let bundle: Bundle? = locate(from: .main)
+        ?? Bundle(url: Bundle(for: BundleToken.self).bundleURL.deletingLastPathComponent()).flatMap(locate(from:))
+    private final class BundleToken {}
+    #else
+    static let bundle: Bundle? = locate(from: .main)
+    #endif
 
     /// A packaged App keeps the bundle in `Contents/Resources`; a development
     /// build keeps it beside the bare executable, where `resourceURL` and

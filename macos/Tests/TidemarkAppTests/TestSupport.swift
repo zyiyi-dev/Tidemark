@@ -3,6 +3,45 @@ import CryptoKit
 import Darwin
 import Foundation
 import SwiftUI
+import Testing
+@testable import TidemarkApp
+
+/// Every suite nests in this one. The tests share process-wide state — the
+/// mocked URL handler, `NSApp.appearance`, the argument domain, the main
+/// actor that stall checks measure and the working directory — so they run
+/// one at a time.
+@Suite(.serialized, .withoutWorker)
+struct AppTests {}
+
+/// `BackendService` looks for `backend/` beside the working directory and in
+/// `TIDEMARK_BACKEND_ROOT`, so a flow that reaches a launch would start a real
+/// worker from the checkout. The tests run from an empty temporary directory
+/// with that variable removed instead.
+struct WithoutWorker: SuiteTrait, TestScoping {
+    func provideScope(
+        for test: Test,
+        testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "tidemark-tests-\(UUID().uuidString)")
+        let workingDirectory = root.appending(path: "cwd")
+        try manager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        unsetenv("TIDEMARK_BACKEND_ROOT")
+        let previous = manager.currentDirectoryPath
+        guard manager.changeCurrentDirectoryPath(workingDirectory.path) else {
+            Issue.record("无法切换到测试用的空工作目录")
+            return
+        }
+        defer { manager.changeCurrentDirectoryPath(previous) }
+        try await function()
+    }
+}
+
+extension Trait where Self == WithoutWorker {
+    static var withoutWorker: Self { Self() }
+}
 
 final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, [Data]))?
@@ -11,7 +50,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         do {
-            guard let handler = Self.handler else { throw ContractFailure.failed("缺少模拟响应") }
+            let handler = try #require(Self.handler, "缺少模拟响应")
             let (response, chunks) = try handler(request)
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             for chunk in chunks { client?.urlProtocol(self, didLoad: chunk) }
@@ -99,13 +138,14 @@ final class ViewSwitchRequestGate: @unchecked Sendable {
     }
 }
 
-enum ContractFailure: Error, CustomStringConvertible {
-    case failed(String)
-    var description: String { if case .failed(let message) = self { message } else { "" } }
-}
+/// Stands in for UserDefaults so preference tests never write a plist into
+/// ~/Library/Preferences.
+final class InMemoryPreferences: PreferenceStore {
+    private var values: [String: Any] = [:]
 
-func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-    if !condition() { throw ContractFailure.failed(message) }
+    func object(forKey defaultName: String) -> Any? { values[defaultName] }
+    func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
+    func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
 }
 
 func makeClient() -> APIClient {
@@ -168,6 +208,13 @@ func startupProof(answering request: URLRequest, secret: String) -> String {
     return code.map { String(format: "%02x", $0) }.joined()
 }
 
+/// Fails the running test from a mocked request handler, where a throw alone
+/// only reaches the App as a failed request.
+func unexpectedRequest(_ comment: Comment, sourceLocation: SourceLocation = #_sourceLocation) -> URLError {
+    Issue.record(comment, sourceLocation: sourceLocation)
+    return URLError(.resourceUnavailable)
+}
+
 /// Runs `change` on the main actor from a mocked request's loader thread and
 /// waits for it, so the change lands while the request is in flight.
 func whileInFlight(_ change: @escaping @MainActor () async -> Void) throws {
@@ -176,22 +223,15 @@ func whileInFlight(_ change: @escaping @MainActor () async -> Void) throws {
         await change()
         done.signal()
     }
-    guard done.wait(timeout: .now() + 2) == .success else {
-        throw ContractFailure.failed("请求在途期间的改动未执行")
-    }
+    try #require(done.wait(timeout: .now() + 2) == .success, "请求在途期间的改动未执行")
 }
 
 /// The view as PNG, drawn the way AppKit caches it for display.
 @MainActor
 func pngSnapshot(of view: NSView, name: String) throws -> Data {
-    guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-        throw ContractFailure.failed("\(name) 必须能离线渲染")
-    }
+    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds), "\(name) 必须能离线渲染")
     view.cacheDisplay(in: view.bounds, to: bitmap)
-    guard let png = bitmap.representation(using: .png, properties: [:]) else {
-        throw ContractFailure.failed("\(name) 预览导出失败")
-    }
-    return png
+    return try #require(bitmap.representation(using: .png, properties: [:]), "\(name) 预览导出失败")
 }
 
 func runningSleepProcess() throws -> Process {

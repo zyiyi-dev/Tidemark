@@ -18,6 +18,7 @@ let package = Package(
         ),
         // The Apple speech helper the worker runs for on-device transcription.
         .executableTarget(name: "TidemarkSpeech"),
+        .testTarget(name: "TidemarkAppTests", dependencies: ["TidemarkApp"]),
     ],
     swiftLanguageModes: [.v6]
 )

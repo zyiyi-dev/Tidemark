@@ -33,7 +33,7 @@
 
 ## 验证
 
-纯文档只做 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口) 的文档项。改代码、提示词、依赖或构建脚本时，先跑定向测试（Python 用 `scripts/test_backend.zsh <测试文件>`，Swift 用 `scripts/test_swift_contracts.zsh`），交付前再跑一次 `scripts/verify.zsh`；它会重建并替换 `dist/Tidemark.app`。汇报实际跑过的检查；fake 通过不等于真实模型或搜索已验证。
+纯文档只做 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口) 的文档项。改代码、提示词、依赖或构建脚本时，先跑定向测试（Python 用 `scripts/test_backend.zsh <测试文件>`，Swift 用 `scripts/test_swift_contracts.zsh --filter <套件或测试名>`），交付前再跑一次 `scripts/verify.zsh`；它会重建并替换 `dist/Tidemark.app`。汇报实际跑过的检查；fake 通过不等于真实模型或搜索已验证。
 
 ## 容易踩的坑
 
@@ -47,7 +47,7 @@
   - App 发给 worker 的启动配置两端随同一次发行一起改，缺字段即启动失败。
   - 严格读取由 `backend/tests/test_strict_reading.py` 和 `macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift` 守护。会让本机已有任务库、历史或配置失效的改动，动手前先向用户说明。
 - 不要直接调用 pytest，用 `scripts/test_backend.zsh`：直接跑时 `test_guard` 会让启动 worker 的测试失败，还会在仓库里留下 `__pycache__` 和 `.pytest_cache`。
-- Swift 测试文件由 `scripts/test_swift_contracts.zsh` 用 `swiftc` 直接编译，不属于 Package target；编辑器在 `macos/Tests` 里报的找不到符号不算数，以脚本结果为准。
+- Swift 测试（`macos/Package.swift` 的 `TidemarkAppTests`，Swift Testing）必须声明在 `TestSupport.swift` 的 `AppTests` 套件内：套件外的测试会和其他测试并行，还能从工作目录旁找到 `backend/` 启动真实 worker；`scripts/test_swift_contracts.zsh` 会拦下。写法见 [CONTRIBUTING.md](CONTRIBUTING.md#验证入口)。直接用 `swift test` 时带上 `scripts/swift_toolchain.zsh` 的 `swift_compat`。
 - 新文案同时改 `zh-Hans.lproj` 与 `en.lproj`（`test_swift_ui_localization.py` 检查）；带参数的 App 文案写成 `{name}` 模板键用 `AppText` 填，不在 Swift 里拼接或用正则翻译句子；颜色和动效放 `Theme.swift`。
 - 界面以系统控件和 Liquid Glass 为主，手绘只作点缀：复用 `HandDrawnComponents.swift` 的 `Ink*` 与 `HandDrawnRule`、`SketchScenes.swift` 的 `InkButtonStyle`，不另造一套。`TIDEMARK_CAPTURE_UI=1` 导出的离线预览会漏画细小墨线（如「!」的点）和玻璃按钮的底，这类细节以真实 App 为准。
 - Bundle ID 在 `AppIdentity.swift`、`config.py` 的 `APP_IDENTIFIER`、`scripts/build_app.zsh`、`InstallDependencies.command` 的 `app_id`、`scripts/verify_app_bundle.zsh` 和 `scripts/test_backend_lifecycle.py` 保持一致，由 `test_cross_language_contracts.py` 守护。它也是 Application Support 与 Logs 的目录名和偏好设置的域名，改动后 App 读不到已有数据。

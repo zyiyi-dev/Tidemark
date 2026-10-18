@@ -4,7 +4,6 @@ set -euo pipefail
 
 script_dir="${0:A:h}"
 project_dir="${script_dir:h}"
-output="$project_dir/.build/TidemarkContractTests"
 
 mkdir -p "$project_dir/.build/clang-cache" "$project_dir/.build/swiftpm-cache"
 export CLANG_MODULE_CACHE_PATH="$project_dir/.build/clang-cache"
@@ -78,111 +77,17 @@ if [[ -n "$standard_uses" ]]; then
   print -u2 "测试不得读写 UserDefaults.standard，改用 InMemoryPreferences"
   exit 1
 fi
-defined="$(mktemp)"
-called="$(mktemp)"
-trap 'rm -f "$defined" "$called"' EXIT
-grep -hE '^[[:space:]]*(private |fileprivate |internal |public )?func test[A-Za-z0-9_]+\(' "$tests_dir"/*.swift \
-  | sed -E 's/^[[:space:]]*(private |fileprivate |internal |public )?func (test[A-Za-z0-9_]+)[[:space:]]*\(.*/\2/' \
-  | LC_ALL=C sort > "$defined"
-duplicates="$(LC_ALL=C uniq -d "$defined")"
-if [[ -n "$duplicates" ]]; then
-  print -u2 "测试函数重复定义："
-  print -u2 "$duplicates"
-  exit 1
-fi
-awk '
-  /^[[:space:]]*static func main\(/ { capture = 1; next }
-  capture && /^[[:space:]]*}[[:space:]]*$/ { exit }
-  capture { print }
-' "$tests_dir/main.swift" \
-  | grep -oE 'test[A-Za-z0-9_]+\(' \
-  | sed -E 's/\($//' \
-  | LC_ALL=C sort -u > "$called"
-missing="$(comm -23 "$defined" "$called")"
-unknown="$(comm -13 "$defined" "$called")"
-if [[ -n "$missing" || -n "$unknown" ]]; then
-  if [[ -n "$missing" ]]; then
-    print -u2 "定义了但 main() 没有调用的测试："
-    print -u2 "$missing"
-  fi
-  if [[ -n "$unknown" ]]; then
-    print -u2 "main() 调用了不存在的测试："
-    print -u2 "$unknown"
-  fi
-  exit 1
-fi
-
 source "$script_dir/swift_toolchain.zsh"
-swiftc \
-  -parse-as-library \
-  -D TIDEMARK_DEPENDENCY_TESTS \
-  "${swift_frontend_version[@]}" \
-  "$project_dir/macos/Sources/TidemarkApp/AppIdentity.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppPreferences.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppResources.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppLocalization.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/StartupPlanner.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/MenuBarDisplayRequestBuffer.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/Models.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobResponses.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/Research.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SettingsStatus.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobOrdering.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/HistoryArchive.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/KnowledgeFlow.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/VideoLinkInput.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/MessageError.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/Workspace.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/WorkspaceSync.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/Dependencies.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SSEParser.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/Theme.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/WindowGlass.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/GlassSegmentedControl.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/DraftReviewView.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobsView.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobSidebar.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/StatusDot.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/HistoryActivityChart.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobDetailColumn.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/JobDetailView.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/CategoryMap.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/MotionComponents.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/HandDrawnComponents.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SketchScenes.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/WorkbenchView.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/APIClient.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/CredentialStore.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/BackendService.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppState.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppState+Startup.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppState+Jobs.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/AppState+Workspace.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SettingsSupport.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SetupComponents.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/VaultSetupForm.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SettingsTabBar.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/SettingsView.swift" \
-  "$project_dir/macos/Sources/TidemarkApp/OnboardingView.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/TestSupport.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/APIClientContractTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/AppStateStartupTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/MenuBarTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/JobListHistoryTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/SettingsPreferencesTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/CredentialWorkspaceTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/DependencyBackendTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/OfflineScreenshotTests.swift" \
-  "$project_dir/macos/Tests/TidemarkAppTests/main.swift" \
-  -o "$output"
-# AppResources looks for the strings beside the executable, as in a development build.
-test_bundle="$project_dir/.build/Tidemark_TidemarkApp.bundle"
-rm -rf "$test_bundle"
-mkdir -p "$test_bundle"
-cp -R "$sources/Resources/en.lproj" "$sources/Resources/zh-Hans.lproj" "$test_bundle/"
-# BackendService looks for backend/ next to the working directory. Run from an
-# empty one so a flow that reaches a launch fails there instead of starting a
-# real worker from this checkout.
-contract_cwd="$(mktemp -d)"
-trap 'rm -f "$defined" "$called"; rm -rf "$contract_cwd"' EXIT
-(cd "$contract_cwd" && "$output")
+if [[ -n "${SDKROOT:-}" ]]; then swift_compat+=(--sdk "$SDKROOT"); fi
+package=(--package-path "$project_dir/macos" "${swift_compat[@]}")
+swift build --build-tests "${package[@]}"
+# AppTests keeps the tests one at a time and away from a real worker; a test
+# declared outside it would get neither.
+tests="$(swift test list --skip-build "${package[@]}")"
+outside="$(print -r -- "$tests" | grep -vE '^TidemarkAppTests\.AppTests/')" || true
+if [[ -n "$outside" ]]; then
+  print -u2 "$outside"
+  print -u2 "Swift 测试必须声明在 AppTests 套件内（extension AppTests）"
+  exit 1
+fi
+swift test --skip-build --disable-xctest "${package[@]}" "$@"
