@@ -486,7 +486,7 @@
 "关于" = "About";
 "版本与更新" = "Version & Updates";
 "开发版本" = "Development build";
-"只在点「检查更新」时访问 GitHub。" = "Tidemark contacts GitHub only when you click Check for Updates.";
+"从 GitHub Releases 查询有没有新版本" = "Look for a newer version on GitHub Releases";
 "正在检查更新…" = "Checking for updates…";
 "已是最新版本" = "Tidemark is up to date";
 "检查更新" = "Check for Updates";

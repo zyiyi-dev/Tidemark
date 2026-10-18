@@ -827,8 +827,12 @@ private struct SettingsAboutPage: View {
                     Text(verbatim: "Tidemark").font(.title3.weight(.semibold))
                     Text(versionText).font(.caption).foregroundStyle(.secondary)
                 }
+                Spacer()
+                checkControl
             }
-            updateRow
+            if let status = updateStatus {
+                updateRow(status)
+            }
             if let failure = state.updateFailure {
                 InkLabel(failure.resolved(appLanguage), kind: .problem, size: 13)
                     .font(.caption)
@@ -860,17 +864,57 @@ private struct SettingsAboutPage: View {
         return "版本 {version}".localizedDisplay(for: appLanguage, ["version": .verbatim(version.description)])
     }
 
+    /// The check sits beside the version; once an update is found, the row
+    /// below takes over.
+    @ViewBuilder
+    private var checkControl: some View {
+        switch state.updateCheck {
+        case .idle, .current:
+            Button("检查更新".localizedDisplay(for: appLanguage)) { Task { await state.checkForUpdates() } }
+                .buttonStyle(.glass)
+                .help("从 GitHub Releases 查询有没有新版本".localizedDisplay(for: appLanguage))
+        case .checking:
+            InkSpinner()
+                .frame(width: 14, height: 14)
+                .frame(width: 24, height: 24)
+                .accessibilityElement()
+                .accessibilityLabel("正在检查更新…".localizedDisplay(for: appLanguage))
+        case .available, .installing:
+            EmptyView()
+        }
+    }
+
+    /// What the last check found; nothing before one has run.
+    private var updateStatus: (title: String, detail: String?)? {
+        switch state.updateCheck {
+        case .idle, .checking:
+            return nil
+        case .current:
+            return ("已是最新版本".localizedDisplay(for: appLanguage), nil)
+        case .available(let release):
+            return (
+                "发现新版本 {version}".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)]),
+                "安装时 Tidemark 会退出，换上新版后自动重新打开。".localizedDisplay(for: appLanguage)
+            )
+        case .installing(let release):
+            return (
+                "正在下载并安装 {version}…".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)]),
+                "完成后 Tidemark 会自动重新打开。".localizedDisplay(for: appLanguage)
+            )
+        }
+    }
+
     /// Laid out like the local speech model row: a mark, what is known, and
     /// the one thing to do next.
-    private var updateRow: some View {
+    private func updateRow(_ status: (title: String, detail: String?)) -> some View {
         HStack(spacing: 9) {
             if state.updateCheck == .current {
                 InkGlyph(kind: .success)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(updateTitle)
-                if let detail = updateDetail {
-                    Text(detail.localizedDisplay(for: appLanguage))
+                Text(status.title)
+                if let detail = status.detail {
+                    Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -883,37 +927,16 @@ private struct SettingsAboutPage: View {
             }
             Spacer()
             switch state.updateCheck {
-            case .checking, .installing:
-                InkSpinner()
-                    .frame(width: 14, height: 14)
-                    .frame(width: 24, height: 24)
             case .available:
                 Button("下载并安装".localizedDisplay(for: appLanguage)) { Task { await state.installUpdate() } }
                     .buttonStyle(InkButtonStyle())
-            case .idle, .current:
-                Button("检查更新".localizedDisplay(for: appLanguage)) { Task { await state.checkForUpdates() } }
-                    .buttonStyle(.glass)
+            case .installing:
+                InkSpinner()
+                    .frame(width: 14, height: 14)
+                    .frame(width: 24, height: 24)
+            case .idle, .checking, .current:
+                EmptyView()
             }
-        }
-    }
-
-    private var updateTitle: String {
-        switch state.updateCheck {
-        case .idle: "只在点「检查更新」时访问 GitHub。".localizedDisplay(for: appLanguage)
-        case .checking: "正在检查更新…".localizedDisplay(for: appLanguage)
-        case .current: "已是最新版本".localizedDisplay(for: appLanguage)
-        case .available(let release):
-            "发现新版本 {version}".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)])
-        case .installing(let release):
-            "正在下载并安装 {version}…".localizedDisplay(for: appLanguage, ["version": .verbatim(release.version.description)])
-        }
-    }
-
-    private var updateDetail: String? {
-        switch state.updateCheck {
-        case .available: "安装时 Tidemark 会退出，换上新版后自动重新打开。"
-        case .installing: "完成后 Tidemark 会自动重新打开。"
-        case .idle, .checking, .current: nil
         }
     }
 }

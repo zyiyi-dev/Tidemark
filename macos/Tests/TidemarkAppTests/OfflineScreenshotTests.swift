@@ -287,6 +287,13 @@ extension AppTests.OfflineScreenshotTests {
                     language: language
                 )
             }
+            state.updateCheck = .current
+            try capture(
+                SettingsView(initialPage: .about).environmentObject(state),
+                name: "settings-about-current-\(schemeName)",
+                scheme: scheme,
+                size: NSSize(width: Theme.settingsCardMaxSize.width, height: 900)
+            )
             state.updateCheck = .idle
             try capture(
                 SettingsView(initialPage: .general).environmentObject(state),
