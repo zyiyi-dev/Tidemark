@@ -10,7 +10,7 @@ from app.config import note_output, settings
 from app.dashscope_client import client_from_credentials
 from app.database import Database
 from app.job_cleanup import raise_if_cleanup_busy, work_dir_for_job
-from app.job_processor import JobProcessor, safe_error, token_totals
+from app.job_processor import JobProcessor, job_note_language, safe_error, token_totals
 from app.models import Analysis, OrganizedNote, Usage
 from app.note_format import NoteFormatter
 from app.organizer import evidence_trace, verification_label
@@ -155,6 +155,7 @@ class ResearchRefresh:
     ) -> None:
         job = self.db.get_job(job_id)
         details = dict(job.get("details") or {})
+        language = job_note_language(job)
         usage: Usage | None = None
         started = time.monotonic()
         inflight_held = False
@@ -195,6 +196,7 @@ class ResearchRefresh:
                     verification=verification_label(saved_evidence),
                     evidence=evidence_trace(saved_evidence),
                     evidence_enabled=note_output.evidence_enabled,
+                    language=language,
                 )
                 checkpoints.save_research(transcription.text, saved_analysis, saved_evidence, saved_usage)
                 checkpoints.save_organized(note, saved_usage, saved_analysis)
@@ -218,7 +220,7 @@ class ResearchRefresh:
                 analysis, client, SafePageFetcher(), progress, usage,
                 note_policy=settings.note_policy_path.read_text(encoding="utf-8"),
                 initial_search_attempts=usage.search_rounds, initial_evidence=evidence,
-                checkpoint=save, control=control,
+                checkpoint=save, control=control, note_language=language,
             )
             details["research_state"] = JobProcessor._research_summary(usage.research_state)
             await self._update(

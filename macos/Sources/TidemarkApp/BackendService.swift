@@ -446,6 +446,8 @@ struct BackendLaunchConfiguration: Sendable {
     let transcriptionEngine: TranscriptionEngine
     let videoUnderstandingEnabled: Bool
     let noteEvidenceEnabled: Bool
+    /// `zh` or `en`, already resolved from the preference.
+    let noteLanguage: String
     /// The Apple speech helper the App ships next to its own executable; "" when it is not there.
     var speechHelperPath: String = {
         guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appending(path: "TidemarkSpeech"),
@@ -467,6 +469,7 @@ private struct BackendBootstrapPayload: Encodable {
     let modelConfigurations: ModelConfigurations
     let firecrawlAPIKey: String
     let noteEvidenceEnabled: Bool
+    let noteLanguage: String
     let transcriptionEngine: TranscriptionEngine
     let videoUnderstandingEnabled: Bool
     let modelsDirectory: String
@@ -487,6 +490,7 @@ private struct BackendBootstrapPayload: Encodable {
         modelConfigurations = ModelConfigurations(ingestion: configuration.credentials.ingestionModel)
         firecrawlAPIKey = configuration.credentials.firecrawlAPIKey
         noteEvidenceEnabled = configuration.noteEvidenceEnabled
+        noteLanguage = configuration.noteLanguage
         transcriptionEngine = configuration.transcriptionEngine
         videoUnderstandingEnabled = configuration.videoUnderstandingEnabled
         modelsDirectory = configuration.modelsDirectory.path
@@ -508,6 +512,7 @@ private struct BackendBootstrapPayload: Encodable {
         case modelConfigurations = "model_configs"
         case firecrawlAPIKey = "firecrawl_api_key"
         case noteEvidenceEnabled = "note_evidence_enabled"
+        case noteLanguage = "note_language"
         case transcriptionEngine = "asr_engine"
         case videoUnderstandingEnabled = "video_understanding_enabled"
         case modelsDirectory = "models_dir"

@@ -137,6 +137,10 @@ func testLanguageAndAppearancePreferences() throws {
         "已退役的下载方式设置必须清除"
     )
     try expect(
+        defaults.string(forKey: NoteLanguagePreference.storageKey) == NoteLanguagePreference.interface.rawValue,
+        "首次启动必须持久化笔记语言跟随界面"
+    )
+    try expect(
         !AppAppearance.needsSync(
             current: NSAppearance(named: .darkAqua),
             target: NSAppearance(named: .darkAqua)
@@ -400,6 +404,42 @@ func testProcessingPreferencesPersistWithoutWorker() async throws {
     try expect(
         invalid.transcriptionEngine == .cloud && !invalid.videoUnderstandingEnabled && invalid.noteEvidenceEnabled,
         "无效配置必须回退为云端、视频理解关闭、evidence 开启"
+    )
+}
+
+@MainActor
+func testNoteLanguageFollowsTheInterfaceUntilChosen() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "tidemark-note-language-\(UUID().uuidString)")
+    defer {
+        try? FileManager.default.removeItem(at: root)
+        MockURLProtocol.handler = nil
+    }
+    MockURLProtocol.handler = { _ in
+        throw ContractFailure.failed("未启动 worker 时切换笔记语言不得发出 API 请求")
+    }
+    let defaults = InMemoryPreferences()
+    func reopened() -> AppState {
+        isolatedAppState(root: root.appending(path: UUID().uuidString), defaults: defaults)
+    }
+
+    defaults.set(AppLanguage.english.rawValue, forKey: AppLanguage.storageKey)
+    let state = reopened()
+    try expect(state.noteLanguagePreference == .interface, "缺少配置时笔记语言跟随界面")
+    try expect(state.noteLanguage == "en", "英文界面跟随界面时笔记用英文")
+    defaults.set(AppLanguage.chinese.rawValue, forKey: AppLanguage.storageKey)
+    try expect(state.noteLanguage == "zh", "切到中文界面后跟随界面的笔记语言随之变为中文")
+
+    let saved = await state.updateNoteLanguagePreference(.english)
+    try expect(saved, "未启动 worker 时应允许保存笔记语言")
+    try expect(state.noteLanguage == "en", "选定 English 后不再跟随中文界面")
+    let restored = reopened()
+    try expect(restored.noteLanguagePreference == .english, "重建 AppState 后应恢复笔记语言")
+
+    defaults.set("invalid", forKey: NoteLanguagePreference.storageKey)
+    try expect(reopened().noteLanguagePreference == .interface, "无效配置必须回退为跟随界面")
+    try expect(
+        NoteLanguagePreference.allCases.map { $0.noteLanguage(interface: .english) } == ["en", "zh", "en"],
+        "worker 只收到 zh 或 en"
     )
 }
 

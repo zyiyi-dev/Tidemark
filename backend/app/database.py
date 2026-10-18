@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 CREATE INDEX IF NOT EXISTS idx_categories_status ON categories(status);
 """
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 SQLITE_CONNECT_TIMEOUT_SECONDS = 30
 _ACTIVE_STATUS_SQL = ",".join(f"'{status}'" for status in sorted(ACTIVE_STATUSES))

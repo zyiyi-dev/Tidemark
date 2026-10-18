@@ -30,6 +30,7 @@ from app.job_cleanup import JobCleanup, raise_if_cleanup_busy, work_dir_for_job
 from app.job_processor import (
     JobProcessor,
     safe_error,
+    job_note_language,
     stamp_recorded_note,
 )
 from app.models import (
@@ -271,8 +272,11 @@ class JobManager:
         skipped: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
         jobs = []
-        # A job keeps the choice it was submitted under, through every retry.
-        details = {"video_understanding": processing.video_understanding_enabled}
+        # A job keeps the choices it was submitted under, through every retry.
+        details = {
+            "video_understanding": processing.video_understanding_enabled,
+            "note_language": note_output.language,
+        }
         for url in urls:
             job_id = uuid.uuid4().hex
             temp_dir = self.jobs_root / job_id
@@ -427,7 +431,8 @@ class JobManager:
     ) -> dict[str, Any]:
         with self._claim_draft(job_id, "只能确认待写入的草稿") as job:
             note, usage, analysis = self._load_draft_note(job)
-            note = self._apply_draft_edits(note, title=title, category=category, body=body)
+            language = job_note_language(job)
+            note = self._apply_draft_edits(note, title=title, category=category, body=body, language=language)
             note = self._repair_placeholder_title(note, job)
             if confirm_suggested_category:
                 note.category = await self._confirm_suggested_category(analysis, note)
@@ -436,7 +441,7 @@ class JobManager:
                     job.get("completed_at") or datetime.now().astimezone().isoformat()
                 )
                 note.markdown = stamp_recorded_note(
-                    note, JobProcessor._metadata_from_job(job), recorded_at
+                    note, JobProcessor._metadata_from_job(job), recorded_at, language
                 )
             work_dir = work_dir_for_job(self.jobs_root, job)
             checkpoints = JobCheckpointStore(
@@ -683,9 +688,10 @@ class JobManager:
         title: str | None,
         category: str | None,
         body: str | None = None,
+        language: str,
     ) -> OrganizedNote:
         if body is not None:
-            JobManager._replace_draft_body(note, body, title)
+            JobManager._replace_draft_body(note, body, title, language)
         if title is not None:
             cleaned = NoteFormatter.usable_note_title(title)
             if cleaned and cleaned != note.title:
@@ -698,7 +704,7 @@ class JobManager:
         return note
 
     @staticmethod
-    def _replace_draft_body(note: OrganizedNote, body: str, title: str | None) -> None:
+    def _replace_draft_body(note: OrganizedNote, body: str, title: str | None, language: str) -> None:
         if not body.strip() or len(body) > 200_000:
             raise ValueError("草稿正文不能为空，且最多 200000 个字符")
         frontmatter, original_body = split_frontmatter_block(note.markdown)
@@ -711,7 +717,7 @@ class JobManager:
         # Source/evidence metadata is system-owned and never editable here.
         errors = NoteFormatter.validate_markdown(
             edited, allowed_wiki_targets=allowed,
-            allowed_external_urls=note.source_urls,
+            allowed_external_urls=note.source_urls, language=language,
         )
         if errors:
             raise ValueError("草稿未通过检查：" + "；".join(errors))
@@ -734,14 +740,15 @@ class JobManager:
 
     @staticmethod
     def _repair_placeholder_title(note: OrganizedNote, job: dict[str, Any]) -> OrganizedNote:
-        note.markdown = NoteFormatter.refresh_evidence_field(note.markdown)
+        language = job_note_language(job)
+        note.markdown = NoteFormatter.refresh_evidence_field(note.markdown, language)
         if NoteFormatter.usable_note_title(note.title):
             return note
         metadata = JobProcessor._metadata_from_job(job)
         resolved = (
             NoteFormatter.usable_note_title(metadata.title)
             or NoteFormatter.original_video_title_from_markdown(note.markdown)
-            or NoteFormatter.FALLBACK_NOTE_TITLE
+            or NoteFormatter.fallback_note_title(language)
         )
         note.title = resolved
         note.markdown = NoteFormatter.apply_title(note.markdown, resolved)

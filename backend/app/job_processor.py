@@ -87,7 +87,7 @@ def token_totals(usage: Usage, details: dict[str, Any]) -> dict[str, int]:
 
 
 def stamp_recorded_note(
-    note: OrganizedNote, metadata: VideoMetadata, completed_at: str
+    note: OrganizedNote, metadata: VideoMetadata, completed_at: str, language: str
 ) -> str:
     return NoteFormatter.stamp_note_metadata(
         note.markdown,
@@ -95,7 +95,13 @@ def stamp_recorded_note(
         completed_at=completed_at,
         original_title=metadata.title,
         allowed_external_urls=note.source_urls,
+        language=language,
     ).rstrip() + "\n"
+
+
+def job_note_language(job: dict[str, Any]) -> str:
+    """The language the job was submitted with; every job record carries one."""
+    return str(job["details"]["note_language"])
 
 
 class JobProcessor:
@@ -495,7 +501,10 @@ class JobProcessor:
 
         if client is None:
             client = self._client()
-        organizer_options: dict[str, Any] = {"category_registry": self.category_registry}
+        organizer_options: dict[str, Any] = {
+            "category_registry": self.category_registry,
+            "note_language": self._details["note_language"],
+        }
         if self.research_control is not None:
             organizer_options["research_control"] = self.research_control
         organizer = self.organizer_factory(client, **organizer_options)
@@ -742,7 +751,7 @@ class JobProcessor:
         recorded_at = str(
             job.get("completed_at") or datetime.now().astimezone().isoformat()
         )
-        note.markdown = stamp_recorded_note(note, metadata, recorded_at)
+        note.markdown = stamp_recorded_note(note, metadata, recorded_at, self._details["note_language"])
         repaired_title = NoteFormatter.usable_note_title(
             NoteFormatter.extract_title(note.markdown)
         )

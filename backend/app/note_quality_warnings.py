@@ -1,10 +1,22 @@
-"""`> [!warning] 质量提示` callouts: reader-facing wording, extraction, removal and placement."""
+"""`> [!warning] 质量提示` callouts: reader-facing wording, extraction, removal and placement.
+
+Warnings are written in the note's language (``app.note_language``); callouts and
+warning prefixes of either language are recognised when reading a note back.
+"""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
+from app.note_language import (
+    ENGLISH,
+    QUALITY_TITLES,
+    SUMMARY_HEADING_LINE,
+    UNVERIFIED_MARK,
+    NoteWording,
+    wording,
+)
 from app.note_markdown import (
     ABSTRACT_HEADER_LINE,
     CALLOUT_START,
@@ -13,8 +25,6 @@ from app.note_markdown import (
     fence_line_mask,
     is_fence_open,
 )
-
-UNVERIFIED_MARK = "（未核实）"
 
 _PIPELINE_JARGON = re.compile(
     r"(?i)"
@@ -34,7 +44,9 @@ _INTERNAL_IDS = re.compile(
     r"cu-\d+|unit_id|segment_id|ref_\d+|category_path|verification_required)(?![A-Za-z0-9_])|"
     r"status\s*=\s*\w+"
 )
-_SECTION_LABELS = frozenset({"作者观点", "总结", "核心摘要", "正文", "摘要", "待核实", "参考资料"})
+_SECTION_LABELS = frozenset(
+    {"作者观点", "总结", "核心摘要", "正文", "摘要", "待核实", "参考资料", "Summary", "Key takeaways", "References"}
+)
 _UNRELIABLE_CORRECTION = re.compile(r"无法可靠修正|无法确定仅保留作者原话|无法产出单一可靠")
 _ASSERTED_CLAIM = re.compile(r"断言(.{2,60}?)(?:，但|。)")
 _SERVICE_INTERRUPTION = re.compile(r"(服务不可用|暂时不可用|没有返回有效 JSON|上游服务)")
@@ -53,6 +65,7 @@ _OVERALL_QUALITY_WARNING = re.compile(
 _LOCAL_QUALITY_WARNING = re.compile(
     r"公开来源与视频说法不一致|还不能自动改成唯一结论|"
     r"部分内容与外部来源不一致|重要证据局限|证据冲突"
+    + f"|{re.escape(ENGLISH.conflict_prefix)}|{re.escape(ENGLISH.blocked_prefix)}"
 )
 _CONTENT_UNRESOLVED_PREFIXES = (
     "公开来源与视频说法不一致",
@@ -60,6 +73,9 @@ _CONTENT_UNRESOLVED_PREFIXES = (
     "视频说法与外部来源有出入",
     "还不能自动改成唯一结论",
     "重要证据局限",
+    ENGLISH.conflict_prefix,
+    ENGLISH.blocked_prefix,
+    ENGLISH.divergence_warning,
 )
 _WORKFLOW_WARNING_PREFIXES = (
     "归档目录“",
@@ -88,10 +104,17 @@ _WORKFLOW_WARNING_PREFIXES = (
     "联网核实失败",
     "本轮联网核实失败",
     "联网请求未返回可追溯来源",
+    ENGLISH.service_warning,
+    ENGLISH.pipeline_missing_source_prefix,
+    ENGLISH.pipeline_check_prefix,
 )
 _COMPACT_QUALITY_PUNCT = re.compile(r"[\s\u3000。．.!！,，、;；:：?？'\"“”‘’「」（）()]+")
-_QUALITY_WARNING_HEADER = re.compile(r"^>\s*\[!warning\]\s*(?:质量提示|待核实)\s*$", re.IGNORECASE)
-_QUALITY_WARNING_INTRO_LINE = re.compile(r">\s*(?:本笔记已写入，但)?以下内容仍需人工复核：\s*")
+_QUALITY_WARNING_HEADER = re.compile(rf"^>\s*\[!warning\]\s*(?:{QUALITY_TITLES})\s*$", re.IGNORECASE)
+_QUALITY_WARNING_INTRO_LINE = re.compile(
+    r">\s*(?:(?:本笔记已写入，但)?以下内容仍需人工复核：|"
+    + re.escape(ENGLISH.quality_intro)
+    + r")\s*"
+)
 _QUOTE_BULLET = re.compile(r"^>\s*-\s+(.+?)\s*$")
 
 
@@ -101,36 +124,43 @@ def _collapse_whitespace(text: str) -> str:
 
 def compact_quality_text(text: str) -> str:
     """Punctuation/whitespace-free form used to match warnings and claims against the body."""
-    return _COMPACT_QUALITY_PUNCT.sub("", str(text).replace(UNVERIFIED_MARK, ""))
+    return _COMPACT_QUALITY_PUNCT.sub("", UNVERIFIED_MARK.sub("", str(text)))
 
 
 # --- Reader-facing wording -------------------------------------------------------------------
 
 
-def _has_pipeline_talk(text: str) -> bool:
-    return bool(_PIPELINE_JARGON.search(text) or "复核模型" in text)
+def _jargon(language: str) -> re.Pattern[str]:
+    # In English prose "evidence", "verified" or "critical" are ordinary words; only
+    # the pipeline's own identifiers count as jargon there.
+    return _PIPELINE_JARGON if language == "zh" else _INTERNAL_IDS
 
 
-def _clean_extracted_claim(text: str) -> str:
-    cleaned = re.sub(r"[‘'「\"“”’」]{2,}", "、", str(text))
-    cleaned = re.sub(r"[‘'「\"“”’」]", "", cleaned)
-    cleaned = _PIPELINE_JARGON.sub(" ", cleaned)
+def _has_pipeline_talk(text: str, language: str = "zh") -> bool:
+    return bool(_jargon(language).search(text) or "复核模型" in text)
+
+
+def _clean_extracted_claim(text: str, language: str = "zh") -> str:
+    quote_chars = r"[‘'「\"“”’」]" if language == "zh" else r"[\"“”]"
+    cleaned = re.sub(quote_chars + "{2,}", "、" if language == "zh" else ", ", str(text))
+    cleaned = re.sub(quote_chars, "", cleaned)
+    cleaned = _jargon(language).sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ：:，,。.;；")
-    if len(cleaned) < 2 or cleaned in _SECTION_LABELS or _has_pipeline_talk(cleaned):
+    if len(cleaned) < 2 or cleaned in _SECTION_LABELS or _has_pipeline_talk(cleaned, language):
         return ""
     return cleaned
 
 
-def _extract_reader_claim(text: str) -> str:
+def _extract_reader_claim(text: str, language: str = "zh") -> str:
     asserted = _ASSERTED_CLAIM.search(text)
     if asserted:
-        claim = _clean_extracted_claim(asserted.group(1))
+        claim = _clean_extracted_claim(asserted.group(1), language)
         if claim:
             return claim
-    quotes = [
-        _clean_extracted_claim(item)
-        for item in re.findall(r"[‘'「\"“]([^'’」\"”]{2,160})[’'」\"”]", text)
-    ]
+    quoted = (
+        r"[‘'「\"“]([^'’」\"”]{2,160})[’'」\"”]" if language == "zh" else r"[\"“]([^\"”]{2,160})[\"”]"
+    )
+    quotes = [_clean_extracted_claim(item, language) for item in re.findall(quoted, text)]
     quotes = [item for item in quotes if item]
     if quotes:
         return max(quotes, key=len)
@@ -140,29 +170,31 @@ def _extract_reader_claim(text: str) -> str:
         re.IGNORECASE,
     )
     if parenthetical:
-        claim = _clean_extracted_claim(parenthetical.group(1))
+        claim = _clean_extracted_claim(parenthetical.group(1), language)
         if claim:
             return claim
-    cleaned = _PIPELINE_JARGON.sub(" ", text)
+    cleaned = _jargon(language).sub(" ", text)
     cleaned = re.sub(r"[（(][^）)]{0,24}[）)]", " ", cleaned)
-    return _clean_extracted_claim(cleaned) if len(cleaned) >= 8 else ""
+    return _clean_extracted_claim(cleaned, language) if len(cleaned) >= 8 else ""
 
 
-def _rewrite_pipeline_talk(text: str) -> str:
-    fallback = "部分内容与外部来源不一致，请人工核对后再采信。"
-    claim = _extract_reader_claim(text)
+def _rewrite_pipeline_talk(text: str, words: NoteWording) -> str:
+    fallback = words.pipeline_fallback_warning
+    claim = _extract_reader_claim(text, words.language)
     if not claim:
         return fallback
-    if re.search(r"conflicted|不一致|证伪|事实性错误", text, re.IGNORECASE):
-        rewritten = f"公开来源与视频说法不一致，请谨慎看待：{claim}"
-    elif re.search(r"缺[乏少].*来源|未核实|无法.*修正", text):
-        rewritten = f"这条结论还缺权威来源：{claim}"
+    separator = "：" if words.language == "zh" else ": "
+    if re.search(r"conflicted|不一致|证伪|事实性错误|contradict|conflict", text, re.IGNORECASE):
+        rewritten = f"{words.pipeline_conflict_prefix}{separator}{claim}"
+    elif re.search(r"缺[乏少].*来源|未核实|无法.*修正|lacks?\b.*source|unverified", text, re.IGNORECASE):
+        rewritten = f"{words.pipeline_missing_source_prefix}{separator}{claim}"
     else:
-        rewritten = f"这条内容仍需人工核对：{claim}"
-    return fallback if _has_pipeline_talk(rewritten) else rewritten
+        rewritten = f"{words.pipeline_check_prefix}{separator}{claim}"
+    return fallback if _has_pipeline_talk(rewritten, words.language) else rewritten
 
 
-def humanize_quality_warning(warning: str) -> str:
+def humanize_quality_warning(warning: str, language: str = "zh") -> str:
+    words = wording(language)
     text = _collapse_whitespace(str(warning))
     if not text:
         return ""
@@ -172,20 +204,20 @@ def humanize_quality_warning(warning: str) -> str:
     if not text:
         return ""
     if _SERVICE_INTERRUPTION.search(text):
-        return "内容复核暂时没完成，相关结论请人工核对。"
+        return words.service_warning
     if _UNRELIABLE_CORRECTION.search(text):
-        return "视频说法与外部来源有出入，还不能自动改成唯一结论，请人工判断。"
+        return words.divergence_warning
     if _is_content_unresolved_text(text):
         # Already reader-facing: keep the claim's words, drop only internal identifiers.
         text = re.sub(r"[（(]\s*[)）]", "", _INTERNAL_IDS.sub("", text))
-        return re.sub(r"(?<=[：:])\s+", "", _collapse_whitespace(text))
-    if _has_pipeline_talk(text):
-        return _rewrite_pipeline_talk(text)
+        return re.sub(r"(?<=[：:])\s+" if language == "zh" else r"(?<=：)\s+", "", _collapse_whitespace(text))
+    if _has_pipeline_talk(text, language):
+        return _rewrite_pipeline_talk(text, words)
     return text
 
 
-def humanize_quality_warnings(warnings: list[str]) -> list[str]:
-    humanized = (humanize_quality_warning(warning) for warning in warnings)
+def humanize_quality_warnings(warnings: list[str], language: str = "zh") -> list[str]:
+    humanized = (humanize_quality_warning(warning, language) for warning in warnings)
     return list(dict.fromkeys(value for value in humanized if value))
 
 
@@ -193,17 +225,17 @@ def _is_content_unresolved_text(humanized: str) -> bool:
     return humanized.startswith(_CONTENT_UNRESOLVED_PREFIXES)
 
 
-def content_unresolved_warnings(warnings: list[str] | None) -> list[str]:
+def content_unresolved_warnings(warnings: list[str] | None, language: str = "zh") -> list[str]:
     """Humanized, de-duplicated warnings about the note content itself (not the workflow)."""
-    humanized = (humanize_quality_warning(warning) for warning in warnings or [])
+    humanized = (humanize_quality_warning(warning, language) for warning in warnings or [])
     return list(dict.fromkeys(value for value in humanized if _is_content_unresolved_text(value)))
 
 
-def is_workflow_quality_warning(warning: str) -> bool:
+def is_workflow_quality_warning(warning: str, language: str = "zh") -> bool:
     raw = _collapse_whitespace(str(warning))
     if not raw:
         return False
-    humanized = humanize_quality_warning(raw)
+    humanized = humanize_quality_warning(raw, language)
     if _is_content_unresolved_text(humanized):
         return False
     text = humanized or raw
@@ -250,14 +282,15 @@ def _quote_warning_text(line: str) -> str:
     return _collapse_whitespace(re.sub(r"^>\s?", "", line))
 
 
-def extract_quality_warnings(markdown: str) -> list[str]:
+def extract_quality_warnings(markdown: str, language: str = "zh") -> list[str]:
     lines = markdown.splitlines()
     return content_unresolved_warnings(
         [
             _quote_warning_text(lines[index])
             for start, end in _quality_warning_blocks(lines)
             for index in range(start + 1, end)
-        ]
+        ],
+        language,
     )
 
 
@@ -297,10 +330,10 @@ def _quality_warning_locator(warning: str) -> str:
     return ""
 
 
-def _quality_warning_block_lines(warnings: list[str]) -> list[str]:
+def _quality_warning_block_lines(warnings: list[str], words: NoteWording) -> list[str]:
     return [
-        "> [!warning] 质量提示",
-        "> 以下内容仍需人工复核：",
+        f"> [!warning] {words.quality_title}",
+        f"> {words.quality_intro}",
         *["> - " + warning for warning in warnings],
         "",
     ]
@@ -402,7 +435,7 @@ def _body_search_regions(lines: list[str], abstract_index: int) -> list[tuple[in
     else:
         body_start = _fallback_head_index(lines)
     summary_index = next(
-        (index for index, line in enumerate(lines) if re.match(r"^## 总结\s*$", line)),
+        (index for index, line in enumerate(lines) if SUMMARY_HEADING_LINE.match(line)),
         len(lines),
     )
     return [(body_start, summary_index), (summary_index, len(lines))]
@@ -438,9 +471,11 @@ def _locate_quality_warning(
     return None
 
 
-def _insert_head_quality_warnings(lines: list[str], abstract_index: int, warnings: list[str]) -> None:
+def _insert_head_quality_warnings(
+    lines: list[str], abstract_index: int, warnings: list[str], words: NoteWording
+) -> None:
     if abstract_index < 0:
-        _insert_local_quality_warnings(lines, _fallback_head_index(lines) - 1, warnings)
+        _insert_local_quality_warnings(lines, _fallback_head_index(lines) - 1, warnings, words)
         return
     insert_at = abstract_index + 1
     while insert_at < len(lines) and (lines[insert_at].startswith(">") or not lines[insert_at].strip()):
@@ -453,16 +488,18 @@ def _insert_head_quality_warnings(lines: list[str], abstract_index: int, warning
     if insert_at > 0 and lines[insert_at - 1].startswith(">"):
         lines.insert(insert_at, "")
         insert_at += 1
-    lines[insert_at:insert_at] = _quality_warning_block_lines(warnings)
+    lines[insert_at:insert_at] = _quality_warning_block_lines(warnings, words)
 
 
-def _insert_local_quality_warnings(lines: list[str], insert_after: int, warnings: list[str]) -> None:
+def _insert_local_quality_warnings(
+    lines: list[str], insert_after: int, warnings: list[str], words: NoteWording
+) -> None:
     insert_at = insert_after + 1
     blank_end = insert_at
     while blank_end < len(lines) and not lines[blank_end].strip():
         blank_end += 1
     del lines[insert_at:blank_end]
-    chunk = _quality_warning_block_lines(warnings)
+    chunk = _quality_warning_block_lines(warnings, words)
     if insert_at > 0 and lines[insert_at - 1].strip():
         chunk = ["", *chunk]
     lines[insert_at:insert_at] = chunk
@@ -473,9 +510,13 @@ def insert_quality_warning(
     warnings: list[str],
     *,
     anchors: list[str] | None = None,
+    language: str = "zh",
 ) -> str:
     """Rebuild all 质量提示 callouts: local ones after the paragraph they concern, the rest at the head."""
-    merged_warnings = content_unresolved_warnings([*extract_quality_warnings(markdown), *warnings])
+    words = wording(language)
+    merged_warnings = content_unresolved_warnings(
+        [*extract_quality_warnings(markdown, language), *warnings], language
+    )
     markdown = remove_quality_warnings(markdown)
     if not merged_warnings:
         return markdown
@@ -504,7 +545,7 @@ def insert_quality_warning(
     for line_index, _anchor, _order, warning in sorted(placed):
         groups.setdefault(line_index, []).append(warning)
     for line_index in sorted(groups, reverse=True):
-        _insert_local_quality_warnings(lines, line_index, groups[line_index])
+        _insert_local_quality_warnings(lines, line_index, groups[line_index], words)
     if head:
-        _insert_head_quality_warnings(lines, abstract_index, head)
+        _insert_head_quality_warnings(lines, abstract_index, head, words)
     return "\n".join(lines).rstrip() + "\n"

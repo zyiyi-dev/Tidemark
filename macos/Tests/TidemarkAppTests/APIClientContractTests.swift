@@ -260,6 +260,16 @@ func testAPIResponses() async throws {
     try expect(evidenceRequest.urlPath == "/api/settings/note-evidence", "evidence 设置路径错误")
     try expect(evidenceRequest.httpMethod == "POST", "evidence 设置必须使用 POST")
     try expect(evidenceRequest.jsonFields["note_evidence_enabled"] as? Bool == false, "evidence 设置必须传布尔开关")
+
+    let languageRequest = CapturedHTTPRequest()
+    MockURLProtocol.handler = { request in
+        languageRequest.store(request)
+        return (response(for: request), [Data(#"{"note_language":"en"}"#.utf8)])
+    }
+    try await client.updateNoteLanguage("en")
+    try expect(languageRequest.urlPath == "/api/settings/note-language", "笔记语言设置路径错误")
+    try expect(languageRequest.httpMethod == "POST", "笔记语言设置必须使用 POST")
+    try expect(languageRequest.jsonFields["note_language"] as? String == "en", "笔记语言设置必须传 zh 或 en")
 }
 
 /// Replies to a status probe, proving the challenge with `proofSecret` (no

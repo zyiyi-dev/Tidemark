@@ -172,6 +172,7 @@ def test_draft_reapply_keeps_local_warning_when_detail_remains() -> None:
         replace(note),
         title=None,
         category=None,
+        language="zh",
         body=edited_body,
     )
     assert "先讲修订后的步骤。" in edited.markdown
@@ -196,6 +197,7 @@ def test_draft_body_can_remove_a_warning_without_it_being_reinserted() -> None:
         replace(note),
         title=None,
         category=None,
+        language="zh",
         body=edited_body,
     )
     assert "准确率为 99%。" in edited.markdown
@@ -366,6 +368,7 @@ def test_draft_edits_restore_local_after_title_heading_and_paragraph_rewrite() -
         replace(note),
         title="人工改过的标题",
         category=None,
+        language="zh",
         body=rewritten,
     )
     assert edited.title == "人工改过的标题"
@@ -466,6 +469,7 @@ def test_draft_body_warning_removal_stays_removed_when_existing_callouts_are_pre
         replace(note),
         title=None,
         category=None,
+        language="zh",
         body=body,
     )
     assert extract_quality_warnings(edited.markdown) == unresolved
@@ -475,6 +479,7 @@ def test_draft_body_warning_removal_stays_removed_when_existing_callouts_are_pre
         replace(note),
         title=None,
         category=None,
+        language="zh",
         body=cleared_body,
     )
     assert extract_quality_warnings(cleared.markdown) == []

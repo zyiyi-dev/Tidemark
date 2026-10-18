@@ -184,6 +184,55 @@ async def test_new_analysis_recovers_segments_without_a_second_analysis_call(tmp
     assert analysis.verification_queries == []
 
 
+ENGLISH_NOTE = """---
+title: Test article
+tags: [ai, workflow, knowledge]
+source: https://v.douyin.com/a/
+---
+# Test article
+
+> [!abstract] Key takeaways
+> One-line conclusion.
+> - Point one
+> - Point two
+> - Point three
+
+## Body
+
+Body text.
+
+## Summary
+
+Summary text.
+"""
+
+
+@pytest.mark.asyncio
+async def test_english_job_gets_an_english_note_from_a_chinese_video(tmp_path: Path) -> None:
+    client = StageClient(
+        analysis=analysis_reply({"text": "这是一段足够长的测试字幕"}, content_type="知识讲解"), render=ENGLISH_NOTE
+    )
+    organizer = TranscriptOrganizer(
+        client, write_note_policy(tmp_path), research_control=skip_search(), note_language="en"
+    )
+    note, *_ = await organizer.organize(video_metadata(title="中文原标题"), transcript(), idle_progress)
+
+    prompts = {stage: messages for stage, messages, _ in client.requests}
+    assert "全文用英文写" in prompts["render"][0]["content"]
+    assert "笔记用英文写" in prompts["analysis"][0]["content"]
+    frontmatter, _body = inner_frontmatter(note.markdown)
+    assert load_yaml_mapping(frontmatter)["content_type"] == "explainer"
+    assert "Original video title: 中文原标题" in note.markdown
+    for token in ("核心摘要", "## 总结", "原视频标题", "质量提示", "未核实", "知识讲解"):
+        assert token not in note.markdown, token
+    assert NoteFormatter.validate_markdown(note.markdown, "https://www.douyin.com/video/123", language="en") == []
+
+
+def test_organizer_rejects_an_unknown_note_language(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        TranscriptOrganizer(StageClient(), write_note_policy(tmp_path), note_language="fr")
+
+
 @pytest.mark.asyncio
 async def test_authors_usual_category_goes_to_analysis_and_not_to_the_writer(tmp_path: Path) -> None:
     client = StageClient(analysis=analysis_reply({"text": "这是一段足够长的测试字幕"}), render=VALID)

@@ -35,6 +35,9 @@ struct SettingsView: View {
         .animation(Theme.motion(reduceMotion, Theme.hover), value: savePhase)
         .animation(Theme.motion(reduceMotion), value: state.dependencies)
         .animation(Theme.motion(reduceMotion, Theme.hover), value: state.dependencyCheckActivity)
+        .onChange(of: languageRawValue) { previous, _ in
+            Task { await state.interfaceLanguageChanged(from: AppLanguage.resolved(previous)) }
+        }
         // A card laid over the workbench, not a pane of glass: the solid,
         // dotted paper of the full-screen workbench, in or out of full
         // screen, so nothing underneath shows through.
@@ -663,6 +666,19 @@ private struct SettingsWorkspacePage: View {
                 Text("在笔记属性中记录核实证据（evidence）".localizedDisplay(for: appLanguage))
                 Text("列出联网核实查到的来源与结论。关闭后新笔记不写这一项；source、正文和质量提示照常保留，已保存的笔记不会改动。".localizedDisplay(for: appLanguage))
             }
+            LabeledContent {
+                GlassSegmentedControl(
+                    values: NoteLanguagePreference.allCases,
+                    selection: noteLanguageBinding,
+                    equalWidths: false
+                ) { preference in
+                    Text(preference.settingsTitle.localizedDisplay(for: appLanguage))
+                }
+                .accessibilityLabel("笔记语言".localizedDisplay(for: appLanguage))
+            } label: {
+                Text("笔记语言".localizedDisplay(for: appLanguage))
+                Text("只影响之后提交的视频，已提交的任务和已保存的笔记保持原来的语言。".localizedDisplay(for: appLanguage))
+            }
         } header: {
             SettingsSectionTitle(title: "笔记内容")
         }
@@ -702,6 +718,10 @@ private struct SettingsWorkspacePage: View {
 
     private var noteEvidenceBinding: Binding<Bool> {
         stateBinding({ state.noteEvidenceEnabled }, update: { await state.updateNoteEvidenceEnabled($0) })
+    }
+
+    private var noteLanguageBinding: Binding<NoteLanguagePreference> {
+        stateBinding({ state.noteLanguagePreference }, update: { await state.updateNoteLanguagePreference($0) })
     }
 
     private var workspaceSection: some View {

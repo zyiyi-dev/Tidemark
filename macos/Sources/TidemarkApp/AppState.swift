@@ -71,6 +71,7 @@ final class AppState: ObservableObject {
     @Published private(set) var transcriptionEngine: TranscriptionEngine
     @Published private(set) var videoUnderstandingEnabled: Bool
     @Published private(set) var noteEvidenceEnabled: Bool
+    @Published private(set) var noteLanguagePreference: NoteLanguagePreference
     /// Stops and relaunches in progress. Job changes wait for them to settle.
     @Published private(set) var workerReplacements = 0
 
@@ -118,6 +119,9 @@ final class AppState: ObservableObject {
         )
         self.noteEvidenceEnabled = NoteEvidenceOutput.resolved(
             defaults.object(forKey: NoteEvidenceOutput.storageKey)
+        )
+        self.noteLanguagePreference = NoteLanguagePreference.resolved(
+            defaults.string(forKey: NoteLanguagePreference.storageKey)
         )
         self.backend.onUnexpectedStop = { [weak self] in
             self?.handleUnexpectedBackendStop()
@@ -392,6 +396,32 @@ final class AppState: ObservableObject {
                try await inCurrentSession({ try await api.updateNoteEvidenceEnabled(enabled) }) == nil { return }
             defaults.set(enabled, forKey: NoteEvidenceOutput.storageKey)
             noteEvidenceEnabled = enabled
+        }
+    }
+
+    /// The worker's `note_language` for jobs submitted now.
+    var noteLanguage: String {
+        noteLanguagePreference.noteLanguage(interface: AppLanguage.resolved(defaults.string(forKey: AppLanguage.storageKey)))
+    }
+
+    @discardableResult
+    func updateNoteLanguagePreference(_ preference: NoteLanguagePreference) async -> Bool {
+        let language = preference.noteLanguage(interface: AppLanguage.resolved(defaults.string(forKey: AppLanguage.storageKey)))
+        return await persistSetting(unchanged: preference == noteLanguagePreference) {
+            if backend.ownership == .owned, language != noteLanguage,
+               try await inCurrentSession({ try await api.updateNoteLanguage(language) }) == nil { return }
+            defaults.set(preference.rawValue, forKey: NoteLanguagePreference.storageKey)
+            noteLanguagePreference = preference
+        }
+    }
+
+    /// A note language that follows the interface changes with it.
+    func interfaceLanguageChanged(from previous: AppLanguage) async {
+        guard backend.ownership == .owned,
+              noteLanguage != noteLanguagePreference.noteLanguage(interface: previous) else { return }
+        let language = noteLanguage
+        do { _ = try await inCurrentSession { try await api.updateNoteLanguage(language) } } catch {
+            show(error.localizedDescription)
         }
     }
 

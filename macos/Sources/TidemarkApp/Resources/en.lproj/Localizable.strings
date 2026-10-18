@@ -203,6 +203,11 @@
 "笔记内容" = "Note Content";
 "在笔记属性中记录核实证据（evidence）" = "Record Verification Evidence in Note Properties (evidence)";
 "列出联网核实查到的来源与结论。关闭后新笔记不写这一项；source、正文和质量提示照常保留，已保存的笔记不会改动。" = "Lists the sources and conclusions found by web verification. When off, new notes leave out this property; source, the note body, and quality warnings stay, and saved notes are not changed.";
+"跟随界面" = "Interface";
+"中文" = "Chinese";
+"English" = "English";
+"笔记语言" = "Note Language";
+"只影响之后提交的视频，已提交的任务和已保存的笔记保持原来的语言。" = "Applies to videos submitted from now on. Submitted jobs and saved notes keep their language.";
 "重新运行设置引导" = "Run Setup Again";
 "重新检查本地依赖、知识库和 API Key。可随时返回工作台，不会自动改动已有工作区。" = "Checks local dependencies, the Vault, and the API Key again. You can return to the workbench at any time; existing workspaces are not changed automatically.";
 "打开完整设置引导" = "Open Full Setup";
@@ -318,6 +323,7 @@
 "请先安装并重新检测所有运行依赖。" = "Install and recheck all runtime dependencies first.";
 "请先选择有效的 Obsidian Vault。" = "Choose a valid Obsidian Vault first.";
 "低置信度目标目录无效" = "The low-confidence destination folder is invalid";
+"笔记语言必须是 zh 或 en" = "The note language must be zh or en";
 "用户确认模型建议" = "User confirmed the model suggestion";
 "用户确认的低置信度内容目标" = "User-confirmed destination for low-confidence content";
 
@@ -604,6 +610,7 @@
 "必须且只能包含一个核心摘要 Callout" = "There must be exactly one core summary callout";
 "核心摘要必须包含一句结论和 1–5 个要点" = "The core summary must contain one conclusion and 1–5 points";
 "必须且只能包含一个总结章节，标题固定为 `## 总结`" = "There must be exactly one summary section, titled `## 总结`";
+"必须且只能包含一个总结章节，标题固定为 `## Summary`" = "There must be exactly one summary section, titled `## Summary`";
 "成品结构必须依次为 H1、核心摘要、正文和总结" = "The note must contain the H1, core summary, body, and summary, in that order";
 "最终笔记不得包含字幕脚注" = "The final note cannot contain transcript footnotes";
 "原视频标题不得重复" = "The original video title cannot be repeated";

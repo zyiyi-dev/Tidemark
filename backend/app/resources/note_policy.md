@@ -1,6 +1,6 @@
 # Tidemark 笔记规则
 
-这份文件只写判断和写作方法。输入输出格式和系统会检查的硬规则写在阶段提示词里：核实规划在 `organizer_research.py`，其余在 `organizer_protocols.py`。每个 `##` 小节发给哪些阶段，由 `organizer_protocols.py` 的 `ANALYSIS_POLICY_SECTIONS`、`RESEARCH_POLICY_SECTIONS`、`RENDER_POLICY_SECTIONS` 和 `REVIEW_POLICY_SECTIONS` 决定（修复沿用写作阶段），一节可以发给多个阶段；改标题要同步改这些清单。本段不发给模型。
+这份文件只写判断和写作方法，中英文笔记共用。输入输出格式、系统会检查的硬规则、成品语言和按语言给出的固定写法（如总结标题、Callout 标题）写在阶段提示词里：核实规划在 `organizer_research.py`，其余在 `organizer_protocols.py`，固定写法取自 `note_language.py`。每个 `##` 小节发给哪些阶段，由 `organizer_protocols.py` 的 `ANALYSIS_POLICY_SECTIONS`、`RESEARCH_POLICY_SECTIONS`、`RENDER_POLICY_SECTIONS` 和 `REVIEW_POLICY_SECTIONS` 决定（修复沿用写作阶段），一节可以发给多个阶段；改标题要同步改这些清单。本段不发给模型。
 
 ## 内容账本
 
@@ -74,7 +74,7 @@
   - 清单测评：对比表（维度 × 选项）→ 各项要点 → 怎么选。
   - 资讯事件：发生了什么 → 时间线 → 原因和影响。
   - 混合型：按内容段落分别套用上面的骨架。
-- `## 总结` 只提炼行动建议或适用边界，不重复摘要。
+- 总结章节只提炼行动建议或适用边界，不重复摘要。
 
 ## 写作方式
 

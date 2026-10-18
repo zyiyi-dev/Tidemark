@@ -89,6 +89,7 @@ extension AppState {
             let launchTranscriptionEngine = transcriptionEngine
             let launchVideoUnderstandingEnabled = videoUnderstandingEnabled
             let launchNoteEvidenceEnabled = noteEvidenceEnabled
+            let launchNoteLanguage = noteLanguage
             let started = try await backend.start(configuration: BackendLaunchConfiguration(
                 profile: profile,
                 dataDirectory: workspaceStore.dataDirectory(for: profile),
@@ -98,7 +99,8 @@ extension AppState {
                 credentials: credentials ?? StoredCredentials(),
                 transcriptionEngine: launchTranscriptionEngine,
                 videoUnderstandingEnabled: launchVideoUnderstandingEnabled,
-                noteEvidenceEnabled: launchNoteEvidenceEnabled
+                noteEvidenceEnabled: launchNoteEvidenceEnabled,
+                noteLanguage: launchNoteLanguage
             ))
             guard epoch == sessionEpoch else { return false }
             health = started
@@ -110,6 +112,9 @@ extension AppState {
             }
             if noteEvidenceEnabled != launchNoteEvidenceEnabled {
                 try await api.updateNoteEvidenceEnabled(noteEvidenceEnabled)
+            }
+            if noteLanguage != launchNoteLanguage {
+                try await api.updateNoteLanguage(noteLanguage)
             }
             guard epoch == sessionEpoch else { return false }
             return await openWorkbenchOnStartedWorker()

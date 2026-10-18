@@ -131,13 +131,13 @@ async def test_download_checkpoint_restores_metadata_and_checks_duplicate_before
 async def test_asr_task_id_is_reused_after_restart_and_cleared_on_redownload(tmp_path: Path) -> None:
     manager, job_id, work = make_job(tmp_path)
     seed_download(work, SOURCE_URL, "asr-resume")
-    manager.db.update_job(job_id, details_json={"asr_task_id": "cloud-task-123"})
+    manager.db.update_job(job_id, details_json={"note_language": "zh", "asr_task_id": "cloud-task-123"})
     await manager._process(job_id)
     assert FakeClient.existing_task_ids == ["cloud-task-123"]
 
     other, other_id, other_work = make_job(tmp_path / "second")
     (other_work / "audio.mp3").write_bytes(b"audio-without-checkpoint")
-    other.db.update_job(other_id, details_json={"asr_task_id": "stale-cloud-task"})
+    other.db.update_job(other_id, details_json={"note_language": "zh", "asr_task_id": "stale-cloud-task"})
     await other._process(other_id)
 
     assert FakeDownloader.calls == 1
@@ -554,9 +554,10 @@ def test_placeholder_title_is_never_kept(note_title, job_title, body_title, expe
         category="Java",
         markdown=f"---\ntitle: {note_title}\ntags: [人工智能, 工作流, 知识管理]\n---\n# {note_title}\n\n{body}正文。\n",
     )
-    edited = JobManager._apply_draft_edits(note, title="等待获取视频标题", category=None)
+    edited = JobManager._apply_draft_edits(note, title="等待获取视频标题", category=None, language="zh")
     repaired = JobManager._repair_placeholder_title(
-        edited, {"source_url": SOURCE_URL, "canonical_url": SOURCE_URL, "title": job_title}
+        edited,
+        {"source_url": SOURCE_URL, "canonical_url": SOURCE_URL, "title": job_title, "details": {"note_language": "zh"}},
     )
     assert repaired.title == expected
     assert "等待获取视频标题" not in repaired.markdown
@@ -571,7 +572,7 @@ def test_manual_draft_body_preserves_system_metadata_and_rejects_links():
     note = OrganizedNote("标题", "待归类", original)
     _, body = split_frontmatter_block(original)
     edited = JobManager._apply_draft_edits(
-        replace(note), title="新标题", category="学习", body=body.replace("旧正文", "人工修正正文")
+        replace(note), title="新标题", category="学习", language="zh", body=body.replace("旧正文", "人工修正正文")
     )
     assert edited.category == "学习"
     assert "人工修正正文" in edited.markdown
@@ -580,7 +581,7 @@ def test_manual_draft_body_preserves_system_metadata_and_rejects_links():
     assert "evidence: [官方（example.org，已核实）]" in edited.markdown
     for invalid in ["", body + "\nhttps://untrusted.example", body + "\n[[不存在的笔记]]"]:
         with pytest.raises(ValueError):
-            JobManager._apply_draft_edits(replace(note), title=None, category=None, body=invalid)
+            JobManager._apply_draft_edits(replace(note), title=None, category=None, language="zh", body=invalid)
     assert note.markdown == original
 
 
@@ -817,7 +818,7 @@ async def test_failed_stage_records_this_attempt_and_keeps_other_timings(tmp_pat
         seed_download(work, SOURCE_URL, "asr-fail")
     elif stage == "organize":
         seed_transcript(work, "已有转写")
-    manager.db.update_job(job_id, details_json={"stage_timings": previous, "asr_task_id": "keep"})
+    manager.db.update_job(job_id, details_json={"note_language": "zh", "stage_timings": previous, "asr_task_id": "keep"})
 
     class Boom:
         def __init__(self, *_args, **_kwargs) -> None:

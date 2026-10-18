@@ -153,7 +153,7 @@ def test_contradicted_claim_is_marked_and_must_not_be_asserted() -> None:
     evidence = [_evidence("verified", unit_ids=[]), _evidence("conflicted")]
     assert unverified_claim_texts(analysis, evidence) == ["这项技术的准确率为 99%"]
     prompt = render_user_prompt("暂存", analysis, evidence)
-    assert "“来源不支持”清单" in prompt and "- 这项技术的准确率为 99%" in prompt
+    assert "“来源不支持”清单" in prompt and "1. 这项技术的准确率为 99%" in prompt
     # Personal accounts stay unmarked even when a source contradicts them.
     personal = _analysis("我月入三万", claim_type="personal_account")
     assert unverified_claim_texts(personal, [_evidence("conflicted")]) == []

@@ -36,6 +36,7 @@ from app.models import (
     VideoMetadata,
 )
 from app.note_format import NoteFormatter
+from app.note_language import wording
 from app.note_quality_warnings import (
     content_unresolved_warnings,
     extract_quality_warnings,
@@ -74,7 +75,6 @@ ResearchCheckpoint = Callable[[Analysis, list[Evidence], Usage], Awaitable[None]
 DraftCheckpoint = Callable[[str], Awaitable[None]]
 
 _ANALYSIS_STAGE = "分析字幕与核实需求"
-_LISTED_CONFLICT_SUMMARY = "公开来源与视频说法不一致：部分说法与查到的来源不符，见正文“未核实”提示"
 # One alignment retry, and each of those two requests is one `_complete` call
 # of at most 3 requests. One analysis therefore calls the model at most 6 times.
 _ANALYSIS_RETRY_RULE = (
@@ -177,6 +177,7 @@ class _OrganizeRun:
     progress: ProgressCallback
     checkpoint: ResearchCheckpoint | None
     draft_checkpoint: DraftCheckpoint | None
+    language: str
     analysis: Analysis | None = None
     evidence: list[Evidence] | None = None
 
@@ -189,15 +190,18 @@ class _OrganizeRun:
             await self.draft_checkpoint(markdown)
 
     def finalize(self, markdown: str) -> str:
-        return TranscriptOrganizer._finalize_markdown(markdown, self.analysis, self.metadata, self.evidence)
+        return TranscriptOrganizer._finalize_markdown(
+            markdown, self.analysis, self.metadata, self.evidence, self.language
+        )
 
     def validate(self, markdown: str) -> list[str]:
         return TranscriptOrganizer._validate_markdown(
-            markdown, self.metadata, self.related_notes, self.evidence
+            markdown, self.metadata, self.related_notes, self.evidence, self.language
         )
 
 
 class TranscriptOrganizer:
+    """Turns one job's material into a finished note in the job's note language."""
 
     def __init__(
         self,
@@ -207,7 +211,10 @@ class TranscriptOrganizer:
         vault_context_provider: Callable[[str], list[RetrievedNote]] | None = None,
         include_vault_excerpts: bool | None = None,
         research_control: Any = None,
+        note_language: str = "zh",
     ) -> None:
+        wording(note_language)
+        self.note_language = note_language
         self.client = client
         self.note_policy_path = note_policy_path or settings.note_policy_path
         self.fetcher = SafePageFetcher()
@@ -279,6 +286,7 @@ class TranscriptOrganizer:
         analysis: Analysis,
         metadata: VideoMetadata,
         evidence: list[Evidence] | None = None,
+        language: str = "zh",
     ) -> str:
         traced = list(evidence or [])
         return NoteFormatter.finalize_markdown(
@@ -294,6 +302,7 @@ class TranscriptOrganizer:
             evidence=evidence_trace(traced),
             unverified_claims=unverified_claim_texts(analysis, traced),
             allowed_external_urls=_evidence_url_allowlist(traced),
+            language=language,
         )
 
     @staticmethod
@@ -302,12 +311,14 @@ class TranscriptOrganizer:
         metadata: VideoMetadata,
         related_notes: list[RetrievedNote] | None = None,
         evidence: list[Evidence] | None = None,
+        language: str = "zh",
     ) -> list[str]:
         return NoteFormatter.validate_markdown(
             markdown,
             expected_original_video_url=metadata.canonical_url or metadata.source_url,
             allowed_wiki_targets=TranscriptOrganizer._wiki_targets(related_notes or []),
             allowed_external_urls=_evidence_url_allowlist(evidence),
+            language=language,
         )
 
     async def organize(
@@ -356,16 +367,17 @@ class TranscriptOrganizer:
             initial_evidence=run.evidence,
             checkpoint=checkpoint,
             control=self.research_control,
+            note_language=run.language,
         )
         run.evidence = research.evidence
         search_attempts = research.search_attempts
 
-        quality_warnings = self._content_unresolved_from_evidence(analysis, run.evidence)
+        quality_warnings = self._content_unresolved_from_evidence(analysis, run.evidence, run.language)
         if initial_markdown is None:
             markdown = await self._render(run, search_attempts)
         else:
             markdown = initial_markdown
-        quality_warnings.extend(extract_quality_warnings(markdown))
+        quality_warnings.extend(extract_quality_warnings(markdown, run.language))
         if (
             initial_usage is not None
             and initial_markdown is not None
@@ -373,9 +385,9 @@ class TranscriptOrganizer:
         ):
             reasons = initial_usage.review_reasons
             if initial_usage.review_status == "blocked":
-                reasons = self._blocked_reasons(reasons)
-            quality_warnings.extend(self._reader_review_warnings(reasons, analysis, run.evidence))
-        quality_warnings = content_unresolved_warnings(quality_warnings)
+                reasons = self._blocked_reasons(reasons, run.language)
+            quality_warnings.extend(self._reader_review_warnings(reasons, analysis, run.evidence, run.language))
+        quality_warnings = content_unresolved_warnings(quality_warnings, run.language)
         markdown = await self._finalize_or_repair(run, remove_quality_warnings(markdown))
 
         restored_review = (
@@ -395,11 +407,11 @@ class TranscriptOrganizer:
         markdown = await self._finalize_with_quality_warnings(run, markdown, quality_warnings)
         decision = self._confirm_category(analysis, decision)
         note = OrganizedNote(
-            title=self._note_title(markdown, metadata, analysis),
+            title=self._note_title(markdown, metadata, analysis, run.language),
             category=decision.path,
             markdown=markdown.rstrip() + "\n",
             unresolved=content_unresolved_warnings(
-                extract_quality_warnings(markdown)
+                extract_quality_warnings(markdown, run.language), run.language
             ),
             sources=unique_by_url(research.sources, lambda source: source.url),
         )
@@ -449,6 +461,7 @@ class TranscriptOrganizer:
             progress=progress,
             checkpoint=checkpoint,
             draft_checkpoint=draft_checkpoint,
+            language=self.note_language,
         )
 
     async def _analyze(
@@ -466,6 +479,7 @@ class TranscriptOrganizer:
             run.categories,
             run.preferred_category,
             with_visuals=has_visual_segments(run.transcription),
+            language=run.language,
         )
         if initial_analysis is None:
             await run.progress(_ANALYSIS_STAGE, 58, {})
@@ -524,6 +538,7 @@ class TranscriptOrganizer:
                     run.note_policy,
                     run.related_notes,
                     with_visuals=has_visual_segments(run.transcription),
+                    language=run.language,
                 ),
             },
             {
@@ -608,7 +623,7 @@ class TranscriptOrganizer:
             if exc.usage:
                 run.usage.add(exc.usage)
             self._record_review(run.usage, "unavailable", [str(exc)])
-            return markdown, self._reader_review_warnings([str(exc)], analysis, evidence)
+            return markdown, self._reader_review_warnings([str(exc)], analysis, evidence, run.language)
         run.usage.add(review_usage)
         self._record_review(run.usage, review.status, list(review.reasons))
         warnings: list[str] = []
@@ -622,18 +637,19 @@ class TranscriptOrganizer:
                 self._record_review(run.usage, "blocked", list(review.reasons))
         if run.usage.review_status == "blocked":
             warnings = self._reader_review_warnings(
-                self._blocked_reasons(review.reasons), analysis, evidence
+                self._blocked_reasons(review.reasons, run.language), analysis, evidence, run.language
             )
         return reviewed, warnings
 
     @staticmethod
-    def _blocked_reasons(reasons: list[str]) -> list[str]:
+    def _blocked_reasons(reasons: list[str], language: str = "zh") -> list[str]:
         """Blocked-review reasons in reader wording; a reason without a content prefix gets one."""
+        prefix = wording(language).blocked_prefix + ("：" if language == "zh" else ": ")
         return [
             text
-            if content_unresolved_warnings([text]) or is_workflow_quality_warning(text)
-            else f"部分内容与外部来源不一致：{text}"
-            for text in humanize_quality_warnings(list(reasons or []))
+            if content_unresolved_warnings([text], language) or is_workflow_quality_warning(text, language)
+            else prefix + text
+            for text in humanize_quality_warnings(list(reasons or []), language)
         ]
 
     def _record_review(self, usage: Usage, status: str, reasons: list[str]) -> None:
@@ -650,8 +666,9 @@ class TranscriptOrganizer:
     ) -> str:
         markdown = self._insert_quality_warnings(
             remove_quality_warnings(markdown),
-            content_unresolved_warnings(quality_warnings),
+            content_unresolved_warnings(quality_warnings, run.language),
             run.analysis,
+            run.language,
         )
         markdown = run.finalize(markdown)
         await run.save_draft(markdown)
@@ -677,12 +694,12 @@ class TranscriptOrganizer:
         return decision
 
     @staticmethod
-    def _note_title(markdown: str, metadata: VideoMetadata, analysis: Analysis) -> str:
+    def _note_title(markdown: str, metadata: VideoMetadata, analysis: Analysis, language: str) -> str:
         return (
             NoteFormatter.usable_note_title(NoteFormatter.extract_title(markdown))
             or NoteFormatter.usable_note_title(metadata.title)
             or NoteFormatter.usable_note_title(analysis.proposed_title)
-            or NoteFormatter.FALLBACK_NOTE_TITLE
+            or NoteFormatter.fallback_note_title(language)
         )
 
     def _category_specs(self) -> list[CategorySpec]:
@@ -747,11 +764,13 @@ class TranscriptOrganizer:
         markdown: str,
         warnings: list[str],
         analysis: Analysis,
+        language: str,
     ) -> str:
         return insert_quality_warning(
             markdown,
             warnings,
             anchors=quality_warning_anchor_texts(analysis.content_units),
+            language=language,
         )
 
     @staticmethod
@@ -759,19 +778,23 @@ class TranscriptOrganizer:
         reasons: list[str],
         analysis: Analysis,
         evidence: list[Evidence],
+        language: str,
     ) -> list[str]:
         synthesized = TranscriptOrganizer._content_unresolved_from_evidence(
-            analysis, evidence
+            analysis, evidence, language
         )
-        return content_unresolved_warnings([*(reasons or []), *synthesized])
+        return content_unresolved_warnings([*(reasons or []), *synthesized], language)
 
     @staticmethod
     def _content_unresolved_from_evidence(
         analysis: Analysis,
         evidence: list[Evidence],
+        language: str = "zh",
     ) -> list[str]:
         # Claims in the 未核实 list already have a callout in the body; one summary
         # line keeps the note flagged without repeating them.
+        words = wording(language)
+        separator = "：" if language == "zh" else ": "
         listed = set(unverified_claim_texts(analysis, evidence))
         items: list[str] = []
         for item in evidence:
@@ -783,8 +806,10 @@ class TranscriptOrganizer:
             # Only sources that contradict the video warn; inconclusive evidence stays silent.
             if status != "conflicted" or not claim:
                 continue
-            items.append(_LISTED_CONFLICT_SUMMARY if claim in listed else f"公开来源与视频说法不一致：{claim}")
-        return content_unresolved_warnings(items)
+            items.append(
+                words.listed_conflict_summary if claim in listed else f"{words.conflict_prefix}{separator}{claim}"
+            )
+        return content_unresolved_warnings(items, language)
 
     @staticmethod
     def _evidence_targets_key_sentence(analysis: Analysis, item: Evidence) -> bool:
@@ -819,7 +844,9 @@ class TranscriptOrganizer:
         markdown: str,
         note_policy: str,
     ) -> tuple[QualityReview, Usage]:
-        system_prompt = review_system_prompt(note_policy, with_visuals=has_visual_segments(transcription))
+        system_prompt = review_system_prompt(
+            note_policy, with_visuals=has_visual_segments(transcription), language=self.note_language
+        )
         user_prompt = review_user_prompt(transcription, analysis, evidence, markdown)
         usage = Usage()
         try:

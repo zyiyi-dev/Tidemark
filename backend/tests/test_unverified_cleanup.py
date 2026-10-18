@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.models import Analysis, ContentUnit, Evidence, SearchSource
 from app.note_format import NoteFormatter
+from app.note_language import ALL_WORDINGS
 from app.note_quality_warnings import extract_quality_warnings, insert_quality_warning
 from app.note_unverified import apply_unverified_callouts
 from app.organizer import TranscriptOrganizer
@@ -106,4 +107,5 @@ def test_conflicted_has_one_name_in_notes_and_app() -> None:
     strings = ROOT / "macos/Sources/TidemarkApp/Resources"
     assert '"来源不符" = "Contradicted by sources";' in (strings / "en.lproj/Localizable.strings").read_text()
     assert '"来源不符" = "来源不符";' in (strings / "zh-Hans.lproj/Localizable.strings").read_text()
-    assert set(NoteFormatter._EVIDENCE_STATUS_LABELS) == {"verified", "unresolved", "conflicted"}
+    for words in ALL_WORDINGS:
+        assert set(words.evidence_status_labels) == {"verified", "unresolved", "conflicted"}

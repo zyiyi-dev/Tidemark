@@ -195,7 +195,7 @@ def make_database(tmp_path: Path) -> Database:
 def seed_job(database: Database, job_id: str, source_url: str, temp_dir: str) -> dict:
     """Insert a queued job without the duplicate check, so tests can seed odd states."""
     with database._connect() as conn:
-        return database._insert_queued_job(conn, job_id, source_url, temp_dir)
+        return database._insert_queued_job(conn, job_id, source_url, temp_dir, {"note_language": "zh"})
 
 
 def clear_runtime_probe_cache() -> None:
@@ -220,6 +220,7 @@ def bootstrap_fields(tmp_path: Path, **overrides: object) -> dict[str, object]:
         "model_configs": {},
         "firecrawl_api_key": "",
         "note_evidence_enabled": True,
+        "note_language": "zh",
         "asr_engine": "cloud",
         "video_understanding_enabled": False,
         "models_dir": str(tmp_path / "models"),
@@ -283,6 +284,7 @@ BOOTSTRAP_ENV_KEYS = (
     "TIDEMARK_VAULT_METADATA_CONTEXT_ENABLED",
     "TIDEMARK_VAULT_CONTEXT_ENABLED",
     "TIDEMARK_NOTE_EVIDENCE_ENABLED",
+    "TIDEMARK_NOTE_LANGUAGE",
     "TIDEMARK_ASR_ENGINE",
     "TIDEMARK_VIDEO_UNDERSTANDING_ENABLED",
     "TIDEMARK_MODELS_DIR",

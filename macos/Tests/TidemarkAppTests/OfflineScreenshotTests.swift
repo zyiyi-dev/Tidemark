@@ -143,6 +143,27 @@ func testDraftPreviewSetsUnverifiedCalloutsApart() throws {
     }
 }
 
+func testDraftPreviewStylesEnglishCalloutsByKindNotTitle() throws {
+    // The worker writes these titles for English notes; the style comes from the kind alone.
+    let pairs = [
+        ("> [!abstract] 核心摘要\n> 结论", "> [!abstract] Key takeaways\n> Conclusion"),
+        ("> [!tip] 补充\n> 背景", "> [!tip] Added context\n> Background"),
+        ("> [!warning] 未核实\n> 甲", "> [!warning] Unverified\n> A"),
+        ("> [!warning] 质量提示\n> 乙", "> [!warning] Quality warning\n> B"),
+    ]
+    for (chinese, english) in pairs {
+        let zh = DraftMarkdownPreview.parsedCallout(chinese)
+        let en = DraftMarkdownPreview.parsedCallout(english)
+        try expect(zh.kind == en.kind, "英文 Callout 的类型必须与中文一致：\(en)")
+        try expect(
+            DraftMarkdownPreview.calloutTone(zh.kind) == DraftMarkdownPreview.calloutTone(en.kind),
+            "英文 Callout 必须与中文同样着色：\(en)"
+        )
+    }
+    let unverified = DraftMarkdownPreview.parsedCallout("> [!warning] Unverified\n> A")
+    try expect(unverified.title == "Unverified" && DraftMarkdownPreview.calloutTone(unverified.kind) == .warning, "英文未核实块用警示色")
+}
+
 /// Offline renders of the settings pages and first-launch setup. Runs only
 /// with `TIDEMARK_CAPTURE_UI=1` and exports preview images for manual review;
 /// nothing compares them automatically.

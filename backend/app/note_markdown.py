@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from app.note_language import ABSTRACT_TITLES, ORIGINAL_TITLE_LABEL
+
 
 class DuplicateYamlKeyError(yaml.YAMLError):
     pass
@@ -47,11 +49,11 @@ _UniqueKeyLoader.add_constructor(
 
 CALLOUT_START = re.compile(r"^>\s*\[!")
 ABSTRACT_HEADER_LINE = re.compile(
-    r"^>\s*\[!abstract\](?:\s+核心摘要)?\s*$",
+    rf"^>\s*\[!abstract\](?:\s+(?:{ABSTRACT_TITLES}))?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 H1_LINE = re.compile(r"^#\s+\S")
-ORIGINAL_TITLE_LINE = re.compile(r"^\s*原视频标题\s*[：:]")
+ORIGINAL_TITLE_LINE = re.compile(rf"^\s*{ORIGINAL_TITLE_LABEL}")
 _FENCE_OPEN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _FRONTMATTER_CLOSE = re.compile(r"(?m)^---\s*$")
 

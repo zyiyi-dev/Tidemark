@@ -11,6 +11,14 @@ import yaml
 
 from app import note_unverified
 from app.models import is_source_tag
+from app.note_language import (
+    ABSTRACT_TITLES,
+    ORIGINAL_TITLE_LABEL,
+    SYSTEM_CALLOUT_TITLES,
+    TIP_TITLES,
+    content_type_label,
+    wording,
+)
 from app.note_links import (
     body_contains_external_link,
     contains_external_link,
@@ -54,12 +62,6 @@ class NoteFormatter:
     _GENERIC_DOUYIN_TITLE = re.compile(
         r"在抖音记录美好生活(?:\d{8})?[-–—]抖音"
     )
-    _EVIDENCE_STATUS_LABELS = {
-        "verified": "已核实",
-        "unresolved": "未找到依据",
-        "conflicted": "来源不符",
-    }
-    FALLBACK_NOTE_TITLE = "未命名视频笔记"
     _ANY_ABSTRACT_LINE = re.compile(r"^>\s*\[!abstract\]", re.IGNORECASE | re.MULTILINE)
     _WIKI_LINK_PATTERN = re.compile(r"\[\[([^\[\]]+)\]\]")
     _H1_TEXT = re.compile(r"(?m)^#\s+(.+?)\s*$")
@@ -81,7 +83,8 @@ class NoteFormatter:
     )
     _SPOKEN_TIME_PHRASE = re.compile(
         rf"口播时间\s*[：:]?\s*{_TIMECODE_RANGE}\s*处?|(?<![现正])在\s*"
-        rf"(?:{_TIMECODE_RANGE}\s*处|{_POSITION_RANGE}\s*处?)"
+        rf"(?:{_TIMECODE_RANGE}\s*处|{_POSITION_RANGE}\s*处?)|"
+        rf"(?i:\b(?:at|around)\s+(?:the\s+)?{_POSITION_RANGE}(?:\s+mark)?)"
     )
     _SPOKEN_TIME_LABEL = re.compile(r"口播时间")
     _EMPTY_WRAPPER = re.compile(r"[（(]\s*[)）]")
@@ -123,6 +126,7 @@ class NoteFormatter:
         *,
         fallback_title: str = "",
         fallback_tags: list[str] | None = None,
+        language: str = "zh",
     ) -> str:
         repaired = cls.strip_markdown_fence(markdown)
         repaired = cls._close_frontmatter_before_h1(repaired)
@@ -131,9 +135,9 @@ class NoteFormatter:
             return repaired
         frontmatter, body = parsed
         frontmatter = cls._repair_title_and_tags(frontmatter, body, fallback_title, fallback_tags)
-        body = cls._normalize_abstract_headers(body)
-        body = cls._promote_leading_summary_quote(body)
-        body = cls.normalize_abstract(body)
+        body = cls._normalize_abstract_headers(body, language)
+        body = cls._promote_leading_summary_quote(body, language)
+        body = cls.normalize_abstract(body, language)
         body = cls.place_title_before_abstract(body)
         body = cls.limit_non_abstract_callouts(body)
         return f"---\n{frontmatter}---\n{body}".strip()
@@ -192,7 +196,7 @@ class NoteFormatter:
         return f"---\n{frontmatter}\n---\n{body}"
 
     @staticmethod
-    def _promote_leading_summary_quote(body: str) -> str:
+    def _promote_leading_summary_quote(body: str, language: str = "zh") -> str:
         """Without any abstract, turn the first standalone quote after the H1 into one."""
         lines = body.splitlines()
         if not lines:
@@ -222,17 +226,17 @@ class NoteFormatter:
                 continue
             if previous_nonempty_line(lines, index).lstrip().startswith(">"):
                 continue
-            lines.insert(index, "> [!abstract] 核心摘要")
+            lines.insert(index, f"> [!abstract] {wording(language).abstract_title}")
             return "\n".join(lines)
         return body
 
     @classmethod
-    def _normalize_abstract_headers(cls, body: str) -> str:
+    def _normalize_abstract_headers(cls, body: str, language: str = "zh") -> str:
         """Merge adjacent independent summary headers; ignore `> [!abstract] 其他标题`."""
         structural = mask_fenced_code(body)
         header = (
-            r">[ \t]*\[!(?:abstract\](?:[ \t]+核心摘要)?|"
-            r"[\w-]+\][ \t]+核心摘要)[ \t]*$"
+            rf">[ \t]*\[!(?:abstract\](?:[ \t]+(?:{ABSTRACT_TITLES}))?|"
+            rf"[\w-]+\][ \t]+(?:{ABSTRACT_TITLES}))[ \t]*$"
         )
         repeated = re.compile(rf"(?mi)^{header}(?:\n(?:>[ \t]*\n)*{header})+")
         for match in reversed(list(repeated.finditer(structural))):
@@ -241,15 +245,17 @@ class NoteFormatter:
             preceding = structural[: match.start()].splitlines()
             if preceding and preceding[-1].lstrip().startswith(">"):
                 continue
-            body = body[: match.start()] + "> [!abstract] 核心摘要" + body[match.end() :]
+            body = body[: match.start()] + f"> [!abstract] {wording(language).abstract_title}" + body[match.end() :]
         return body
 
     @staticmethod
     def _sentences(text: str) -> list[str]:
-        return [part.strip() for part in re.split(r"(?<=[。！？；])", text) if part.strip()]
+        # An English sentence ends at . ! ? or ; followed by a space and the next sentence.
+        parts = re.split(r"(?<=[。！？；])|(?<=[.!?;])\s+(?=[A-Z0-9\"“‘(])", text)
+        return [part.strip() for part in parts if part.strip()]
 
     @classmethod
-    def normalize_abstract(cls, body: str) -> str:
+    def normalize_abstract(cls, body: str, language: str = "zh") -> str:
         """Reshape the first independent abstract into one conclusion line plus 1–5 bullets."""
         lines = body.splitlines()
         structural_lines = mask_fenced_code(body).splitlines()
@@ -275,7 +281,8 @@ class NoteFormatter:
         if not conclusion or not bullets:
             return body
         if len(bullets) > 5:
-            bullets = bullets[:4] + ["；".join(item.rstrip("；") for item in bullets[4:])]
+            separator = wording(language).clause_separator
+            bullets = bullets[:4] + [separator.join(item.rstrip(separator.strip()) for item in bullets[4:])]
         lines[header_index:end] = [
             lines[header_index],
             f"> {conclusion}",
@@ -341,15 +348,20 @@ class NoteFormatter:
         ).strip()
 
     _CALLOUT_HEADER = re.compile(r"^>\s*\[!(?P<kind>[\w-]+)\](?P<title>.*)$", re.IGNORECASE)
-    _CALLOUT_LIMITS = {"补充": 4, "其它": 2}
+    _CALLOUT_LIMITS = {"tip": 4, "other": 2}
+    # Whole sentences, so the App can translate them.
+    _SUMMARY_HEADING_ERRORS = {
+        "zh": "必须且只能包含一个总结章节，标题固定为 `## 总结`",
+        "en": "必须且只能包含一个总结章节，标题固定为 `## Summary`",
+    }
 
     @staticmethod
     def _callout_limit_group(kind: str, title: str) -> str | None:
         """Which count a callout falls under; None for abstract, 质量提示 and 未核实."""
         title = title.strip()
-        if kind.lower() == "abstract" or title in {"质量提示", "未核实"}:
+        if kind.lower() == "abstract" or title in SYSTEM_CALLOUT_TITLES:
             return None
-        return "补充" if kind.lower() == "tip" and title == "补充" else "其它"
+        return "tip" if kind.lower() == "tip" and title in TIP_TITLES else "other"
 
     @classmethod
     def limit_non_abstract_callouts(cls, body: str) -> str:
@@ -387,38 +399,41 @@ class NoteFormatter:
         evidence: list[dict[str, str]] | None = None,
         unverified_claims: list[str] | None = None,
         allowed_external_urls: set[str] | None = None,
+        language: str = "zh",
     ) -> str:
         repaired = cls.local_repair_markdown(
             markdown,
             fallback_title=fallback_title,
             fallback_tags=fallback_tags,
+            language=language,
         )
         repaired = cls.remove_reference_section(repaired)
         repaired = cls.remove_original_video_info_callout(repaired)
-        repaired = cls.replace_pending_warning(repaired)
+        repaired = cls.replace_pending_warning(repaired, language)
         repaired = cls._clean_body_and_title(
             repaired,
             original_title=original_title,
             fallback_title=fallback_title,
             allowed_urls=allowed_external_urls,
+            language=language,
         )
         fields: dict[str, Any] = {"source": original_video_url}
         for key, value in (
             ("author", author),
             ("published", published),
-            ("content_type", content_type),
+            ("content_type", content_type_label(content_type.strip(), language)),
             ("verification", verification),
         ):
             if value.strip():
                 fields[key] = value.strip()
-        formatted_evidence = cls.format_evidence_lines(evidence)
+        formatted_evidence = cls.format_evidence_lines(evidence, language)
         if formatted_evidence:
             fields["evidence"] = formatted_evidence
         else:
             # evidence lists research sources only; one the model wrote itself is dropped.
             repaired = cls._drop_frontmatter_key(repaired, "evidence")
         repaired = cls.upsert_frontmatter_fields(repaired, fields)
-        return note_unverified.apply_unverified_callouts(repaired, unverified_claims or [])
+        return note_unverified.apply_unverified_callouts(repaired, unverified_claims or [], language)
 
     @classmethod
     def stamp_note_metadata(
@@ -429,14 +444,16 @@ class NoteFormatter:
         completed_at: str,
         original_title: str = "",
         allowed_external_urls: set[str] | None = None,
+        language: str = "zh",
     ) -> str:
         cleaned = cls._clean_body_and_title(
             markdown,
             original_title=original_title,
             fallback_title="",
             allowed_urls=allowed_external_urls,
+            language=language,
         )
-        cleaned = cls.refresh_evidence_field(cleaned)
+        cleaned = cls.refresh_evidence_field(cleaned, language)
         return cls.upsert_frontmatter_fields(
             cleaned,
             {
@@ -453,6 +470,7 @@ class NoteFormatter:
         original_title: str,
         fallback_title: str,
         allowed_urls: set[str] | None,
+        language: str,
     ) -> str:
         """Shared finalize/stamp pass: transcript traces, titles, unobserved links."""
         cleaned = cls.remove_transcript_footnotes(markdown)
@@ -462,8 +480,9 @@ class NoteFormatter:
             cleaned,
             original_title=effective_original,
             fallback_title=fallback_title,
+            language=language,
         )
-        cleaned = cls.insert_original_video_title(cleaned, effective_original)
+        cleaned = cls.insert_original_video_title(cleaned, effective_original, language)
         return cls.remove_body_urls(cleaned, allowed_external_urls=allowed_urls)
 
     @classmethod
@@ -491,15 +510,19 @@ class NoteFormatter:
             return ""
         return title
 
+    @staticmethod
+    def fallback_note_title(language: str = "zh") -> str:
+        return wording(language).fallback_note_title
+
     @classmethod
     def _original_title_from_line(cls, line: str) -> str:
-        return cls.usable_note_title(re.sub(r"^\s*原视频标题\s*[：:]\s*", "", line))
+        return cls.usable_note_title(re.sub(rf"^\s*{ORIGINAL_TITLE_LABEL}\s*", "", line))
 
     @classmethod
     def original_video_title_from_markdown(cls, markdown: str) -> str:
         _, body = split_frontmatter_block(markdown)
         for line in body.splitlines():
-            match = re.match(r"^\s*原视频标题\s*[：:]\s*(.+?)\s*$", line)
+            match = re.match(rf"^\s*{ORIGINAL_TITLE_LABEL}\s*(.+?)\s*$", line)
             if not match:
                 continue
             extracted = cls.usable_note_title(match.group(1))
@@ -520,6 +543,7 @@ class NoteFormatter:
         *,
         original_title: str = "",
         fallback_title: str = "",
+        language: str = "zh",
     ) -> str:
         current = cls.extract_title(markdown)
         if cls.usable_note_title(current):
@@ -528,7 +552,7 @@ class NoteFormatter:
             cls.usable_note_title(original_title)
             or cls.original_video_title_from_markdown(markdown)
             or cls.usable_note_title(fallback_title)
-            or cls.FALLBACK_NOTE_TITLE
+            or cls.fallback_note_title(language)
         )
         return cls.apply_title(markdown, resolved)
 
@@ -548,7 +572,7 @@ class NoteFormatter:
         return f"---\n{frontmatter.rstrip()}\n---\n{body}".rstrip() + "\n"
 
     @classmethod
-    def insert_original_video_title(cls, markdown: str, title: str) -> str:
+    def insert_original_video_title(cls, markdown: str, title: str, language: str = "zh") -> str:
         """Keep exactly one `原视频标题：` line, directly below the H1."""
         original_title = cls.usable_note_title(title)
         lines = markdown.splitlines()
@@ -588,7 +612,8 @@ class NoteFormatter:
         rest = lines[title_index + 1 :]
         while rest and not rest[0].strip():
             rest = rest[1:]
-        lines = lines[: title_index + 1] + ["", f"原视频标题：{original_title}", ""] + rest
+        prefix = wording(language).original_title_prefix
+        lines = lines[: title_index + 1] + ["", f"{prefix}{original_title}", ""] + rest
         return "\n".join(lines).strip()
 
     @staticmethod
@@ -609,8 +634,8 @@ class NoteFormatter:
     # --- Evidence and frontmatter fields -----------------------------------------------------
 
     @classmethod
-    def format_evidence_lines(cls, evidence: Any) -> list[str]:
-        lines = (cls._format_evidence_line(item) for item in cls._coerce_evidence_items(evidence))
+    def format_evidence_lines(cls, evidence: Any, language: str = "zh") -> list[str]:
+        lines = (cls._format_evidence_line(item, language) for item in cls._coerce_evidence_items(evidence))
         return list(dict.fromkeys(line for line in lines if line))
 
     @classmethod
@@ -635,7 +660,7 @@ class NoteFormatter:
         return []
 
     @classmethod
-    def _format_evidence_line(cls, item: Any) -> str:
+    def _format_evidence_line(cls, item: Any, language: str) -> str:
         if isinstance(item, str):
             return re.sub(r"\s+", " ", item).strip()
         if not isinstance(item, dict):
@@ -645,24 +670,25 @@ class NoteFormatter:
         site = re.sub(r"\s+", " ", str(item.get("site") or "")).strip()
         site = site.removeprefix("www.")
         status = str(item.get("status") or "").strip().lower()
-        label = cls._EVIDENCE_STATUS_LABELS.get(status, "")
+        words = wording(language)
+        label = words.evidence_status_labels.get(status, "")
         title = title or site
         if not title:
             return ""
         extras = [part for part in (site if site and site not in title else "", label) if part]
         if extras:
-            return f"{title}（{'，'.join(extras)}）"
+            return words.evidence_line.format(title=title, extras=words.evidence_separator.join(extras))
         return title
 
     @classmethod
     def refresh_research_metadata(
         cls, markdown: str, *, verification: str,
-        evidence: list[dict[str, str]], evidence_enabled: bool,
+        evidence: list[dict[str, str]], evidence_enabled: bool, language: str = "zh",
     ) -> str:
         """Refresh managed properties without running body/title repair on an edited draft."""
         _, body = split_frontmatter_block(markdown)
         fields: dict[str, Any] = {"verification": verification}
-        formatted = cls.format_evidence_lines(evidence) if evidence_enabled else []
+        formatted = cls.format_evidence_lines(evidence, language) if evidence_enabled else []
         if formatted:
             fields["evidence"] = formatted
         else:
@@ -672,11 +698,11 @@ class NoteFormatter:
         return frontmatter + body
 
     @classmethod
-    def refresh_evidence_field(cls, markdown: str) -> str:
+    def refresh_evidence_field(cls, markdown: str, language: str = "zh") -> str:
         loaded = cls._frontmatter_mapping(markdown)
         if loaded is None:
             return markdown
-        formatted = cls.format_evidence_lines(loaded.get("evidence"))
+        formatted = cls.format_evidence_lines(loaded.get("evidence"), language)
         if not formatted or formatted == loaded.get("evidence"):
             return markdown
         return cls.upsert_frontmatter_fields(markdown, {"evidence": formatted})
@@ -724,19 +750,21 @@ class NoteFormatter:
 
     # --- Body cleanup ------------------------------------------------------------------------
 
-    @staticmethod
-    def remove_reference_section(markdown: str) -> str:
+    _REFERENCE_HEADING = r"## (?:参考资料|References)"
+
+    @classmethod
+    def remove_reference_section(cls, markdown: str) -> str:
         structural = mask_fenced_code(markdown)
-        matches = list(re.finditer(r"(?ms)^## 参考资料\s*$.*?(?=^##\s|\Z)", structural))
+        matches = list(re.finditer(rf"(?ms)^{cls._REFERENCE_HEADING}\s*$.*?(?=^##\s|\Z)", structural))
         for match in reversed(matches):
             markdown = markdown[: match.start()] + markdown[match.end() :]
         return markdown.rstrip()
 
     @staticmethod
-    def replace_pending_warning(markdown: str) -> str:
+    def replace_pending_warning(markdown: str, language: str = "zh") -> str:
         return re.sub(
             r"(?mi)^>\s*\[!warning\]\s*待核实\s*$",
-            "> [!warning] 质量提示",
+            f"> [!warning] {wording(language).quality_title}",
             markdown,
         )
 
@@ -779,7 +807,7 @@ class NoteFormatter:
     def body_has_timecode(cls, markdown: str) -> bool:
         _, body = split_frontmatter_block(markdown)
         structural = mask_fenced_code(body)
-        structural = re.sub(r"(?m)^\s*原视频标题\s*[：:].*$", "", structural)
+        structural = re.sub(rf"(?m)^\s*{ORIGINAL_TITLE_LABEL}.*$", "", structural)
         return any(
             pattern.search(structural)
             for pattern in (
@@ -829,7 +857,7 @@ class NoteFormatter:
         while index < len(lines):
             line = lines[index]
             if not fenced[index] and re.match(
-                r"^>\s*\[!quote\]\s*原视频信息\s*$", line, re.IGNORECASE
+                r"^>\s*\[!quote\]\s*(?:原视频信息|Original video info(?:rmation)?)\s*$", line, re.IGNORECASE
             ):
                 index += 1
                 while index < len(lines) and (
@@ -898,13 +926,18 @@ class NoteFormatter:
         expected_original_video_url: str = "",
         allowed_wiki_targets: set[str] | None = None,
         allowed_external_urls: set[str] | None = None,
+        language: str = "zh",
     ) -> list[str]:
-        """Reader-facing reasons the finished note breaks the note policy; empty when valid."""
+        """Reader-facing reasons the finished note breaks the note policy; empty when valid.
+
+        The summary heading must be the note language's; other structures are
+        recognised in either language.
+        """
         structural = mask_fenced_code(markdown)
         errors, title = cls._frontmatter_errors(markdown, expected_original_video_url)
-        errors += cls._structure_errors(structural, title)
+        errors += cls._structure_errors(structural, title, language)
         errors += cls._content_rule_errors(
-            markdown, structural, allowed_wiki_targets, allowed_external_urls
+            markdown, structural, allowed_wiki_targets, allowed_external_urls, language
         )
         return errors
 
@@ -954,7 +987,7 @@ class NoteFormatter:
             return {}, ["YAML frontmatter 必须可以被正确解析"]
 
     @classmethod
-    def _structure_errors(cls, structural: str, title: str) -> list[str]:
+    def _structure_errors(cls, structural: str, title: str, language: str) -> list[str]:
         """H1, abstract and summary: each exactly once, in that order."""
         errors: list[str] = []
         h1s = cls._H1_TEXT.findall(structural)
@@ -973,9 +1006,10 @@ class NoteFormatter:
             errors.append("必须且只能包含一个核心摘要 Callout")
         elif not cls._abstract_is_well_formed(structural[abstract_headers[0].end() :]):
             errors.append("核心摘要必须包含一句结论和 1–5 个要点")
-        summary_headers = list(re.finditer(r"(?m)^## 总结\s*$", structural))
+        summary_heading = wording(language).summary_heading
+        summary_headers = list(re.finditer(rf"(?m)^{re.escape(summary_heading)}\s*$", structural))
         if len(summary_headers) != 1:
-            errors.append("必须且只能包含一个总结章节，标题固定为 `## 总结`")
+            errors.append(cls._SUMMARY_HEADING_ERRORS[language])
         if (
             len(h1s) == 1
             and len(abstract_headers) == 1
@@ -1012,6 +1046,7 @@ class NoteFormatter:
         structural: str,
         allowed_wiki_targets: set[str] | None,
         allowed_external_urls: set[str] | None,
+        language: str,
     ) -> list[str]:
         errors: list[str] = []
         prose = mask_inline_code(structural)
@@ -1020,12 +1055,13 @@ class NoteFormatter:
             errors.append(wiki_error)
         if re.search(r"\[\^[^\]]+\](?::)?", prose):
             errors.append("最终笔记不得包含字幕脚注")
-        if len(re.findall(r"(?m)^\s*原视频标题\s*[：:]", markdown)) > 1:
+        if len(re.findall(rf"(?m)^\s*{ORIGINAL_TITLE_LABEL}", markdown)) > 1:
             errors.append("原视频标题不得重复")
         if "[!warning] 待核实" in markdown:
             errors.append("成功笔记不得包含待核实项")
         if re.search(
-            r"(?m)^##\s*(?:原始)?(?:字幕(?:全文)?|转录(?:文本)?|逐字稿)\s*$",
+            r"(?m)^##\s*(?:(?:原始)?(?:字幕(?:全文)?|转录(?:文本)?|逐字稿)|"
+            r"(?i:(?:full\s+|raw\s+)?(?:transcript|subtitles|captions)))\s*$",
             structural,
         ):
             errors.append("最终笔记不得附带原始字幕")
@@ -1034,14 +1070,14 @@ class NoteFormatter:
             for match in map(cls._CALLOUT_HEADER.match, structural.splitlines())
             if match
         ]
-        if groups.count("补充") > cls._CALLOUT_LIMITS["补充"]:
+        if groups.count("tip") > cls._CALLOUT_LIMITS["tip"]:
             errors.append("补充 Callout 最多四个")
-        if groups.count("其它") > cls._CALLOUT_LIMITS["其它"]:
+        if groups.count("other") > cls._CALLOUT_LIMITS["other"]:
             errors.append("非摘要 Callout 最多两个")
         if len(re.findall(r"==.+?==", structural)) > 2:
             errors.append("高亮最多两处")
         errors += mermaid_errors(markdown)
-        if re.search(r"(?m)^## 参考资料\s*$", structural):
+        if re.search(rf"(?m)^{cls._REFERENCE_HEADING}\s*$", structural):
             errors.append("不得包含参考资料章节")
         _, body = split_frontmatter_block(markdown)
         if body_contains_external_link(body, allowed_external_urls):

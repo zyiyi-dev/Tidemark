@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 
+from app.note_language import NOTE_LANGUAGES
 from app.test_guard import require_isolated_path
 
 
@@ -60,6 +61,13 @@ def _video_understanding_enabled_from_environment() -> bool:
     return _bool_from_environment("TIDEMARK_VIDEO_UNDERSTANDING_ENABLED", default=False)
 
 
+def _note_language_from_environment() -> str:
+    language = os.environ.get("TIDEMARK_NOTE_LANGUAGE", "zh").strip() or "zh"
+    if language not in NOTE_LANGUAGES:
+        raise ValueError("TIDEMARK_NOTE_LANGUAGE 必须是 zh 或 en")
+    return language
+
+
 def _positive_int_from_environment(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or not str(raw).strip():
@@ -74,10 +82,16 @@ def _positive_int_from_environment(name: str, default: int) -> int:
 
 
 class NoteOutputPreferences:
-    """Process-memory note output flags. Defaults match Settings at import."""
+    """Process-memory note output choices. Defaults match Settings at import.
 
-    def __init__(self, evidence_enabled: bool = True) -> None:
+    Evidence applies when a note is written. The note language is the App's
+    resolved choice ("follow the interface" is resolved there); it is read when
+    a job is created, so a job keeps the language it was submitted with.
+    """
+
+    def __init__(self, evidence_enabled: bool = True, language: str = "zh") -> None:
         self._evidence_enabled = bool(evidence_enabled)
+        self._language = self._validated_language(language)
 
     @property
     def evidence_enabled(self) -> bool:
@@ -86,6 +100,20 @@ class NoteOutputPreferences:
     def set_evidence_enabled(self, enabled: bool) -> bool:
         self._evidence_enabled = bool(enabled)
         return self._evidence_enabled
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    def set_language(self, language: str) -> str:
+        self._language = self._validated_language(language)
+        return self._language
+
+    @staticmethod
+    def _validated_language(language: str) -> str:
+        if language not in NOTE_LANGUAGES:
+            raise ValueError("笔记语言必须是 zh 或 en")
+        return language
 
 
 class ProcessingPreferences:
@@ -144,6 +172,7 @@ class Settings:
     )
     vault_context_enabled: bool = os.environ.get("TIDEMARK_VAULT_CONTEXT_ENABLED") == "1"
     note_evidence_enabled: bool = _note_evidence_enabled_from_environment()
+    note_language: str = _note_language_from_environment()
     asr_engine: str = _asr_engine_from_environment()
     video_understanding_enabled: bool = _video_understanding_enabled_from_environment()
     models_dir: Path = Path(os.environ.get("TIDEMARK_MODELS_DIR", str(DEFAULT_MODELS_DIR)))
@@ -203,7 +232,7 @@ class Settings:
 
 
 settings = Settings()
-note_output = NoteOutputPreferences(settings.note_evidence_enabled)
+note_output = NoteOutputPreferences(settings.note_evidence_enabled, settings.note_language)
 processing = ProcessingPreferences(settings.asr_engine, settings.video_understanding_enabled)
 
 # Output budgets are estimates, not live-model measurements. A 60-minute Chinese

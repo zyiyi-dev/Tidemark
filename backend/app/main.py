@@ -63,6 +63,10 @@ class NoteEvidenceRequest(BaseModel):
     note_evidence_enabled: bool
 
 
+class NoteLanguageRequest(BaseModel):
+    note_language: Literal["zh", "en"]
+
+
 class ResearchActionRequest(BaseModel):
     action: Literal["finish", "resume", "refresh"]
     provider: Literal["bailian", "firecrawl"] | None = None
@@ -408,6 +412,7 @@ async def settings_status(
         "video_understanding_enabled": processing.video_understanding_enabled,
         "vision_model": settings.vision_model,
         "note_evidence_enabled": note_output.evidence_enabled,
+        "note_language": note_output.language,
         "endpoint": settings.dashscope_api_root,
         "runtime_available": ffmpeg_available and ffprobe_available and browser_available,
         "vault_sync": dict(_sync_status),
@@ -430,6 +435,11 @@ async def update_video_understanding(payload: VideoUnderstandingRequest) -> dict
 async def update_note_evidence(payload: NoteEvidenceRequest) -> dict[str, bool]:
     enabled = note_output.set_evidence_enabled(payload.note_evidence_enabled)
     return {"note_evidence_enabled": enabled}
+
+
+@app.post("/api/settings/note-language")
+async def update_note_language(payload: NoteLanguageRequest) -> dict[str, str]:
+    return {"note_language": note_output.set_language(payload.note_language)}
 
 
 @app.post("/api/vault-index/rebuild")

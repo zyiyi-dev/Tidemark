@@ -257,6 +257,7 @@ class _ParentBootstrap:
     vault_metadata_context_enabled: bool
     vault_context_enabled: bool
     note_evidence_enabled: bool
+    note_language: str
     asr_engine: str
     video_understanding_enabled: bool
     models_dir: str
@@ -280,6 +281,7 @@ _BOOTSTRAP_FIELD_TYPES: dict[str, type] = {
     "vault_metadata_context_enabled": bool,
     "vault_context_enabled": bool,
     "note_evidence_enabled": bool,
+    "note_language": str,
     "asr_engine": str,
     "video_understanding_enabled": bool,
     "models_dir": str,
@@ -287,6 +289,7 @@ _BOOTSTRAP_FIELD_TYPES: dict[str, type] = {
 }
 _BOOTSTRAP_NONEMPTY_FIELDS = ("data_dir", "vault_path", "category_manifest", "fallback_path", "models_dir")
 _ASR_ENGINES = ("cloud", "qwen3", "apple")
+_NOTE_LANGUAGES = ("zh", "en")
 
 
 def _parent_bootstrap(payload: Any) -> _ParentBootstrap:
@@ -302,6 +305,8 @@ def _parent_bootstrap(payload: Any) -> _ParentBootstrap:
         raise SystemExit("本地服务端口无效")
     if payload["asr_engine"] not in _ASR_ENGINES:
         raise SystemExit("转写引擎无效")
+    if payload["note_language"] not in _NOTE_LANGUAGES:
+        raise SystemExit("笔记语言无效")
     return _ParentBootstrap(**{name: payload[name] for name in _BOOTSTRAP_FIELD_TYPES})
 
 
@@ -319,6 +324,7 @@ def _export_parent_environment(bootstrap: _ParentBootstrap) -> None:
     os.environ["TIDEMARK_NOTE_EVIDENCE_ENABLED"] = (
         "1" if bootstrap.note_evidence_enabled else "0"
     )
+    os.environ["TIDEMARK_NOTE_LANGUAGE"] = bootstrap.note_language
     os.environ["TIDEMARK_ASR_ENGINE"] = bootstrap.asr_engine
     os.environ["TIDEMARK_VIDEO_UNDERSTANDING_ENABLED"] = (
         "1" if bootstrap.video_understanding_enabled else "0"

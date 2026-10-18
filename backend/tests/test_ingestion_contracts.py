@@ -200,6 +200,7 @@ async def test_finish_firecrawl_without_key_routes_to_force_finish(tmp_path, mon
         "finish-no-key",
         status="needs_action",
         details_json={
+            "note_language": "zh",
             "research_state": {
                 "provider": "firecrawl",
                 "status": "paused",
@@ -247,6 +248,7 @@ async def test_cancelled_refresh_restores_paused_and_keeps_edited_body(tmp_path,
         "refresh-cancel",
         status="awaiting_confirmation",
         details_json={
+            "note_language": "zh",
             "research_state": {"provider": "bailian", "status": "completed", "search_count": 3}
         },
     )
@@ -299,6 +301,7 @@ async def test_queued_refresh_after_restart_routes_to_refresh_without_rerenderin
         "refresh-restart",
         status="queued",
         details_json={
+            "note_language": "zh",
             "research_refresh": True,
             "research_state": {"provider": "bailian", "status": "paused", "search_count": 5},
         },
@@ -335,6 +338,7 @@ async def test_cancelled_and_deleted_queued_refresh_is_not_resurrected(tmp_path,
         status="queued",
         stage="等待恢复",
         details_json={
+            "note_language": "zh",
             "research_refresh": True,
             "research_state": {"provider": "bailian", "status": "paused"},
         },
@@ -363,6 +367,7 @@ async def test_cancelled_and_deleted_queued_refresh_is_not_resurrected(tmp_path,
 
 
 _PREVIOUS_ROUND = {
+    "note_language": "zh",
     "research_state": {
         "provider": "bailian",
         "status": "completed",
@@ -451,6 +456,7 @@ async def test_refresh_merges_new_sources_preserves_draft_and_rejects_forged_sam
         "refresh-sources",
         status="awaiting_confirmation",
         details_json={
+            "note_language": "zh",
             "research_state": {
                 "provider": "bailian",
                 "status": "completed",
@@ -549,6 +555,7 @@ async def test_initial_pause_and_refresh_pause_have_different_job_states(tmp_pat
         "refresh-pause",
         status="awaiting_confirmation",
         details_json={
+            "note_language": "zh",
             "research_state": {"provider": "bailian", "status": "completed", "search_count": 3}
         },
     )
@@ -608,6 +615,7 @@ async def _refresh(monkeypatch, tmp_path: Path, job_id: str, research):
     manager, work_dir = _make_draft_manager(tmp_path, job_id)
     _seed_draft_checkpoint(manager, work_dir, job_id)
     manager.db.update_job(job_id, status="awaiting_confirmation", input_tokens=11, output_tokens=4, details_json={
+        "note_language": "zh",
         "stage_timings": {"refresh": 100, "search": 12},
         "research_state": {"provider": "bailian", "status": "completed"},
     })

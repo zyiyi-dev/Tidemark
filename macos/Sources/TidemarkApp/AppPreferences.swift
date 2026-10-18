@@ -96,6 +96,37 @@ enum VideoUnderstandingPreference {
     }
 }
 
+/// The language notes are written in. Following the interface means an English
+/// interface gets English notes and a Chinese one Chinese notes, whatever the
+/// video speaks. The worker only ever hears the resolved `zh` or `en`.
+enum NoteLanguagePreference: String, CaseIterable, Sendable {
+    case interface
+    case chinese = "zh"
+    case english = "en"
+
+    static let storageKey = "noteLanguage"
+
+    static func resolved(_ rawValue: String?) -> NoteLanguagePreference {
+        rawValue.flatMap(Self.init(rawValue:)) ?? .interface
+    }
+
+    var settingsTitle: String {
+        switch self {
+        case .interface: "跟随界面"
+        case .chinese: "中文"
+        case .english: "English"
+        }
+    }
+
+    /// The worker's `note_language` for this choice.
+    func noteLanguage(interface: AppLanguage) -> String {
+        switch self {
+        case .interface: interface == .chinese ? "zh" : "en"
+        case .chinese, .english: rawValue
+        }
+    }
+}
+
 /// The slice of UserDefaults that settings read and write. The App passes
 /// `UserDefaults.standard`; tests pass an in-memory store so they never touch
 /// ~/Library/Preferences.
@@ -127,6 +158,9 @@ enum AppPreferences {
         }
         if defaults.object(forKey: NoteEvidenceOutput.storageKey) == nil {
             defaults.set(true, forKey: NoteEvidenceOutput.storageKey)
+        }
+        if NoteLanguagePreference(rawValue: defaults.string(forKey: NoteLanguagePreference.storageKey) ?? "") == nil {
+            defaults.set(NoteLanguagePreference.interface.rawValue, forKey: NoteLanguagePreference.storageKey)
         }
     }
 }

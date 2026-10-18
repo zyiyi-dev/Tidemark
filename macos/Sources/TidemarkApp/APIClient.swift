@@ -210,6 +210,14 @@ actor APIClient {
         )
     }
 
+    func updateNoteLanguage(_ language: String) async throws {
+        let _: JSONValue = try await request(
+            path: "/api/settings/note-language",
+            method: "POST",
+            body: ["note_language": language]
+        )
+    }
+
     func events() -> AsyncThrowingStream<JobEventEnvelope, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -413,6 +421,7 @@ private func validationFieldLabel(_ name: String) -> String {
     case "asr_engine": "转写方式"
     case "video_understanding_enabled": "视频理解"
     case "note_evidence_enabled": "笔记证据"
+    case "note_language": "笔记语言"
     case "confirm_suggested_category": "确认建议分类"
     case "": "请求参数"
     default: name

@@ -73,6 +73,7 @@ def test_bootstrap_null_field_fails(tmp_path: Path, field: str) -> None:
         ("asr_engine", 0),
         ("models_dir", 1),
         ("note_evidence_enabled", 0),
+        ("note_language", 0),
         ("model_configs", []),
         ("firecrawl_api_key", 0),
     ],
@@ -401,6 +402,41 @@ def test_version_3_upgrade_renames_only_the_old_download_stage_label(tmp_path: P
 
     assert database.get_job("old")["stage"] == "获取抖音视频"
     assert database.get_job("other")["stage"] == "等待下载"
+
+
+def test_version_4_upgrade_marks_only_jobs_without_a_note_language_as_chinese(tmp_path: Path) -> None:
+    import json
+    import sqlite3
+
+    from app.database import SCHEMA, Database
+
+    path = tmp_path / "jobs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA)
+        for job_id, details in (
+            ("empty", "{}"),
+            ("other", '{"video_understanding": true, "category": "技术"}'),
+            ("english", '{"note_language": "en"}'),
+        ):
+            conn.execute(
+                "INSERT INTO jobs (id, source_url, status, stage, details_json, created_at, updated_at) "
+                "VALUES (?, 'https://v.douyin.com/a/', 'awaiting_confirmation', '确认写入草稿', ?, 't0', 't0')",
+                (job_id, details),
+            )
+        conn.execute("PRAGMA user_version=4")
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    assert database.get_job("empty")["details"] == {"note_language": "zh"}
+    assert database.get_job("other")["details"] == {"video_understanding": True, "category": "技术", "note_language": "zh"}
+    assert database.get_job("english")["details"] == {"note_language": "en"}
+    assert {database.get_job(job_id)["updated_at"] for job_id in ("empty", "other", "english")} == {"t0"}
+    with sqlite3.connect(path) as conn:
+        stored = conn.execute("SELECT details_json FROM jobs WHERE id='other'").fetchone()[0]
+    conn.close()
+    assert json.loads(stored)["category"] == "技术"
 
 
 def test_failed_upgrade_leaves_the_database_unchanged(tmp_path: Path) -> None:

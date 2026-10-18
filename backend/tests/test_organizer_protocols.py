@@ -267,7 +267,7 @@ def test_render_prompt_forbids_asserting_unverified_critical_claims() -> None:
         )
     ]
     prompt = render_user_prompt("暂存", analysis, evidence)
-    assert "“来源不支持”清单" in prompt and "- 准确率为 99%" in prompt
+    assert "“来源不支持”清单" in prompt and "1. 准确率为 99%" in prompt
     assert unverified_claim_texts(analysis, evidence) == ["准确率为 99%"]
     verified = Evidence(
         query="准确率 99%",

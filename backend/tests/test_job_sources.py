@@ -45,7 +45,7 @@ class Harness:
         self.work_dir.mkdir(parents=True)
         seed_job(self.database, "job-1", SOURCE_URL, str(self.work_dir))
         if details:
-            self.database.update_job("job-1", details_json=details)
+            self.database.update_job("job-1", details_json={"note_language": "zh", **details})
         self.store = JobCheckpointStore(self.jobs_root, self.work_dir, expected_job_id="job-1")
         self.requests: list = []
         self.transcribe_kwargs: list[dict] = []
@@ -293,5 +293,5 @@ async def test_new_jobs_keep_the_video_understanding_choice_they_were_submitted_
     finally:
         processing.set_video_understanding_enabled(original)
 
-    assert on["details"] == {"video_understanding": True}
-    assert off["details"] == {"video_understanding": False}
+    assert on["details"] == {"video_understanding": True, "note_language": "zh"}
+    assert off["details"] == {"video_understanding": False, "note_language": "zh"}
