@@ -11,6 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 TEXT_SUFFIXES = {
     "",
     ".md",
+    ".mdc",
+    ".mdx",
+    ".rst",
+    ".adoc",
+    ".strings",
+    ".ini",
     ".py",
     ".swift",
     ".zsh",
@@ -50,6 +56,19 @@ FORBIDDEN_NAMES = {"credentials.json"}
 KEY_PATTERN = re.compile(
     r"(?:sk-(?!test-)[A-Za-z0-9_-]{20,}|fc-(?!test-)[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
 )
+
+
+# Don't print the path or excerpt. Only literal local paths are in scope,
+# not relative paths or web routes with a /Users/ segment.
+_WEB_URL = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
+_PRIVATE_HOME = re.compile(
+    r"(?:(?i:file://(?:localhost)?)|(?<![\w./\\%~-]))/Users/"
+    r"(?!Shared(?:$|[^\w.-]))[\w-][\w.-]*"
+)
+
+
+def contains_private_home(line: str) -> bool:
+    return "/Users/" in line and _PRIVATE_HOME.search(_WEB_URL.sub(" ", line)) is not None
 
 
 def candidate_files(root: Path) -> list[Path]:
@@ -103,6 +122,8 @@ def collect_errors(root: Path) -> list[str]:
         if KEY_PATTERN.search(text):
             errors.append(f"{relative}: 疑似包含 API Key")
         for number, line in enumerate(text.splitlines(), start=1):
+            if contains_private_home(line):
+                errors.append(f"{relative}:{number}: 私人主目录路径")
             if line.endswith((" ", "\t")):
                 errors.append(f"{relative}:{number}: 行尾空白")
     return errors

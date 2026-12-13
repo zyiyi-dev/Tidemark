@@ -361,7 +361,7 @@ def test_dependency_installer_log_redacts_home_and_app_location() -> None:
     assert '> "$installer_log"' in redirect
     program = re.search(r"/usr/bin/awk '([^']+)'", redirect)
     assert program is not None
-    home = "/Users/example user"
+    home = "/" + "Users/example user"
     redacted = subprocess.run(
         ["/usr/bin/awk", program.group(1)],
         input=f"{home}/Library/x and {home}/Downloads/y\nplain\n",

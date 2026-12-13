@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from app.vault_index import MAX_MATCH_TERMS, MAX_SHORT_CJK_CHARS, VaultIndex, query_terms
+from app.vault_index import MAX_MATCH_TERMS, MAX_SHORT_CJK_CHARS, RetrievedNote, VaultIndex, authorized_notes, query_terms
 import app.vault_index as vault_index_module
 
 
@@ -34,6 +34,18 @@ def test_vault_index_skips_unsafe_directory_names(tmp_path: Path, unsafe: str) -
     assert index.search("unsafe-index-marker") == []
     index.upsert_note(unsafe_dir / "secret.md")
     assert index.search("unsafe-index-marker") == []
+
+
+def test_custom_note_provider_cannot_expand_the_disclosure_budget(monkeypatch) -> None:
+    notes = [RetrievedNote(f"{i}.md", f"note{i}", "私" * 2_000) for i in range(7)]
+    metadata = authorized_notes(iter(notes), include_excerpts=False)
+    assert metadata == [RetrievedNote(f"{i}.md", f"note{i}", "") for i in range(5)]
+    enhanced = authorized_notes(notes, include_excerpts=True)
+    assert [len(note.excerpt) for note in enhanced] == [1_200] * 5
+    monkeypatch.setattr(vault_index_module, "MAX_TOTAL_CHARS", 1_205)
+    reduced = authorized_notes(notes, include_excerpts=True)
+    assert [len(note.excerpt) for note in reduced] == [1_200, 5, 0, 0, 0]
+    assert all(len(note.excerpt) == 2_000 for note in notes)
 
 
 def test_vault_index_recalls_chinese_proper_name(tmp_path: Path) -> None:

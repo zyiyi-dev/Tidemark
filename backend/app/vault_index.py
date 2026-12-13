@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import wraps
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,17 @@ class RetrievedNote:
     relative_path: str
     title: str
     excerpt: str
+
+
+def authorized_notes(notes: Iterable[RetrievedNote], *, include_excerpts: bool) -> list[RetrievedNote]:
+    """Apply consent and the disclosure budget, including for non-index providers."""
+    remaining = MAX_TOTAL_CHARS if include_excerpts else 0
+    result = []
+    for note in islice(notes, MAX_RESULTS):
+        excerpt = note.excerpt[: min(remaining, MAX_SNIPPET_CHARS)] if remaining else ""
+        remaining -= len(excerpt)
+        result.append(RetrievedNote(note.relative_path, note.title, excerpt))
+    return result
 
 
 def _is_excluded_relative(relative: Path) -> bool:

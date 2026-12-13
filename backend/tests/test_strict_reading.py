@@ -307,25 +307,27 @@ def test_every_released_database_version_has_an_upgrade_step() -> None:
     from app.database import SCHEMA_VERSION
     from app.database_migrations import FIRST_RELEASED_VERSION, STEPS
 
+    assert FIRST_RELEASED_VERSION == 6  # First public release; no user database predates it.
+    assert SCHEMA_VERSION >= FIRST_RELEASED_VERSION
     assert sorted(STEPS) == list(range(FIRST_RELEASED_VERSION, SCHEMA_VERSION))
 
 
-def test_database_from_before_the_first_release_refuses_to_open(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [4, 5])
+def test_database_from_before_the_first_release_refuses_to_open(tmp_path: Path, version: int) -> None:
     import sqlite3
 
     from app.database import SCHEMA, Database
-    from app.database_migrations import FIRST_RELEASED_VERSION
 
     path = tmp_path / "jobs.sqlite3"
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA)
-        conn.execute(f"PRAGMA user_version={FIRST_RELEASED_VERSION - 1}")
+        conn.execute(f"PRAGMA user_version={version}")
     conn.close()
 
     with pytest.raises(RuntimeError, match="拒绝打开"):
         Database(path).initialize()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == FIRST_RELEASED_VERSION - 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
     conn.close()
 
 

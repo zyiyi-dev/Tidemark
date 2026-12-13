@@ -68,7 +68,7 @@ from app.organizer_protocols import (
 )
 from app.organizer_research import research_evidence
 from app.search_tools import ResearchLedger, normalize_url, unique_by_url, url_identity
-from app.vault_index import RetrievedNote, VaultIndex
+from app.vault_index import RetrievedNote, VaultIndex, authorized_notes
 
 
 ProgressCallback = Callable[[Message, int, dict[str, Any]], Awaitable[None]]
@@ -240,6 +240,8 @@ class TranscriptOrganizer:
         provider: Callable[[str], list[RetrievedNote]],
         metadata: VideoMetadata,
         transcription: TranscriptionResult,
+        *,
+        include_excerpts: bool,
     ) -> list[RetrievedNote]:
         context_query = " ".join(
             part.strip()
@@ -252,7 +254,7 @@ class TranscriptOrganizer:
         )
         if not context_query:
             return []
-        return list(provider(context_query)[:5])
+        return authorized_notes(provider(context_query), include_excerpts=include_excerpts)
 
     @staticmethod
     def _wiki_targets(notes: list[RetrievedNote]) -> set[str]:
@@ -444,6 +446,7 @@ class TranscriptOrganizer:
             self.vault_context_provider,
             metadata,
             transcription,
+            include_excerpts=self.include_vault_excerpts,
         )
         usage.vault_metadata_matches = len(related_notes)
         if self.include_vault_excerpts:
@@ -451,7 +454,7 @@ class TranscriptOrganizer:
                 1 for note in related_notes if note.excerpt
             )
             usage.vault_excerpt_chars = sum(
-                len(note.excerpt[:1_200]) for note in related_notes
+                len(note.excerpt) for note in related_notes
             )
         return _OrganizeRun(
             metadata=metadata,

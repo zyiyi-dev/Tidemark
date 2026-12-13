@@ -24,7 +24,7 @@ from app.note_language import NoteWording, wording
 from app.note_markdown import MERMAID_DIAGRAM_TYPES, MERMAID_LIMIT
 from app.organizer_category_policy import category_catalog
 from app.search_tools import unique_by_url
-from app.vault_index import RetrievedNote
+from app.vault_index import RetrievedNote, authorized_notes
 
 # One cited sentence is typically 40–120 Chinese characters. 200 keeps the
 # sentence plus short context without replaying an 8_000-character page.
@@ -533,15 +533,15 @@ def related_notes_render_block(
     *,
     include_excerpts: bool = False,
 ) -> str:
-    notes = list(related_notes or [])[:5]
+    notes = authorized_notes(related_notes or [], include_excerpts=include_excerpts)
     if not notes:
         return ""
     scope = "标题、相对路径和命中摘录" if include_excerpts else "标题和相对路径"
     lines: list[str] = [f"相关笔记（{scope}）："]
     for note in notes:
         lines.append(f"- {note.title}｜{note.relative_path}")
-        if include_excerpts and note.excerpt:
-            lines.append(f"  摘录：{note.excerpt[:1_200]}")
+        if note.excerpt:
+            lines.append(f"  摘录：{note.excerpt}")
     return "\n".join(lines) + "\n\n"
 
 

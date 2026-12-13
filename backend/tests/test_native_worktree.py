@@ -44,6 +44,50 @@ def test_check_worktree_detects_secret_in_yaml_and_env(tmp_path: Path) -> None:
     assert "docs.md" not in errors
 
 
+def test_check_worktree_rejects_personal_paths_without_echoing_them(tmp_path: Path) -> None:
+    repo = _git_repo(tmp_path)
+    (repo / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
+    home = "/" + "Users/"
+    (repo / "ignored.md").write_text(home + "Ignored/history", encoding="utf-8")
+    (repo / "tracked.md").write_text("ok\n" * 80_000 + f"path={home}Alex\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tracked.md"], cwd=repo, check=True)
+    cases = {
+        "long.md": "prefix-" * 60_000 + f" {home}Worker/item",
+        "job.py": f'vault = "{home}Ada Lovelace/My Notes"',
+        "notes.md": f"位置：{home}小明/笔记.md",
+        "folder.md": f'"{home}小明 张/My Notes"',
+        "preview.mdc": f"<file://{home}Ada%20Lovelace/Notes>",
+        "worker.yml": f"link: file://localhost{home}dev/Desktop",
+        "Localizable.strings": f'"note" = "{home}worker/Private";',
+        "untracked.txt": f"web https://example.org/Users/me then {home}local",
+    }
+    for name, value in cases.items():
+        (repo / name).write_text(value + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check_worktree.py"), str(repo)],
+        check=False, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert set(result.stderr.splitlines()) == {
+        "tracked.md:80001: 私人主目录路径",
+        *(f"{path}:1: 私人主目录路径" for path in cases),
+    }
+
+
+def test_check_worktree_keeps_portable_examples_and_web_routes(tmp_path: Path) -> None:
+    repo = _git_repo(tmp_path)
+    prefix = "/" + "Users/"
+    examples = [
+        "~", "~/Library/Logs", "~" + prefix + "public", "$HOME/Documents", prefix, prefix + "Shared/public",
+        '"' + prefix + 'Shared"',
+        prefix + "<username>/file", prefix + "$USER/Documents", "." + prefix + "sam",
+        "/opt" + prefix + "sam", "https://example.org" + prefix + "sam",
+        "[go](https://example.org/?to=" + prefix + "sam)",
+    ]
+    (repo / "guide.md").write_text("\n".join(examples) + "\n", encoding="utf-8")
+    assert _load_check_worktree().collect_errors(repo) == []
+
+
 def test_check_worktree_rejects_env_files_whatever_they_hold(tmp_path: Path) -> None:
     check_worktree = _load_check_worktree()
     repo = _git_repo(tmp_path)
@@ -317,7 +361,7 @@ def test_release_content_scan_uses_caller_messages(tmp_path: Path) -> None:
 
     private = tmp_path / "Private.app"
     private.mkdir()
-    (private / "note.txt").write_text("path /Users/example\n", encoding="utf-8")
+    (private / "note.txt").write_text("path /" + "Users/example\n", encoding="utf-8")
     leaked = _scan(private)
     assert leaked.returncode == 1
     assert "private-msg" in leaked.stderr

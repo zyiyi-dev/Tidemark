@@ -316,6 +316,57 @@ async def test_vault_excerpts_reach_only_the_render_and_allow_internal_wikilinks
     assert custom.include_vault_excerpts is settings.vault_context_enabled
 
 
+@pytest.mark.parametrize("provider", ["bailian", "firecrawl"])
+@pytest.mark.parametrize("allow_excerpts", [False, True])
+async def test_vault_consent_does_not_extend_to_search(
+    tmp_path: Path, monkeypatch, provider: str, allow_excerpts: bool
+) -> None:
+    from app import organizer_research
+
+    private = RetrievedNote("PRIVATE_FOLDER/note.md", "PRIVATE_TITLE", "PRIVATE_EXCERPT")
+    queries: list[str] = []
+
+    async def search(_key, query, *, limit):
+        queries.append(query)
+        return []
+
+    monkeypatch.setattr(organizer_research, "get_firecrawl_api_key", lambda: "fc-test-000000000000")
+    monkeypatch.setattr(organizer_research, "firecrawl_search", search)
+    claim = "准确率为 99%"
+    client = StageClient(
+        analysis=analysis_reply(
+            {"text": claim, "claim_type": "external_fact", "verification_required": True},
+            queries=[{"query": claim, "reason": "确认数字", "unit_ids": ["u1"], "source_text": claim}],
+        ),
+        planner=[
+            {"action": "search", "query": claim, "unit_ids": ["u1"]},
+            {"action": "stop", "stop_reason": "没有来源"},
+        ],
+        search=("没有来源", [], Usage(search_rounds=1)),
+        render=VALID,
+        review=review_reply(),
+    )
+    organizer = TranscriptOrganizer(
+        client,
+        write_note_policy(tmp_path),
+        vault_context_provider=lambda _query: [private],
+        include_vault_excerpts=allow_excerpts,
+        research_control=ResearchControl(provider=provider),
+        note_language="zh",
+    )
+    await run(organizer, "作者声称这项技术的准确率为 99%，但没有给出可核实来源。")
+    assert "planner" in client.calls and "render" in client.calls
+    assert queries if provider == "firecrawl" else "search" in client.calls
+    assert "PRIVATE_" not in repr(queries)
+    for stage, messages, options in client.requests:
+        payload = repr((messages, options))
+        if stage in {"planner", "search", "analysis"}:
+            assert "PRIVATE_" not in payload, stage
+        if stage == "render":
+            assert private.title in payload and private.relative_path in payload
+            assert (private.excerpt in payload) == allow_excerpts
+
+
 @pytest.mark.asyncio
 async def test_vault_context_search_does_not_block_event_loop() -> None:
     entered, release = threading.Event(), threading.Event()

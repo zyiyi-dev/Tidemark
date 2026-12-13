@@ -138,6 +138,7 @@ def _wait_http(port: int, proc: subprocess.Popen[str], stderr_path: Path) -> htt
             response = httpx.get(
                 f"http://127.0.0.1:{port}/api/settings/status",
                 params={"challenge": challenge},
+                trust_env=False,
                 timeout=1.0,
             )
             if response.status_code == 200:
@@ -151,7 +152,10 @@ def _wait_http(port: int, proc: subprocess.Popen[str], stderr_path: Path) -> htt
     )
 
 
-def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path) -> None:
+def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path, monkeypatch) -> None:
+    # Loopback probes must not depend on the caller’s proxy configuration.
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("NO_PROXY", "")
     port = _free_port()
     before_pyc = set(BACKEND.rglob("*.pyc"))
     proc, _, stderr_path = _spawn_worker(
@@ -174,11 +178,12 @@ def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path) -> None:
         body = ready.json()
         assert body["app_id"] == APP_IDENTIFIER
         assert body["startup_proof"] == expected
-        assert httpx.get(f"http://127.0.0.1:{port}/api/jobs", timeout=2.0).status_code == 401
+        assert httpx.get(f"http://127.0.0.1:{port}/api/jobs", timeout=2.0, trust_env=False).status_code == 401
         authorized = httpx.get(
             f"http://127.0.0.1:{port}/api/jobs",
             headers={"Authorization": f"Bearer {TEST_TOKEN}"},
             timeout=2.0,
+            trust_env=False,
         )
         assert authorized.status_code == 200
         assert authorized.json() == {"jobs": [], "revision": 0}
@@ -186,6 +191,7 @@ def test_spawned_worker_hmac_bearer_and_process_group(tmp_path: Path) -> None:
             f"http://127.0.0.1:{port}/api/jobs",
             headers={"Authorization": f"Bearer {'x' * 64}"},
             timeout=2.0,
+            trust_env=False,
         )
         assert wrong.status_code == 401
         # Serving requests writes nothing: no access lines, no startup chatter.
