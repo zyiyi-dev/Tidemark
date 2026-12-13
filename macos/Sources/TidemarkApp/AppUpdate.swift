@@ -247,6 +247,7 @@ enum UpdateError: AppTextError, Equatable {
     case unexpectedArchive
     case invalidSignature
     case jobsStarted
+    case jobsUnconfirmed
 
     var text: AppText {
         switch self {
@@ -259,6 +260,7 @@ enum UpdateError: AppTextError, Equatable {
         case .unexpectedArchive: "下载的文件里不是这个版本的 Tidemark，已丢弃。"
         case .invalidSignature: "新版本的代码签名无效，已丢弃。"
         case .jobsStarted: "下载期间有新任务开始，等任务结束后再安装。"
+        case .jobsUnconfirmed: "暂时无法确认后台任务状态，请稍后再试。"
         }
     }
 }

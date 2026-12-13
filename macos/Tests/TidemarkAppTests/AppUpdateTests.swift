@@ -239,17 +239,201 @@ extension AppTests.AppUpdateTests {
 
     @MainActor
     @Test func testInstallWaitsForQueuedAndRunningJobs() async throws {
-        let root = try temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let release = sampleRelease("1.1.0")
-        let state = isolatedAppState(root: root)
-        state.updateCheck = .available(release)
-        state.jobs = [Job(id: "done", status: .succeeded), Job(id: "waiting", status: .queued)]
-        await state.installUpdate(target: root.appending(path: "Tidemark.app"))
-        #expect(state.updateFailure == "有任务正在进行，等它们结束后再更新。")
-        #expect(state.updateCheck == .available(release), "不下载、不退出")
+        let fixture = try await UpdateFixture(root: temporaryRoot())
+        defer { fixture.close() }
+        let state = fixture.state
+        state.presentHistory([Job(id: "done", status: .succeeded)])
+        for status in JobStatus.allCases where status.isActive {
+            fixture.answerJobs(#"{"jobs":[{"id":"busy","status":"\#(status.rawValue)"}],"revision":5}"#)
+            await fixture.install()
+            #expect(state.updateFailure == "有任务正在进行，等它们结束后再更新。")
+            #expect(state.updateCheck == .available(fixture.release))
+            #expect(state.view == .history && state.jobs.map(\.id) == ["done"])
+        }
+        #expect(fixture.downloads == 0 && fixture.child?.isRunning == true)
 
-        await state.installUpdate(target: root.appending(path: "debug"))
+        await state.installUpdate(target: fixture.root.appending(path: "debug"))
         #expect(state.updateFailure == "只有打包好的 App 能自动更新。", "装不了的位置先说明原因")
+    }
+
+    @MainActor
+    @Test func testInstallRequiresAnAuthoritativeCurrentList() async throws {
+        let fixture = try await UpdateFixture(root: temporaryRoot())
+        defer { fixture.close() }
+        let state = fixture.state
+        await state.applyStreamEvent(JobEventEnvelope(type: "snapshot", jobs: [], revision: 6))
+        for reply in ["{}", #"{"jobs":[],"revision":5}"#, #"{"jobs":[{"id":"a","status":"new"}],"revision":6}"#] {
+            fixture.answerJobs(reply)
+            await fixture.install()
+            #expect(state.updateFailure == fixture.unconfirmed)
+        }
+        fixture.answerJobs(proofSecret: "another-worker")
+        await fixture.install()
+        #expect(state.updateFailure == fixture.unconfirmed)
+        state.health = nil
+        fixture.answerJobs()
+        await fixture.install()
+        #expect(state.updateFailure == fixture.unconfirmed)
+        #expect(fixture.downloads == 0 && fixture.child?.isRunning == true)
+    }
+
+    @MainActor
+    @Test func testInstallRechecksAfterDownloadWithoutStoppingAnUncertainWorker() async throws {
+        let fixture = try await UpdateFixture(root: temporaryRoot())
+        defer { fixture.close() }
+        let state = fixture.state
+        state.presentHistory([Job(id: "done", status: .succeeded)])
+        for reply in [#"{"jobs":[{"id":"a","status":"queued"}],"revision":8}"#, #"{"jobs":[],"revision":6}"#, "{}"] {
+            fixture.answerJobs()
+            await fixture.install {
+                #expect(state.canSubmit, "下载时工作台照常使用")
+                fixture.answerJobs(reply)
+            }
+            #expect(!fixture.reopened && fixture.child?.isRunning == true)
+            #expect(state.updateCheck == .available(fixture.release) && state.updateFailure != nil)
+            #expect(!FileManager.default.fileExists(atPath: fixture.staging.path))
+            #expect(state.canSubmit && state.canBeginSetupFlow && state.view == .history)
+        }
+        fixture.answerJobs()
+        await fixture.install {
+            fixture.answerJobs {
+                await state.applyStreamEvent(JobEventEnvelope(
+                    type: "job", job: Job(id: "late", status: .queued), revision: 9
+                ))
+            }
+        }
+        #expect(fixture.downloads == 4 && state.updateFailure == fixture.unconfirmed)
+        #expect(!fixture.reopened && fixture.child?.isRunning == true)
+        #expect(state.jobs.map(\.id) == ["done"])
+    }
+
+    @MainActor
+    @Test func testInstallRejectsChangedSessionsAndPendingLaunches() async throws {
+        let fixture = try await UpdateFixture(root: temporaryRoot())
+        defer { fixture.close() }
+        let state = fixture.state
+        fixture.answerJobs()
+        await state.replacingWorker { await fixture.install() }
+        state.clawdLaunching = true
+        await fixture.install()
+        state.clawdLaunching = false
+        #expect(fixture.downloads == 0)
+
+        await fixture.install { state.activeWorkspace = sampleProfile(vaultPath: fixture.root.path) }
+        #expect(state.updateFailure == fixture.unconfirmed)
+        await fixture.install {
+            fixture.answerJobs { state.invalidateSession() }
+        }
+        #expect(state.updateFailure == fixture.unconfirmed)
+        #expect(fixture.downloads == 2 && !fixture.reopened && fixture.child?.isRunning == true)
+        #expect(!FileManager.default.fileExists(atPath: fixture.staging.path))
+    }
+
+    @MainActor
+    @Test func testAnInFlightRetryCannotRaceAnIdleCheck() async throws {
+        let fixture = try await UpdateFixture(root: temporaryRoot())
+        defer { fixture.close() }
+        MockURLProtocol.handler = { request in
+            try #require(request.url?.path == "/api/jobs/a/retry")
+            try whileInFlight { await fixture.install() }
+            return (response(for: request), [Data(#"{"id":"a","status":"queued","revision":7}"#.utf8)])
+        }
+        await fixture.state.retry(Job(id: "a", status: .failed))
+        #expect(fixture.state.updateFailure == "有任务正在进行，等它们结束后再更新。")
+        #expect(fixture.downloads == 0 && fixture.child?.isRunning == true)
+        #expect(fixture.state.jobChangesInFlight == 0)
+    }
+
+    @MainActor
+    @Test func testIdleWorkerStopsOnlyAfterFinalCheckAndFirstRunNeedsNoWorker() async throws {
+        for owned in [true, false] {
+            let fixture = try await UpdateFixture(root: temporaryRoot(), owned: owned)
+            defer { fixture.close() }
+            let state = fixture.state
+            if owned {
+                state.jobs = [Job(id: "stale", status: .queued)]
+                fixture.answerJobs()
+            } else {
+                state.startupPhase = .checking
+                await fixture.install()
+                #expect(fixture.downloads == 0 && state.updateFailure == fixture.unconfirmed)
+                state.startupPhase = .onboarding
+            }
+            await fixture.install {
+                if owned {
+                    fixture.answerJobs {
+                        #expect(!state.canChangeJobs && !state.canBeginSetupFlow)
+                        #expect(await state.launchBackend() == false)
+                        #expect(fixture.child?.isRunning == true)
+                    }
+                }
+            }
+            #expect(fixture.downloads == 1 && fixture.reopened)
+            #expect(state.backend.ownership == .none && !state.shuttingDown)
+            #expect(fixture.child?.isRunning != true)
+            #expect(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Tidemark.app/new").path))
+        }
+    }
+}
+
+/// Real local swap and owned-child shutdown, but no download or AppKit exit.
+@MainActor
+private final class UpdateFixture {
+    let root: URL
+    let state: AppState
+    let child: Process?
+    let release = sampleRelease("1.1.0")
+    var downloads = 0
+    var reopened = false
+    var staging: URL { root.appending(path: "staging") }
+    var unconfirmed: AppText { .localized("更新没有完成：{reason}", ["reason": UpdateError.jobsUnconfirmed.text]) }
+
+    init(root: URL, owned: Bool = true) async throws {
+        self.root = root
+        try FileManager.default.createDirectory(at: root.appending(path: "Tidemark.app"), withIntermediateDirectories: true)
+        state = isolatedAppState(root: root)
+        child = owned ? try runningSleepProcess() : nil
+        state.updateCheck = .available(release)
+        if let child {
+            state.backend.adoptOwnedProcessForTests(child)
+            state.startupPhase = .ready
+            state.health = readyHealthStatus()
+            await state.api.configure(
+                baseURL: URL(string: "http://127.0.0.1:55557")!, sessionToken: "test", startupProofSecret: "owned"
+            )
+        }
+    }
+
+    func close() {
+        MockURLProtocol.handler = nil
+        if let child { terminateTestProcess(child) }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func answerJobs(
+        _ json: String = #"{"jobs":[],"revision":7}"#,
+        proofSecret: String = "owned",
+        beforeReply: (@MainActor @Sendable () async -> Void)? = nil
+    ) {
+        MockURLProtocol.handler = { request in
+            if request.url?.path == "/api/settings/status" {
+                let proof = startupProof(answering: request, secret: proofSecret)
+                return (response(for: request), [settingsStatusJSON(startupProof: proof)])
+            }
+            try #require(request.url?.path == "/api/jobs" && request.url?.query == "view=current")
+            if let beforeReply { try whileInFlight(beforeReply) }
+            return (response(for: request), [Data(json.utf8)])
+        }
+    }
+
+    func install(duringDownload: () async -> Void = {}) async {
+        let installer = AppUpdateInstaller(target: root.appending(path: "Tidemark.app"))
+        await state.installUpdate(using: installer, prepare: { _ in
+            downloads += 1
+            await duringDownload()
+            let app = staging.appending(path: "Tidemark.app")
+            try FileManager.default.createDirectory(at: app.appending(path: "new"), withIntermediateDirectories: true)
+            return StagedUpdate(app: app, folder: staging)
+        }, reopen: { reopened = true })
     }
 }

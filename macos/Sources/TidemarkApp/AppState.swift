@@ -75,6 +75,9 @@ final class AppState: ObservableObject {
     /// Stops and relaunches in progress. Job changes wait for them to settle.
     @Published private(set) var workerReplacements = 0
     @Published var updateCheck: UpdateCheck = .idle
+    /// Only the final idle check and swap exclude new work, not the download.
+    @Published var finalizingUpdate = false
+    var jobChangesInFlight = 0
     /// Why the last check or install the person started did not finish.
     @Published var updateFailure: AppText?
 
@@ -191,7 +194,7 @@ final class AppState: ObservableObject {
     /// while it is being stopped or replaced: a request sent then could land
     /// in the Vault of the workspace being left.
     var canChangeJobs: Bool {
-        health != nil && workerReplacements == 0 && !backend.isStopping
+        health != nil && workerReplacements == 0 && !backend.isStopping && !finalizingUpdate
     }
 
     func jobActionsLocked(_ job: Job) -> Bool {

@@ -85,6 +85,12 @@ final class BackendService: ObservableObject {
 
     var hasManagedProcess: Bool { isStarting || process != nil }
 
+    /// A pending launch or an exited child is not a worker we can query.
+    var runningWorkerID: ObjectIdentifier? {
+        guard !isStarting, ownership == .owned, let process, process.isRunning else { return nil }
+        return ObjectIdentifier(process)
+    }
+
     /// The user's real log directory. Only the App entry point reads it;
     /// tests pass a temporary one.
     static var userLogsDirectory: URL {

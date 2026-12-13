@@ -44,40 +44,99 @@ extension AppState {
     /// stops the worker, swaps the bundle and reopens. Quitting would cut jobs
     /// short, so it waits until none is queued or running.
     func installUpdate(target: URL = Bundle.main.bundleURL) async {
-        guard case .available(let release) = updateCheck else { return }
         let installer = AppUpdateInstaller(target: target)
+        await installUpdate(using: installer, prepare: installer.prepare) {
+            // The new bundle is in place; should reopening fail, the person opens it.
+            _ = try? installer.relaunchAfterExit()
+            NSApp.terminate(nil)
+        }
+    }
+
+    func installUpdate(
+        using installer: AppUpdateInstaller,
+        prepare: (AppRelease) async throws -> StagedUpdate,
+        reopen: () -> Void
+    ) async {
+        guard case .available(let release) = updateCheck else { return }
         if let blocker = installer.blocker() {
             updateFailure = blocker
-            return
-        }
-        guard !hasActiveJobs else {
-            updateFailure = "有任务正在进行，等它们结束后再更新。"
             return
         }
         updateCheck = .installing(release)
         updateFailure = nil
         do {
-            let update = try await installer.prepare(release)
-            guard !hasActiveJobs else {
+            guard let session = updateSession else { throw UpdateError.jobsUnconfirmed }
+            let revision = try await idleRevision(in: session)
+            let update = try await prepare(release)
+            finalizingUpdate = true
+            do {
+                _ = try await idleRevision(in: session, atLeast: revision)
+            } catch {
                 try? FileManager.default.removeItem(at: update.folder)
-                throw UpdateError.jobsStarted
+                throw error
             }
             await prepareToQuit()
             do {
                 try installer.replace(with: update)
             } catch {
+                finalizingUpdate = false
                 await retryStartup()
                 throw error
             }
         } catch {
             updateCheck = .available(release)
-            updateFailure = .localized("更新没有完成：{reason}", ["reason": AppText(error)])
+            if !finalizingUpdate, error as? UpdateError == .jobsStarted {
+                updateFailure = "有任务正在进行，等它们结束后再更新。"
+            } else {
+                updateFailure = .localized("更新没有完成：{reason}", ["reason": AppText(error)])
+            }
+            finalizingUpdate = false
             return
         }
-        // The new bundle is in place; should reopening fail, the person opens it.
-        _ = try? installer.relaunchAfterExit()
-        NSApp.terminate(nil)
+        reopen()
     }
 
-    private var hasActiveJobs: Bool { jobs.contains { $0.status.isActive } }
+    private struct UpdateSession: Equatable {
+        let epoch: UInt64
+        let workspace: UUID?
+        let worker: ObjectIdentifier?
+    }
+
+    /// No worker is a valid idle state on first run or a degraded workbench.
+    /// A worker starting, stopping, or no longer trusted is not.
+    private var updateSession: UpdateSession? {
+        guard !shuttingDown, workerReplacements == 0, !backend.isStopping,
+              startupPhase != .checking, startupPhase != .starting else { return nil }
+        let worker = backend.runningWorkerID
+        if backend.hasManagedProcess {
+            guard worker != nil, health != nil else { return nil }
+        } else {
+            guard backend.ownership == .none, health == nil else { return nil }
+        }
+        return UpdateSession(epoch: sessionEpoch, workspace: activeWorkspace?.id, worker: worker)
+    }
+
+    /// History omits every active job. Probe the authenticated worker directly,
+    /// without changing the displayed list, its filters or its stream cursor.
+    private func idleRevision(in session: UpdateSession, atLeast minimum: Int = 0) async throws -> Int {
+        func checkSession() throws {
+            guard !Task.isCancelled, session == updateSession else { throw UpdateError.jobsUnconfirmed }
+            guard !clawdLaunching, !isSubmitting, committingJobIDs.isEmpty, jobChangesInFlight == 0 else {
+                throw UpdateError.jobsStarted
+            }
+        }
+
+        try checkSession()
+        guard session.worker != nil else { return 0 }
+        guard (try? await api.health()) != nil else { throw UpdateError.jobsUnconfirmed }
+        try checkSession()
+        guard let current = try? await api.jobs(view: .current) else { throw UpdateError.jobsUnconfirmed }
+        try checkSession()
+        guard current.revision >= max(minimum, appliedEventRevision) else { throw UpdateError.jobsUnconfirmed }
+        for job in current.jobs {
+            if job.status.isActive { throw UpdateError.jobsStarted }
+            if case .unknown = job.status { throw UpdateError.jobsUnconfirmed }
+        }
+        return current.revision
+    }
 }

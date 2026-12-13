@@ -510,6 +510,7 @@
 "下载的文件里不是这个版本的 Tidemark，已丢弃。" = "The download isn’t this version of Tidemark, so it was discarded.";
 "新版本的代码签名无效，已丢弃。" = "The new version’s code signature is invalid, so it was discarded.";
 "下载期间有新任务开始，等任务结束后再安装。" = "A job started during the download. Install once it finishes.";
+"暂时无法确认后台任务状态，请稍后再试。" = "Could not confirm whether the worker is idle. Try again shortly.";
 
 /* Worker: a Bailian request without a key */
 "没有阿里云百炼 API Key，这一步无法调用百炼。请在「设置 → API 配置」填写，或在设置中改用本机转写、自定义整理模型、Firecrawl，或关闭视频理解。" = "There is no Alibaba Cloud Model Studio API Key, so this step can’t call Model Studio. Add one in Settings → API Settings, or switch to on-device transcription, a custom organization model, or Firecrawl, or turn off video understanding.";

@@ -45,7 +45,8 @@ extension AppState {
 
     @discardableResult
     func launchBackend() async -> Bool {
-        await replacingWorker { await relaunchBackend() }
+        guard !finalizingUpdate else { return false }
+        return await replacingWorker { await relaunchBackend() }
     }
 
     private func relaunchBackend() async -> Bool {
@@ -184,7 +185,7 @@ extension AppState {
     /// Recomputed from scratch so a fixed prerequisite always clears the
     /// matching banner, and a still-missing one always replaces it.
     func reevaluateReadiness() async {
-        guard startupPhase != .onboarding else { return }
+        guard !finalizingUpdate, startupPhase != .onboarding else { return }
         switch StartupPlanner.destination(
             hasWorkspace: activeWorkspace != nil,
             dependenciesReady: dependencies.ready,

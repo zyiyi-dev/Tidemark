@@ -15,6 +15,14 @@ extension AppState {
         selectedJobID = HistoryArchive.latestJobID(on: start, jobs: jobs)
     }
 
+    /// A list sampled while a mutation is in flight cannot prove the worker
+    /// will still be idle when that request reaches it.
+    private func changeJob<Value>(_ request: () async throws -> Value) async throws -> Value? {
+        jobChangesInFlight += 1
+        defer { jobChangesInFlight -= 1 }
+        return try await inCurrentSession(request)
+    }
+
     func submit() async {
         guard !isSubmitting else { return }
         guard canSubmit else { show("工作台尚未就绪，请先解决上方提示。"); return }
@@ -27,7 +35,7 @@ extension AppState {
         let submittedInput = input
         let epoch = sessionEpoch
         do {
-            guard let response = try await inCurrentSession({ try await api.createJobs(text: submittedInput) }) else { return }
+            guard let response = try await changeJob({ try await api.createJobs(text: submittedInput) }) else { return }
             submissionFailures = response.submissionFailures
             if input == submittedInput {
                 input = submissionFailures.map(\.url).joined(separator: "\n")
@@ -118,7 +126,7 @@ extension AppState {
         guard epoch == sessionEpoch, canChangeJobs else { return }
         vaultMutationGeneration &+= 1
         do {
-            guard let moved = try await inCurrentSession({
+            guard let moved = try await changeJob({
                 try await api.move(job.id, category: category, createNew: createNew)
             }) else { return }
             upsert(moved.job)
@@ -184,7 +192,7 @@ extension AppState {
         guard epoch == sessionEpoch, canChangeJobs else { return }
         vaultMutationGeneration &+= 1
         do {
-            guard let updated = try await inCurrentSession({ try await api.commit(
+            guard let updated = try await changeJob({ try await api.commit(
                 job.id,
                 title: title,
                 category: confirmSuggested ? nil : category,
@@ -214,7 +222,7 @@ extension AppState {
         }
         defer { committingJobIDs.remove(job.id) }
         do {
-            guard let updated = try await inCurrentSession({ try await api.discard(job.id) }) else { return }
+            guard let updated = try await changeJob({ try await api.discard(job.id) }) else { return }
             jobDrafts[job.id] = nil
             draftEdits[job.id] = nil
             upsert(updated)
@@ -241,7 +249,7 @@ extension AppState {
     func acknowledgeWarnings(_ job: Job) async {
         guard canChangeJobs else { return }
         do {
-            guard let updated = try await inCurrentSession({ try await api.acknowledgeWarnings(job.id) }) else { return }
+            guard let updated = try await changeJob({ try await api.acknowledgeWarnings(job.id) }) else { return }
             upsert(updated)
             showFeedback(for: job.id, message: "已记录人工核对状态，笔记保持不变", isError: false)
         } catch {
@@ -256,7 +264,7 @@ extension AppState {
         case .delete(let job):
             guard canChangeJobs else { return }
             do {
-                guard try await inCurrentSession({ try await api.delete(job.id) }) != nil else { return }
+                guard try await changeJob({ try await api.delete(job.id) }) != nil else { return }
                 let removedSelectedJob = selectedJobID == job.id
                 let visibleBefore = filteredJobs
                 jobs.removeAll { $0.id == job.id }
@@ -277,7 +285,7 @@ extension AppState {
         guard canChangeJobs, researchingJobIDs.insert(job.id).inserted else { return }
         defer { researchingJobIDs.remove(job.id) }
         do {
-            guard let updated = try await inCurrentSession({
+            guard let updated = try await changeJob({
                 try await api.controlResearch(job.id, action: action, provider: provider)
             }) else { return }
             upsertActionResult(updated.job, revision: updated.revision)
@@ -289,7 +297,7 @@ extension AppState {
     private func mutate(_ job: Job, _ operation: () async throws -> JobActionResponse) async {
         guard canChangeJobs else { return }
         do {
-            guard let updated = try await inCurrentSession(operation) else { return }
+            guard let updated = try await changeJob(operation) else { return }
             upsertActionResult(updated.job, revision: updated.revision)
         } catch {
             reportJobFailure(job, error)

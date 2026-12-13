@@ -63,7 +63,7 @@ extension AppState {
 
     /// Setup flows wait while a worker is stopped or replaced: that launch
     /// or switch still owns the phase and would close the flow when it lands.
-    var canBeginSetupFlow: Bool { workerReplacements == 0 }
+    var canBeginSetupFlow: Bool { workerReplacements == 0 && !finalizingUpdate }
 
     func beginAddingWorkspace() {
         guard canBeginSetupFlow else { return }
@@ -98,7 +98,7 @@ extension AppState {
     }
 
     func switchWorkspace(_ profile: WorkspaceProfile) async {
-        guard profile.id != activeWorkspace?.id else { return }
+        guard !finalizingUpdate, profile.id != activeWorkspace?.id else { return }
         let inspection = VaultInspector.inspect(
             profile.vaultURL,
             includeCategories: false
@@ -159,7 +159,7 @@ extension AppState {
             : [:]
         // The scan ran off the main actor: a Vault picked or inspected again,
         // or a workspace switched meanwhile, is not what this snapshot describes.
-        guard revision == vaultInspectionRevision,
+        guard !finalizingUpdate, revision == vaultInspectionRevision,
               (isAddingWorkspace ? nil : activeWorkspace)?.id == existing?.id else { return false }
         do {
             guard fallbackPath == "待归类" || inspection.candidateCategories.contains(where: { $0.path == fallbackPath }) else {
