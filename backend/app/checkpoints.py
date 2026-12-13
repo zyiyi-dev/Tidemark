@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
-from app.fs_utils import replace_synced_temp, write_synced_temp
+from app.fs_utils import fsync_directory, replace_synced_temp, write_synced_temp
 from app.messages import MessageRuntimeError, MessageValueError, msg
 from app.models import (
     Analysis,
@@ -229,6 +230,31 @@ _VISUAL_READING_FIELDS = tuple(VisualReading().to_dict())
 _VISUAL_FINDING_FIELDS = tuple(asdict(VisualFinding("", 0, 0, "", "")))
 
 
+def _draft_text(path: Path) -> str | None:
+    """Distinguish a missing mirror from an unreadable one, preserving line endings."""
+    _reject_symlink(path)
+    try:
+        return path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def _pending_mirror(path: Path, previous: str | None, result: str) -> Path:
+    # Bind a staged mirror to both sides of this particular replacement. A second
+    # failed save can't overwrite the witness for an earlier committed generation.
+    before = "missing" if previous is None else content_sha256(previous)
+    generation = content_sha256(f"{before}:{content_sha256(result)}")
+    return path.with_name(f".{path.name}.{generation}.pending")
+
+
+def _publish_mirror(staged: Path, path: Path) -> None:
+    _reject_symlink(staged)
+    _reject_symlink(path)
+    # Unlike a disposable temp file, the staged copy must survive a failed rename.
+    os.replace(staged, path)
+    fsync_directory(path.parent)
+
+
 def save_organized_checkpoint(
     markdown_path: Path,
     result_path: Path,
@@ -236,7 +262,8 @@ def save_organized_checkpoint(
     usage: Usage,
     analysis: Analysis,
 ) -> None:
-    atomic_write_text(markdown_path, note.markdown)
+    _reject_symlink(result_path)
+    previous = _draft_text(markdown_path)
     payload = {
         "schema_version": RESEARCH_CHECKPOINT_VERSION,
         "note": note.to_dict(),
@@ -244,25 +271,36 @@ def save_organized_checkpoint(
         "analysis": asdict(analysis),
         "markdown_sha256": content_sha256(note.markdown),
     }
-    atomic_write_text(result_path, json.dumps(payload, ensure_ascii=False))
+    result = json.dumps(payload, ensure_ascii=False)
+    if previous == note.markdown:
+        atomic_write_text(result_path, result)
+        return
+    # Commit at the JSON replacement: it already holds the entire draft. Keep the
+    # v2 Markdown mirror for old readers, but never replace it before committing.
+    staged = _pending_mirror(markdown_path, previous, result)
+    atomic_write_text(staged, note.markdown)
+    atomic_write_text(result_path, result)
+    _publish_mirror(staged, markdown_path)
 
 
 def load_organized_checkpoint(
     markdown_path: Path, result_path: Path
 ) -> tuple[OrganizedNote, Usage, Analysis] | None:
-    markdown = _read_checkpoint_text(markdown_path)
-    result_text = _read_checkpoint_text(result_path)
-    if markdown is None or result_text is None:
-        return None
     try:
+        previous = _draft_text(markdown_path)
+        result_text = _draft_text(result_path)
+        if result_text is None:
+            return None
         payload = _load_versioned_payload(result_text, RESEARCH_CHECKPOINT_VERSION)
         if payload is None:
             return None
         _require_fields(payload, ("note", "usage", "analysis", "markdown_sha256"))
-        expected = payload["markdown_sha256"]
-        if not isinstance(expected, str) or expected != content_sha256(markdown):
-            return None
         note_data = _require_fields(payload["note"], _NOTE_FIELDS)
+        markdown = note_data["markdown"]
+        if not isinstance(markdown, str) or not markdown.strip():
+            return None
+        if payload["markdown_sha256"] != content_sha256(markdown):
+            return None
         note = OrganizedNote(
             title=str(note_data["title"]),
             category=str(note_data["category"]),
@@ -274,8 +312,18 @@ def load_organized_checkpoint(
         analysis = _analysis_from_checkpoint(payload["analysis"])
         if analysis is None:
             return None
+        if previous != markdown:
+            staged = _pending_mirror(markdown_path, previous, result_text)
+            if _draft_text(staged) != markdown:
+                return None
+            try:
+                _publish_mirror(staged, markdown_path)
+            except OSError:
+                # A read-only volume can still preview the verified snapshot.
+                # Do not consume the witness when publication failed.
+                pass
         return note, usage, analysis
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError, OSError, OverflowError, RecursionError):
         return None
 
 
