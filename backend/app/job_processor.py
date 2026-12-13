@@ -31,6 +31,7 @@ from app.models import (
 from app.note_format import NoteFormatter
 from app.organizer import AnalysisParseError, QualityGateError
 from app.organizer_category_policy import registered_category_path
+from app.research_control import ResearchControl
 from app.security import video_platform_of
 from app.vault import VaultWriteError, VaultWriter, content_sha256
 from app.video_understanding import VideoUnderstanding
@@ -118,7 +119,7 @@ class JobProcessor:
         fail: FailCallback,
         cleanup: CleanupCallback,
         stage_limiter: Any,
-        research_control: Any = None,
+        research_control: ResearchControl | None = None,
     ) -> None:
         self.db = database
         self.jobs_root = jobs_root
@@ -158,8 +159,10 @@ class JobProcessor:
         self._details["stage_timings"] = self._timings
         self._search_high_water = int(job.get("search_count") or 0)
 
-    def _details_json(self, **changes: Any) -> dict[str, Any]:
+    def _details_json(self, *, draft_ready: bool = False, **changes: Any) -> dict[str, Any]:
         self._details.update(changes)
+        if self.research_control is not None:
+            return self.research_control.snapshot(self._details, draft_ready=draft_ready)
         return dict(self._details)
 
     async def _write_stage_elapsed(self, job_id: str, key: str, started: float) -> None:
@@ -770,7 +773,7 @@ class JobProcessor:
             content_sha256=digest,
             completed_at=recorded_at,
             error=park_error,
-            details_json=self._details_json(draft_title=note.title),
+            details_json=self._details_json(draft_title=note.title, draft_ready=True),
         )
 
     async def _record_failure(

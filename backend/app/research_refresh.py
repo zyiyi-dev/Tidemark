@@ -11,13 +11,14 @@ from app.dashscope_client import client_from_credentials
 from app.database import Database
 from app.job_cleanup import raise_if_cleanup_busy, work_dir_for_job
 from app.job_processor import JobProcessor, job_note_language, token_totals
-from app.messages import MessageValueError, message_of, msg
+from app.messages import Message, MessageValueError, message_of, msg
 from app.models import Analysis, OrganizedNote, Usage
 from app.note_format import NoteFormatter
 from app.organizer import evidence_trace, verification_label
 from app.organizer_protocols import align_analysis_sources
-from app.organizer_research import ResearchControl, ResearchPaused, research_evidence, select_sources
+from app.organizer_research import ResearchPaused, research_evidence, select_sources
 from app.page_fetcher import SafePageFetcher
+from app.research_control import ResearchControl, research_provider
 from app.runtime_credentials import RuntimeCredentialStore
 
 if TYPE_CHECKING:
@@ -29,14 +30,6 @@ def _record_refresh_attempt(details: dict[str, Any], started: float) -> None:
     timings = dict(details.get("stage_timings") or {})
     timings["refresh"] = round(time.monotonic() - started, 3)
     details["stage_timings"] = timings
-
-
-def research_provider(
-    requested: str | None, state: dict[str, Any], credentials: RuntimeCredentialStore
-) -> str:
-    return requested or state.get("provider") or (
-        "firecrawl" if credentials.get_firecrawl_api_key() else "bailian"
-    )
 
 
 class ResearchRefresh:
@@ -79,23 +72,30 @@ class ResearchRefresh:
             raise MessageValueError(msg("research.unknown_provider"))
         if action != "finish" and provider == "firecrawl" and not credentials.get_firecrawl_api_key():
             raise MessageValueError(msg("research.firecrawl_key_required"))
+        details = dict(job.get("details") or {})
         control = self.controls.get(job_id)
         if action == "finish" and control is not None and job["status"] in {"analyzing", "verifying"}:
+            # Persist before waking the in-flight tool or accepting the command.
+            details["research_request"] = control.request(finish=True)
+            updated = self.db.update_job_if_status(job_id, (job["status"],), details_json=details)
+            if updated is None:
+                raise MessageValueError(msg("job.state_changed"))
             control.finish_requested.set()
-            return job
+            return updated
         if job_id in self._inflight or control is not None:
             raise MessageValueError(msg("job.busy"))
-        details = dict(job.get("details") or {})
         state = dict(details.get("research_state") or {})
         self._require_research_action(action, str(job["status"]), state)
         selected = research_provider(provider, state, credentials)
         control = ResearchControl(provider=selected, force_finish=action == "finish")
-        if action == "refresh" or details.get("research_refresh"):
+        details["research_request"] = control.request()
+        if job["status"] == "awaiting_confirmation" or details.get("research_refresh"):
             return await self._start_refresh(
                 job, control, details, credentials=credentials, client_factory=client_factory
             )
-        details["research_request"] = {"provider": selected, "force_finish": action == "finish"}
-        self.db.update_job(job_id, details_json=details)
+        updated = self.db.update_job_if_status(job_id, ("needs_action",), details_json=details)
+        if updated is None:
+            raise MessageValueError(msg("job.state_changed"))
         return None
 
     @staticmethod
@@ -161,6 +161,17 @@ class ResearchRefresh:
         started = time.monotonic()
         inflight_held = False
         organize_held = False
+
+        async def park(stage: Message, *, error: Message | None = None, ready: bool = False) -> None:
+            # Timing and final state belong to one write: a trailing progress
+            # update must not reinstall an acknowledged request.
+            _record_refresh_attempt(details, started)
+            await self._update(
+                job_id, status="awaiting_confirmation", stage=stage, error=error,
+                details_json=control.snapshot(details, draft_ready=ready),
+                **(token_totals(usage, details) if usage is not None else {}),
+            )
+
         try:
             if hold_inflight:
                 await self.stages.acquire("inflight")
@@ -203,7 +214,7 @@ class ResearchRefresh:
                 checkpoints.save_organized(note, saved_usage, saved_analysis)
                 details["research_state"] = JobProcessor._research_summary(saved_usage.research_state)
                 details["research_findings"] = JobProcessor._research_findings(saved_evidence)
-                await self._update(job_id, details_json=details, **token_totals(saved_usage, details))
+                await self._update(job_id, details_json=control.snapshot(details), **token_totals(saved_usage, details))
 
             async def progress(stage, value, extra):
                 if isinstance(extra.get("research_state"), dict):
@@ -212,7 +223,7 @@ class ResearchRefresh:
                     job_id,
                     stage=stage,
                     search_count=int(extra.get("search_count", usage.search_rounds)),
-                    details_json=details,
+                    details_json=control.snapshot(details),
                     **token_totals(usage, details),
                 )
 
@@ -224,28 +235,21 @@ class ResearchRefresh:
                 checkpoint=save, control=control, note_language=language,
             )
             details["research_state"] = JobProcessor._research_summary(usage.research_state)
-            await self._update(
-                job_id, status="awaiting_confirmation", stage=msg("stage.draft_reverified"), error=None,
-                details_json=details, **token_totals(usage, details),
-            )
+            await park(msg("stage.draft_reverified"), ready=True)
         except ResearchPaused as exc:
             details["research_state"] = JobProcessor._research_summary(exc.state)
-            await self._update(
-                job_id, status="awaiting_confirmation", stage=msg("stage.draft_research_paused"),
-                error=exc.message, details_json=details,
-                **(token_totals(usage, details) if usage is not None else {}),
-            )
+            await park(msg("stage.draft_research_paused"), error=exc.message)
         except asyncio.CancelledError:
+            if control.finishing:
+                # Keep verifying for startup recovery: finish is an offline action,
+                # not a fresh pause that needs another user command.
+                raise
             details["research_state"] = {
                 **details.get("research_state", {}),
                 "status": "paused",
                 "stop_reason": msg("research.service_exited").to_dict(),
             }
-            await self._update(
-                job_id, status="awaiting_confirmation", stage=msg("stage.draft_research_paused"),
-                details_json=details,
-                **(token_totals(usage, details) if usage is not None else {}),
-            )
+            await park(msg("stage.draft_research_paused"))
             raise
         except Exception as exc:
             details["research_state"] = {
@@ -253,21 +257,8 @@ class ResearchRefresh:
                 "status": "paused",
                 "stop_reason": msg("research.service_error").to_dict(),
             }
-            await self._update(
-                job_id, status="awaiting_confirmation", stage=msg("stage.draft_reverify_failed"),
-                error=message_of(exc), details_json=details,
-                **(token_totals(usage, details) if usage is not None else {}),
-            )
+            await park(msg("stage.draft_reverify_failed"), error=message_of(exc))
         finally:
-            _record_refresh_attempt(details, started)
-            try:
-                await self._update(
-                    job_id,
-                    details_json=details,
-                    **(token_totals(usage, details) if usage is not None else {}),
-                )
-            except Exception:
-                pass
             if organize_held:
                 self.stages.release("organize")
             if inflight_held:

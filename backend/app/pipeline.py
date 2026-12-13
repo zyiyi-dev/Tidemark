@@ -44,8 +44,8 @@ from app.models import (
 from app.note_format import NoteFormatter
 from app.note_markdown import split_frontmatter_block
 from app.organizer import TranscriptOrganizer
-from app.organizer_research import ResearchControl
-from app.research_refresh import ResearchRefresh, research_provider
+from app.research_control import ResearchControl
+from app.research_refresh import ResearchRefresh
 from app.runtime_credentials import runtime_credentials
 from app.service_instance_lock import ServiceInstanceLock
 from app.vault import (
@@ -827,17 +827,11 @@ class JobManager:
             self._stopping.discard(job_id)
 
     async def _process(self, job_id: str) -> None:
-        details = dict(self.db.get_job(job_id).get("details") or {})
-        request = details.pop("research_request", {})
-        control = ResearchControl(
-            provider=research_provider(
-                request.get("provider"),
-                details.get("research_state") or {},
-                runtime_credentials,
-            ),
-            force_finish=bool(request.get("force_finish")),
-        )
-        self.db.update_job(job_id, details_json=details)
+        queued = self.db.get_job(job_id)
+        if queued["status"] != "queued":
+            return
+        details = dict(queued.get("details") or {})
+        control = ResearchControl.restore(details, runtime_credentials)
         self.research.controls[job_id] = control
         if details.get("research_refresh"):
             details["research_state"] = {**(details.get("research_state") or {}), "status": "idle"}

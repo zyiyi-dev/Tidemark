@@ -17,7 +17,7 @@ from app.messages import Message, MessageRuntimeError, msg
 from app.models import Evidence, SearchSource
 
 if TYPE_CHECKING:
-    from app.organizer_research import ResearchControl
+    from app.research_control import ResearchControl
 
 
 FIRECRAWL_API_ROOT = "https://api.firecrawl.dev/v2"
@@ -466,7 +466,7 @@ def relevant_text(text: str, needles: list[str]) -> bool:
 
 
 def finish_requested(control: ResearchControl | None) -> bool:
-    return control is not None and (control.force_finish or control.finish_requested.is_set())
+    return control is not None and control.finishing
 
 
 async def _discard_task(task: asyncio.Future[Any]) -> None:

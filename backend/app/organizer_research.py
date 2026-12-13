@@ -40,6 +40,7 @@ from app.models import (
 from app.note_language import wording
 from app.organizer_protocols import RESEARCH_POLICY_SECTIONS, JsonObjectError, extract_json, policy_sections
 from app.redaction import redact
+from app.research_control import ResearchControl
 from app.search_tools import (
     EXCERPT_LIMIT,
     STALL_LIMIT,
@@ -135,13 +136,6 @@ def planner_system_prompt(policy: str, *, language: str) -> str:
         "- 动作不合规时会退回并说明原因；连续两轮不合规，或者同一个搜索或读页连续重复，核实会暂停。\n\n"
         + policy_sections(policy, RESEARCH_POLICY_SECTIONS)
     )
-
-
-@dataclass
-class ResearchControl:
-    provider: str = ""
-    finish_requested: asyncio.Event = field(default_factory=asyncio.Event)
-    force_finish: bool = False
 
 
 class ResearchPaused(MessageRuntimeError):
@@ -243,7 +237,7 @@ class _ResearchSession:
             and isinstance(stop_reason, dict)
             and stop_reason.get("code") in _USER_STOP_CODES
         )
-        self.skip_network = bool(control is not None and control.force_finish) or stopped_by_user
+        self.skip_network = finish_requested(control) or stopped_by_user
         if self.skip_network:
             self.provider = _requested_provider(control) or str(self.state.get("provider") or "") or "bailian"
         else:
