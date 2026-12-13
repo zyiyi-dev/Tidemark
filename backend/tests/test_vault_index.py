@@ -231,3 +231,165 @@ def test_vault_index_never_reads_through_a_symlinked_note_or_parent(tmp_path: Pa
     index.upsert_note(planted.relative_to(vault).as_posix())
     assert index.search("outside-index-marker") == []
     assert index.note_count() == 0
+
+
+def test_bulk_indexing_never_runs_a_path_scan_per_file(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    files = [vault / f"{i}.md" for i in range(12)]
+    for path in files:
+        path.write_text("# Title\nold-version", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    statements = []
+    connect = sqlite3.connect
+
+    def trace(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    assert index.sync()["added"] == 12
+    assert index.rebuild() == 12
+    assert not any(sql.startswith("DELETE FROM note_search WHERE relative_path") for sql in statements)
+    statements.clear()
+    assert index.sync()["updated"] == 0
+    assert not any("FROM note_search" in sql for sql in statements)
+    for path in files[:6]:
+        path.write_text("# Changed title\nnew-version", encoding="utf-8")
+    for path in files[6:]:
+        path.unlink()
+    assert index.sync() == {"added": 0, "updated": 6, "removed": 6, "note_count": 6}
+    assert statements.count("SELECT relative_path, rowid FROM note_search") == 1
+    assert not any(sql.startswith("DELETE FROM note_search WHERE relative_path") for sql in statements)
+    assert index.search("old-version") == []
+    assert len(index.search("new-version")) == 5
+
+
+def test_sync_handles_independent_rowids_and_duplicate_legacy_entries(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    changed, gone, kept = [vault / name for name in ("改.md", "删.md", "留.md")]
+    for path in (changed, gone, kept):
+        path.write_text(f"# {path.stem}\nold-version", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    index.rebuild()
+    with index._connect() as conn:
+        conn.execute("UPDATE notes SET rowid=rowid+100")
+        conn.execute(
+            "INSERT INTO note_search SELECT * FROM note_search WHERE relative_path IN (?, ?)",
+            (changed.name, gone.name),
+        )
+    changed.write_text("# 新标题\nnew-version", encoding="utf-8")
+    gone.unlink()
+    assert index.sync() == {"added": 0, "updated": 1, "removed": 1, "note_count": 2}
+    assert [n.relative_path for n in index.search("old-version")] == [kept.name]
+    assert [n.relative_path for n in index.search("new-version")] == [changed.name]
+    kept.unlink()
+    assert index.sync()["removed"] == 1
+    with index._connect() as conn:
+        assert conn.execute("SELECT relative_path FROM note_search").fetchall() == [(changed.name,)]
+
+
+def test_sync_after_partial_failure_does_not_reuse_an_aborted_batch(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note = vault / "甲.md"
+    note.write_text("# Alpha\nold-version", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    index.sync()
+    note.write_text("# Beta\nupdated-version", encoding="utf-8")
+
+    def interrupted(_vault):
+        yield note
+        raise PermissionError("read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_index_module, "_safe_markdown_files", interrupted)
+        with pytest.raises(PermissionError):
+            index.sync()
+    assert index.search("old-version")[0].title == "Alpha"
+    assert index.search("updated-version") == []
+    assert index.sync()["updated"] == 1
+    assert index.search("updated-version")[0].title == "Beta"
+
+
+@pytest.mark.parametrize("mode", ["partial", "other_tokenizer", "query_error"])
+def test_long_substrings_still_match_when_fts_cannot_rule_them_out(tmp_path, monkeypatch, mode):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "A.md").write_text("# Title\npreFixNeedleSuffix", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    index.rebuild()
+    if mode == "query_error":
+        monkeypatch.setattr(vault_index_module, "_match_expression", lambda _terms: "(")
+    else:
+        with index._connect() as conn:
+            if mode == "partial":
+                conn.execute("DELETE FROM note_search")
+            else:
+                conn.execute("DROP TABLE note_search")
+                conn.execute(vault_index_module.SEARCH_SCHEMA.replace("trigram", "unicode61"))
+                conn.execute("INSERT INTO note_search SELECT relative_path, title, headings, body FROM notes")
+    assert [n.relative_path for n in index.search("needle")] == ["A.md"]
+
+
+def test_trigram_miss_keeps_literal_bigrams_and_avoids_rescanning_long_terms(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for name, body in [("A", "AB"), ("B", "a_"), ("C", "算法"), ("D", "算法和索引")]:
+        (vault / f"{name}.md").write_text(f"# {name}\n{body}", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    index.rebuild()
+    scanned = []
+    original = index._substring_rows
+
+    def record(conn, terms):
+        scanned.extend(terms)
+        return original(conn, terms)
+
+    monkeypatch.setattr(index, "_substring_rows", record)
+    assert index.search("unrelated-topic") == []
+    assert scanned == []
+    assert [n.title for n in index.search("unrelated-topic A_")] == ["B"]
+    assert [n.title for n in index.search("unrelated-topic 算法")] == ["C", "D"]
+    assert scanned == ["A_", "算法"]
+
+
+@pytest.mark.parametrize("operation", ["sync", "rebuild"])
+def test_index_segments_do_not_commit_before_the_walk_finishes(tmp_path, monkeypatch, operation):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    saved = vault / "saved.md"
+    saved.write_text("saved-marker", encoding="utf-8")
+    index.rebuild()
+    new = [vault / f"{i}.md" for i in range(vault_index_module._FTS_BATCH_SIZE + 1)]
+    for path in new:
+        path.write_text("not-committed", encoding="utf-8")
+
+    def interrupted(_vault):
+        yield from new
+        raise PermissionError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_index_module, "_safe_markdown_files", interrupted)
+        with pytest.raises(PermissionError):
+            getattr(index, operation)()
+    assert index.note_count() == 1
+    assert index.search("saved-marker")[0].relative_path == saved.name
+    assert index.search("not-committed") == []
+
+
+def test_repeated_path_in_one_walk_never_leaves_multiple_results(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    first, second = vault / "a.md", vault / "b.md"
+    first.write_text("# first\nshared", encoding="utf-8")
+    second.write_text("# second\nshared", encoding="utf-8")
+    index = VaultIndex(tmp_path / "index.sqlite3", vault)
+    monkeypatch.setattr(vault_index_module, "_safe_markdown_files", lambda _: [first, second, first])
+    for write in (index.sync, index.rebuild):
+        write()
+        assert index.note_count() == 2
+        assert sorted(n.title for n in index.search("shared")) == ["first", "second"]

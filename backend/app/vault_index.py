@@ -30,6 +30,7 @@ _TOKEN_RE = re.compile(
     r"([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]+)"
 )
 _INDEX_LOCK = threading.RLock()
+_FTS_BATCH_SIZE = 128
 
 
 def _serialized(method):
@@ -200,7 +201,41 @@ class VaultIndex:
         if not self._has_search_table(conn):
             conn.execute(SEARCH_SCHEMA)
 
-    def _write_note_rows(self, conn: sqlite3.Connection, relative: str, note: Path) -> None:
+    @staticmethod
+    def _search_rowids(conn: sqlite3.Connection) -> dict[str, list[int]]:
+        # FTS5's relative_path is UNINDEXED. Scan it once per changed batch,
+        # not once per file. The two tables do not share rowids after a rebuild.
+        rows: dict[str, list[int]] = {}
+        for path, rowid in conn.execute("SELECT relative_path, rowid FROM note_search"):
+            rows.setdefault(path, []).append(rowid)
+        return rows
+
+    @staticmethod
+    def _remove_search_rows(
+        conn: sqlite3.Connection, relative: str, previous: Iterable[int] | None = None
+    ) -> None:
+        if previous is None:
+            # A single write (or a repeated path in one walk) needs a live lookup.
+            conn.execute("DELETE FROM note_search WHERE relative_path=?", (relative,))
+            return
+        for rowid in previous:
+            conn.execute("DELETE FROM note_search WHERE rowid=?", (rowid,))
+
+    @staticmethod
+    def _bound_fts_batch(conn: sqlite3.Connection, written: int) -> None:
+        if written % _FTS_BATCH_SIZE == 0:
+            # Let FTS5 flush pending terms without committing the outer transaction.
+            # Unbounded batches can leave a large free list on the next folder move.
+            conn.execute("SAVEPOINT note_segment")
+            conn.execute("RELEASE note_segment")
+
+    def _write_note_rows(
+        self,
+        conn: sqlite3.Connection,
+        relative: str,
+        note: Path,
+        previous: Iterable[int] | None = None,
+    ) -> None:
         stat = note.stat()
         raw = note.read_bytes()
         text = raw.decode("utf-8", errors="replace")
@@ -219,7 +254,7 @@ class VaultIndex:
                 text,
             ),
         )
-        conn.execute("DELETE FROM note_search WHERE relative_path=?", (relative,))
+        self._remove_search_rows(conn, relative, previous)
         conn.execute(
             "INSERT INTO note_search(relative_path, title, headings, body) VALUES (?, ?, ?, ?)",
             (relative, title, headings, text),
@@ -253,10 +288,13 @@ class VaultIndex:
             conn.execute("DROP TABLE IF EXISTS note_search")
             conn.execute(SEARCH_SCHEMA)
             seen: set[str] = set()
-            for note in _safe_markdown_files(self.vault_root):
+            for written, note in enumerate(_safe_markdown_files(self.vault_root), 1):
                 relative = note.relative_to(self.vault_root).as_posix()
+                # The replacement table is empty except for paths seen on this walk.
+                previous = None if relative in seen else ()
+                self._write_note_rows(conn, relative, note, previous)
                 seen.add(relative)
-                self._write_note_rows(conn, relative, note)
+                self._bound_fts_batch(conn, written)
             existing = {
                 row[0] for row in conn.execute("SELECT relative_path FROM notes").fetchall()
             }
@@ -278,21 +316,29 @@ class VaultIndex:
                 ).fetchall()
             }
             seen: set[str] = set()
+            batch = None
             for note in _safe_markdown_files(self.vault_root):
                 relative = note.relative_to(self.vault_root).as_posix()
+                repeated = relative in seen
                 seen.add(relative)
                 stat = note.stat()
                 current = (stat.st_mtime_ns, stat.st_size)
                 if existing.get(relative) == current:
                     continue
-                self._write_note_rows(conn, relative, note)
+                if batch is None:
+                    batch = self._search_rowids(conn)
+                previous = None if repeated else batch.get(relative, ())
+                self._write_note_rows(conn, relative, note, previous)
                 if relative in existing:
                     updated += 1
                 else:
                     added += 1
+                self._bound_fts_batch(conn, added + updated)
             for stale in set(existing) - seen:
                 conn.execute("DELETE FROM notes WHERE relative_path=?", (stale,))
-                conn.execute("DELETE FROM note_search WHERE relative_path=?", (stale,))
+                if batch is None:
+                    batch = self._search_rowids(conn)
+                self._remove_search_rows(conn, stale, batch.get(stale, ()))
                 removed += 1
             count = int(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
         return {"added": added, "updated": updated, "removed": removed, "note_count": count}
@@ -339,7 +385,7 @@ class VaultIndex:
         with self._connect() as conn:
             self._ensure_schema(conn)
             conn.execute("DELETE FROM notes WHERE relative_path=?", (relative_path,))
-            conn.execute("DELETE FROM note_search WHERE relative_path=?", (relative_path,))
+            self._remove_search_rows(conn, relative_path)
 
     @staticmethod
     def _like_pattern(term: str) -> str:
@@ -366,7 +412,7 @@ class VaultIndex:
     @staticmethod
     def _fts_rows(
         conn: sqlite3.Connection, terms: list[str]
-    ) -> list[tuple[str, str, str]]:
+    ) -> list[tuple[str, str, str]] | None:
         expression = _match_expression(terms)
         if not expression:
             return []
@@ -378,7 +424,22 @@ class VaultIndex:
                 (expression, MAX_RESULTS),
             ).fetchall()
         except sqlite3.OperationalError:
-            return []
+            return None
+
+    @staticmethod
+    def _trigram_coverage(conn: sqlite3.Connection) -> bool:
+        # Only our own trigram schema can rule out literal substrings of 3+
+        # characters. Its documented FTS5 docsize table has one row per document.
+        # Older/partial indexes without that evidence keep the full LIKE fallback.
+        try:
+            return conn.execute(
+                "SELECT sql = ? AND (SELECT count(*) FROM notes) = "
+                "(SELECT count(*) FROM note_search_docsize) "
+                "FROM sqlite_master WHERE type='table' AND name='note_search'",
+                (SEARCH_SCHEMA,),
+            ).fetchone() == (1,)
+        except sqlite3.OperationalError:
+            return False
 
     @_serialized
     def search(self, query: str) -> list[RetrievedNote]:
@@ -388,7 +449,18 @@ class VaultIndex:
         with self._connect() as conn:
             if not self._has_search_table(conn):
                 return []
-            rows = self._fts_rows(conn, terms) or self._substring_rows(conn, terms)
+            rows = self._fts_rows(conn, terms)
+            if not rows:
+                fallback = terms
+                if (
+                    rows is not None
+                    and any(len(term) >= 3 for term in terms)
+                    and self._trigram_coverage(conn)
+                ):
+                    # A successful MATCH miss already excluded longer phrases.
+                    # Keep the original terms for excerpt positioning below.
+                    fallback = [term for term in terms if len(term) == 2]
+                rows = self._substring_rows(conn, fallback)
         results: list[RetrievedNote] = []
         remaining = MAX_TOTAL_CHARS
         for relative, title, body in rows:
