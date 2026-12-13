@@ -4,6 +4,7 @@ import json
 import hashlib
 import os
 import re
+import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
@@ -230,9 +231,20 @@ _VISUAL_READING_FIELDS = tuple(VisualReading().to_dict())
 _VISUAL_FINDING_FIELDS = tuple(asdict(VisualFinding("", 0, 0, "", "")))
 
 
+def _check_draft_path(path: Path) -> None:
+    """Allow absent files, but never open or replace pipes and other special nodes."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        _reject_symlink(path)
+        raise OSError("Draft checkpoint is not a regular file")
+
+
 def _draft_text(path: Path) -> str | None:
     """Distinguish a missing mirror from an unreadable one, preserving line endings."""
-    _reject_symlink(path)
+    _check_draft_path(path)
     try:
         return path.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -248,8 +260,8 @@ def _pending_mirror(path: Path, previous: str | None, result: str) -> Path:
 
 
 def _publish_mirror(staged: Path, path: Path) -> None:
-    _reject_symlink(staged)
-    _reject_symlink(path)
+    _check_draft_path(staged)
+    _check_draft_path(path)
     # Unlike a disposable temp file, the staged copy must survive a failed rename.
     os.replace(staged, path)
     fsync_directory(path.parent)
@@ -262,7 +274,7 @@ def save_organized_checkpoint(
     usage: Usage,
     analysis: Analysis,
 ) -> None:
-    _reject_symlink(result_path)
+    _check_draft_path(result_path)
     previous = _draft_text(markdown_path)
     payload = {
         "schema_version": RESEARCH_CHECKPOINT_VERSION,
@@ -278,6 +290,7 @@ def save_organized_checkpoint(
     # Commit at the JSON replacement: it already holds the entire draft. Keep the
     # v2 Markdown mirror for old readers, but never replace it before committing.
     staged = _pending_mirror(markdown_path, previous, result)
+    _check_draft_path(staged)
     atomic_write_text(staged, note.markdown)
     atomic_write_text(result_path, result)
     _publish_mirror(staged, markdown_path)

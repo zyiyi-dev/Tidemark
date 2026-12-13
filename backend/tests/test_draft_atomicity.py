@@ -1,6 +1,7 @@
 """A draft publishes as a single snapshot, including for v2 jobs already on disk."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,34 @@ def test_unfinished_mirror_is_bound_to_exact_previous_body_and_new_snapshot(
         assert target.read_text(encoding="utf-8") == _snapshot("新的标题")[0].markdown
         return
     assert store.load_organized() is None
+
+
+@pytest.mark.parametrize("entry", ["mirror", "result", "pending"])
+def test_draft_never_reads_or_replaces_a_fifo(tmp_path: Path, monkeypatch, entry: str) -> None:
+    store = _store(tmp_path)
+    store.save_organized(*_snapshot("旧标题"))
+    with monkeypatch.context() as crash:
+        _interrupt_at_result(crash, store, after=True)
+        with pytest.raises(OSError, match="interrupted"):
+            store.save_organized(*_snapshot("新标题"))
+
+    (pending,) = store.work_dir.glob("*.pending")
+    path = {"mirror": store.organized_path, "result": store.organized_result_path, "pending": pending}[entry]
+    path.unlink()
+    os.mkfifo(path)
+
+    # Fail before opening the pipe rather than blocking the suite on regression.
+    original_open = Path.open
+
+    def guard(candidate, *args, **kwargs):
+        assert candidate != path, "attempted to open the FIFO"
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    assert store.load_organized() is None
+    with pytest.raises(OSError):
+        store.save_organized(*_snapshot("新标题"))
+    assert path.is_fifo()
 
 
 def test_existing_v2_pair_requires_both_texts_and_hash_to_agree(tmp_path: Path) -> None:
