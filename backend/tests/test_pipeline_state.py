@@ -36,16 +36,30 @@ def video(job_id: str, video_id: str = "123") -> VideoMetadata:
 
 def test_duplicate_url_check_and_insert_are_atomic(tmp_path: Path) -> None:
     database = make_database(tmp_path)
+    url = "https://v.douyin.com/same"
+    candidates = [f"job-{index}" for index in range(4)]
 
     results = run_together(
-        4,
+        len(candidates),
         lambda index: database.create_job_if_available(
-            f"job-{index}", "https://v.douyin.com/same", str(tmp_path / "jobs" / f"job-{index}")
+            candidates[index], url, str(tmp_path / "jobs" / candidates[index])
         ),
     )
 
-    assert sum(job is not None for job, _duplicate in results) == 1
-    assert sum(duplicate is not None for _job, duplicate in results) == 3
+    # Read all committed rows on a fresh connection, independently of the four replies.
+    with database._connect() as conn:
+        rows = conn.execute("SELECT id, source_url, status FROM jobs").fetchall()
+    assert len(rows) == 1
+    winner, stored_url, status = rows[0]
+    assert winner in candidates
+    assert (stored_url, status) == (url, "queued")
+    for candidate, (created, duplicate) in zip(candidates, results, strict=True):
+        if candidate == winner:
+            assert created is not None and created["id"] == winner
+            assert duplicate is None
+        else:
+            assert created is None
+            assert duplicate is not None and duplicate["id"] == winner
 
 
 @pytest.mark.parametrize(

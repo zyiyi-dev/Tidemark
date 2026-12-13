@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import aclosing, asynccontextmanager
 import json
 import threading
 from pathlib import Path
@@ -519,24 +520,32 @@ async def test_acknowledge_warnings_rejects_unusable_jobs(
     assert missing_note.value.status_code == 409
 
 
-def _disconnected_events_request() -> Request:
+def _events_harness(tmp_path: Path, monkeypatch) -> tuple[Database, EventBroker]:
+    database = make_database(tmp_path)
+    seed_job(database, "active", "https://v.douyin.com/active", str(tmp_path / "active"))
+    broker = EventBroker()
+    monkeypatch.setattr(main, "manager", SimpleNamespace(broker=broker))
+    monkeypatch.setattr(main, "db", database)
+    return database, broker
+
+
+def _events_request(*, disconnected: bool) -> Request:
     request = Request({"type": "http", "method": "GET", "path": "/api/events"})
 
-    async def disconnected() -> bool:
-        return True
+    async def is_disconnected() -> bool:
+        return disconnected
 
-    request.is_disconnected = disconnected
+    request.is_disconnected = is_disconnected
     return request
 
 
-def _connected_events_request() -> Request:
-    request = Request({"type": "http", "method": "GET", "path": "/api/events"})
-
-    async def connected() -> bool:
-        return False
-
-    request.is_disconnected = connected
-    return request
+@asynccontextmanager
+async def _events_after_ready(broker: EventBroker):
+    response = await main.events(_events_request(disconnected=False))
+    async with aclosing(response.body_iterator.__aiter__()) as stream:
+        assert await anext(stream) == 'event: ready\ndata: {"revision": 0}\n\n'
+        yield stream
+    assert not broker.subscribers
 
 
 def _parse_job_event(chunk: str) -> dict:
@@ -556,18 +565,12 @@ def _parse_snapshot_event(chunk: str) -> dict:
 async def test_events_snapshot_sends_current_jobs_only_to_new_subscriber(
     tmp_path: Path, monkeypatch
 ) -> None:
-    database = make_database(tmp_path)
-    seed_job(database, "active", "https://v.douyin.com/active", str(tmp_path / "active"))
-    database.update_job("active", status="queued")
+    database, broker = _events_harness(tmp_path, monkeypatch)
     seed_job(database, "done", "https://v.douyin.com/done", str(tmp_path / "done"))
     database.update_job("done", status="succeeded")
 
-    broker = EventBroker()
-    monkeypatch.setattr(main, "manager", SimpleNamespace(broker=broker))
-    monkeypatch.setattr(main, "db", database)
-
     other = broker.subscribe()
-    response = await main.events(_disconnected_events_request())
+    response = await main.events(_events_request(disconnected=True))
     chunks = [chunk async for chunk in response.body_iterator]
 
     assert chunks[0] == 'event: ready\ndata: {"revision": 0}\n\n'
@@ -584,74 +587,49 @@ async def test_events_snapshot_sends_current_jobs_only_to_new_subscriber(
 async def test_events_snapshot_drains_pre_snapshot_queue_events(
     tmp_path: Path, monkeypatch
 ) -> None:
-    database = make_database(tmp_path)
-    seed_job(database, "active", "https://v.douyin.com/active", str(tmp_path / "active"))
-    database.update_job("active", status="queued")
+    database, broker = _events_harness(tmp_path, monkeypatch)
+    async with _events_after_ready(broker) as stream:
+        for progress in (10, 20):
+            database.update_job(
+                "active", status="downloading", stage=msg("stage.waiting_download"), progress=progress
+            )
+            await broker.publish({"type": "job", "job": database.get_job("active")})
 
-    broker = EventBroker()
-    monkeypatch.setattr(main, "manager", SimpleNamespace(broker=broker))
-    monkeypatch.setattr(main, "db", database)
+        snapshot = _parse_snapshot_event(await anext(stream))
+        assert snapshot["revision"] == 2
+        assert snapshot["jobs"][0]["status"] == "downloading"
+        assert snapshot["jobs"][0]["progress"] == 20
 
-    response = await main.events(_disconnected_events_request())
-    iterator = response.body_iterator.__aiter__()
-    assert await iterator.__anext__() == 'event: ready\ndata: {"revision": 0}\n\n'
-
-    database.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
-    await broker.publish({"type": "job", "job": database.get_job("active")})
-
-    remaining = [chunk async for chunk in iterator]
-    snapshots = [
-        _parse_snapshot_event(chunk)
-        for chunk in remaining
-        if chunk.startswith("event: snapshot")
-    ]
-    assert len(snapshots) == 1
-    assert snapshots[0]["jobs"][0]["status"] == "downloading"
-    assert not any(chunk.startswith("event: job") for chunk in remaining)
-    assert broker.subscribers == set()
+        # 保持连接，快照覆盖的两次进度更新都不能重放。
+        database.update_job("active", progress=30)
+        await broker.publish({"type": "job", "job": database.get_job("active")})
+        event = _parse_job_event(await asyncio.wait_for(anext(stream), timeout=3))
+        assert (event["revision"], event["job"]["progress"]) == (3, 30)
 
 
 @pytest.mark.asyncio
 async def test_events_snapshot_delivers_events_published_after_materialization(
     tmp_path: Path, monkeypatch
 ) -> None:
-    database = make_database(tmp_path)
-    seed_job(database, "active", "https://v.douyin.com/active", str(tmp_path / "active"))
-    database.update_job("active", status="queued")
+    database, broker = _events_harness(tmp_path, monkeypatch)
+    async with _events_after_ready(broker) as stream:
+        snapshot = _parse_snapshot_event(await anext(stream))
+        assert snapshot["jobs"][0]["status"] == "queued"
 
-    broker = EventBroker()
-    monkeypatch.setattr(main, "manager", SimpleNamespace(broker=broker))
-    monkeypatch.setattr(main, "db", database)
+        # 快照物化之后发布的终态事件必须按序投递，不能被 drain 丢弃
+        database.update_job("active", status="succeeded", stage=msg("stage.succeeded"), progress=100)
+        await broker.publish({"type": "job", "job": database.get_job("active")})
 
-    response = await main.events(_connected_events_request())
-    iterator = response.body_iterator.__aiter__()
-    assert await iterator.__anext__() == 'event: ready\ndata: {"revision": 0}\n\n'
-    # 第二个 chunk 是快照事件，此时快照已物化完毕
-    assert _parse_snapshot_event(await iterator.__anext__())["jobs"][0]["status"] == "queued"
-
-    # 快照物化之后发布的终态事件必须按序投递，不能被 drain 丢弃
-    database.update_job("active", status="succeeded", stage=msg("stage.succeeded"), progress=100)
-    await broker.publish({"type": "job", "job": database.get_job("active")})
-
-    event = _parse_job_event(await iterator.__anext__())
-    assert event["job"]["status"] == "succeeded"
-
-    await iterator.aclose()
-    assert broker.subscribers == set()
+        event = _parse_job_event(await asyncio.wait_for(anext(stream), timeout=3))
+        assert event["revision"] > snapshot["revision"]
+        assert event["job"]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio
 async def test_events_published_during_snapshot_query_keep_newer_revision(
     tmp_path: Path, monkeypatch
 ) -> None:
-    database = make_database(tmp_path)
-    seed_job(database, "active", "https://v.douyin.com/active", str(tmp_path / "active"))
-    database.update_job("active", status="queued")
-
-    broker = EventBroker()
-    monkeypatch.setattr(main, "manager", SimpleNamespace(broker=broker))
-    monkeypatch.setattr(main, "db", database)
-
+    database, broker = _events_harness(tmp_path, monkeypatch)
     listing_started = threading.Event()
     listing_release = threading.Event()
     original_list_jobs = database.list_jobs
@@ -663,27 +641,21 @@ async def test_events_published_during_snapshot_query_keep_newer_revision(
 
     monkeypatch.setattr(database, "list_jobs", blocked_list_jobs)
 
-    response = await main.events(_connected_events_request())
-    iterator = response.body_iterator.__aiter__()
-    assert await iterator.__anext__() == 'event: ready\ndata: {"revision": 0}\n\n'
-
     async def publish_while_listing() -> None:
-        assert await asyncio.to_thread(listing_started.wait, 2)
-        database.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
-        await broker.publish({"type": "job", "job": database.get_job("active")})
-        listing_release.set()
+        try:
+            assert await asyncio.to_thread(listing_started.wait, 2)
+            database.update_job("active", status="downloading", stage=msg("stage.waiting_download"))
+            await broker.publish({"type": "job", "job": database.get_job("active")})
+        finally:
+            listing_release.set()
 
-    publisher = asyncio.create_task(publish_while_listing())
-    snapshot = _parse_snapshot_event(
-        await asyncio.wait_for(iterator.__anext__(), timeout=3)
-    )
-    await publisher
-    event = _parse_job_event(await iterator.__anext__())
-    assert event["revision"] > snapshot["revision"]
-    assert event["job"]["status"] == "downloading"
-
-    await iterator.aclose()
-    assert broker.subscribers == set()
+    async with _events_after_ready(broker) as stream:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(publish_while_listing())
+            snapshot = _parse_snapshot_event(await asyncio.wait_for(anext(stream), timeout=3))
+        event = _parse_job_event(await asyncio.wait_for(anext(stream), timeout=3))
+        assert event["revision"] > snapshot["revision"]
+        assert event["job"]["status"] == "downloading"
 
 
 async def post_jobs(monkeypatch, body: dict, result=([{"id": "a"}], [], [])):

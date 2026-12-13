@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -600,26 +598,6 @@ async def test_concurrent_different_urls_both_reach_confirmation(tmp_path: Path)
         for path in vault.rglob("*.md")
         if path.is_file() and not path.name.startswith(".")
     ]
-
-
-def test_threaded_create_job_if_available_still_single_winner(tmp_path: Path) -> None:
-    database = Database(tmp_path / "jobs.sqlite3")
-    database.initialize()
-    barrier = Barrier(4)
-
-    def create(index: int):
-        barrier.wait()
-        return database.create_job_if_available(
-            f"job-{index}",
-            "https://v.douyin.com/race",
-            str(tmp_path / "jobs" / f"job-{index}"),
-        )
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(create, range(4)))
-
-    assert sum(job is not None for job, _duplicate in results) == 1
-    assert sum(duplicate is not None for _job, duplicate in results) == 3
 
 
 @pytest.mark.asyncio
