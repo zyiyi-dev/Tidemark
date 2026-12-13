@@ -601,6 +601,17 @@ class Database:
             ).fetchone()
         return self._decode(row) if row is not None else None
 
+    def claim_residual_cleanup(self, scanned: dict[str, Any]) -> dict[str, Any] | None:
+        """Recheck the startup scan before touching files, including for hidden successes."""
+        if scanned["status"] not in {"succeeded", "cancelled"}:
+            raise ValueError("not a residual cleanup status")
+        return self._update_job_returning(
+            scanned["id"],
+            self._prepare_job_fields({"cleanup_pending": 2, "cleanup_error": None}),
+            " AND status=? AND cleanup_pending=1 AND updated_at=? AND temp_dir=?",
+            (scanned["status"], scanned["updated_at"], scanned["temp_dir"]),
+        )
+
     def finish_job_cleanup_claim(
         self,
         job_id: str,

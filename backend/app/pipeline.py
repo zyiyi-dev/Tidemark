@@ -26,7 +26,7 @@ from app.config import note_output, processing, settings
 from app.dashscope_client import DashScopeClient
 from app.database import Database, db
 from app.downloader import VideoDownloader
-from app.job_cleanup import JobCleanup, raise_if_cleanup_busy, work_dir_for_job
+from app.job_cleanup import JobCleanup, raise_if_cleanup_busy, succeeded_stage, work_dir_for_job
 from app.job_processor import (
     JobProcessor,
     job_note_language,
@@ -477,7 +477,7 @@ class JobManager:
                 job_id,
                 ("awaiting_confirmation",),
                 status="succeeded",
-                stage=msg("stage.succeeded_with_warnings" if note.unresolved else "stage.succeeded"),
+                stage=succeeded_stage(has_warnings=bool(note.unresolved)),
                 progress=100,
                 target_path=str(target_path),
                 content_sha256=digest,

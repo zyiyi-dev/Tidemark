@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("app.pipeline")
 
 
+def succeeded_stage(*, has_warnings: bool) -> Message:
+    return msg("stage.succeeded_with_warnings" if has_warnings else "stage.succeeded")
+
+
 def raise_if_cleanup_busy(job: dict[str, Any], *, stale: bool = True) -> None:
     if job["cleanup_pending"] == 2:
         raise MessageValueError(msg("job.cleanup_busy"))
@@ -78,9 +82,9 @@ class JobCleanup:
             error = await cleanup_to_completion(
                 self.remove_work_dir,
                 work_dir,
-                on_cancelled=lambda error: self._finish_manual_cleanup(claimed, error=error),
+                on_cancelled=lambda error: self._finish_cleanup_claim(claimed, error=error),
             )
-            updated = await self._finish_manual_cleanup(claimed, error=error)
+            updated = await self._finish_cleanup_claim(claimed, error=error)
             return self._manual_cleanup_result(updated, error)
 
     @staticmethod
@@ -116,7 +120,7 @@ class JobCleanup:
 
         async def record_cancelled_cleanup(error: Message | None) -> None:
             if error is not None:
-                await self._finish_manual_cleanup(claimed, error=error)
+                await self._finish_cleanup_claim(claimed, error=error)
             else:
                 with suppress(ValueError):
                     await self._hide_cleaned_job(claimed)
@@ -125,7 +129,7 @@ class JobCleanup:
             self.remove_work_dir, work_dir, on_cancelled=record_cancelled_cleanup
         )
         if error is not None:
-            updated = await self._finish_manual_cleanup(claimed, error=error)
+            updated = await self._finish_cleanup_claim(claimed, error=error)
             self._manual_cleanup_result(updated, error)
         return await self._hide_cleaned_job(claimed)
 
@@ -137,7 +141,7 @@ class JobCleanup:
         if hidden is not None:
             await self.broker.publish({"type": "reset"})
             return hidden
-        released = await self._finish_manual_cleanup(claimed, error=None)
+        released = await self._finish_cleanup_claim(claimed, error=None)
         latest = released or self.db.get_job(job_id)
         if self._is_deleted_record(latest):
             await self.broker.publish({"type": "reset"})
@@ -160,17 +164,21 @@ class JobCleanup:
             return msg("job.delete_needs_action")
         return msg("job.delete_not_allowed")
 
-    async def _finish_manual_cleanup(
+    async def _finish_cleanup_claim(
         self,
         claimed: dict[str, Any],
         *,
         error: Message | None,
+        startup: bool = False,
     ) -> dict[str, Any] | None:
         details = dict(claimed.get("details") or {})
         details["temp_cleaned"] = error is None
         stage = Message.from_dict(claimed["stage"])
-        if error is None and stage.code != "stage.temp_cleaned":
-            stage = msg("stage.temp_cleaned", stage=stage)
+        if error is None:
+            if startup and claimed["status"] == "succeeded" and stage.code == "stage.succeeded_cleanup_pending":
+                stage = succeeded_stage(has_warnings=bool(details.get("unresolved")))
+            elif not startup and stage.code != "stage.temp_cleaned":
+                stage = msg("stage.temp_cleaned", stage=stage)
         updated = self.db.finish_job_cleanup_claim(
             str(claimed["id"]),
             str(claimed["status"]),
@@ -179,7 +187,7 @@ class JobCleanup:
             stage=stage,
             details=details,
         )
-        if updated is not None:
+        if updated is not None and not startup:
             await self.broker.publish({"type": "job", "job": updated})
         return updated
 
@@ -205,18 +213,21 @@ class JobCleanup:
                 return False
         return True
 
-    async def _cleanup_one_residual(
-        self,
-        job: dict[str, Any],
-        *,
-        extra_details: dict[str, Any] | None = None,
-    ) -> None:
-        if not await self._remove_job_work_dir(job, job["temp_dir"]):
+    async def _cleanup_one_residual(self, job: dict[str, Any]) -> None:
+        claimed = self.db.claim_residual_cleanup(job)
+        if claimed is None:
             return
-        fields: dict[str, Any] = {"cleanup_pending": 0, "cleanup_error": ""}
-        if extra_details is not None:
-            fields["details_json"] = {**dict(job.get("details") or {}), **extra_details}
-        self.db.update_job(job["id"], **fields)
+
+        async def finish(error: Message | None) -> None:
+            await self._finish_cleanup_claim(claimed, error=error, startup=True)
+
+        try:
+            work_dir = work_dir_for_job(self.jobs_root, claimed)
+        except MessageValueError as exc:
+            await finish(exc.message)
+            return
+        error = await cleanup_to_completion(self.remove_work_dir, work_dir, on_cancelled=finish)
+        await finish(error)
 
     async def cleanup_succeeded_residuals(self) -> None:
         for job in self.db.succeeded_jobs_with_residuals():
@@ -227,7 +238,7 @@ class JobCleanup:
         for job in self.db.cancelled_duplicate_jobs_with_residuals():
             if not is_stale_duplicate(job, boundary):
                 continue
-            await self._cleanup_one_residual(job, extra_details={"temp_cleaned": True})
+            await self._cleanup_one_residual(job)
 
     async def retention_loop(self) -> None:
         while True:
