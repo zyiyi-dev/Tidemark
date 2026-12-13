@@ -565,7 +565,9 @@ extension AppTests.JobListHistoryTests {
         await state.switchView()
         #expect(state.view == .current, "应回到当前进程页")
         #expect(state.selectedHistoryDay == nil, "离开历史页必须清理日期状态")
-        #expect(state.selectedJobID == "recent-b", "返回进程页时应自动选中首条可见任务")
+        // The mock still serves the original list, including both confirmed deletions.
+        #expect(state.jobs.map(\.id) == ["older"], "旧列表不得让已删除的任务重新出现")
+        #expect(state.selectedJobID == "older", "返回进程页时应自动选中首条仍然可见的任务")
     }
 
     @MainActor

@@ -95,10 +95,7 @@ final class AppState: ObservableObject {
     private(set) var sessionEpoch: UInt64 = 0
     var eventTask: Task<Void, Never>?
     var refreshGeneration = 0
-    var appliedEventRevision = 0
-    /// The latest streamed state of each job, kept until an HTTP list sampled
-    /// at or after its revision covers it.
-    var streamedJobs: [String: (revision: Int, job: Job)] = [:]
+    var jobRevisions = JobRevisionStore()
     var researchingJobIDs: Set<String> = []
     var reconciliationTask: Task<Bool, Never>?
     var reconciliationToken: UUID?
@@ -244,9 +241,9 @@ final class AppState: ObservableObject {
             guard generation == refreshGeneration, view == sourceView else { return }
 
             if targetView == .history {
-                presentHistory(response.jobs)
-            } else {
-                presentCurrent(currentJobs(from: response))
+                presentHistory(historyJobs(from: response))
+            } else if let current = currentJobs(from: response) {
+                presentCurrent(current)
             }
         } catch {
             handleRequestFailure(error)
@@ -509,8 +506,7 @@ final class AppState: ObservableObject {
         sessionEpoch &+= 1
         eventTask?.cancel()
         eventTask = nil
-        appliedEventRevision = 0
-        streamedJobs = [:]
+        jobRevisions = JobRevisionStore()
     }
 
     func handleRequestFailure(_ error: Error) {

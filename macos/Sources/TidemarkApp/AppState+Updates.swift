@@ -132,7 +132,7 @@ extension AppState {
         try checkSession()
         guard let current = try? await api.jobs(view: .current) else { throw UpdateError.jobsUnconfirmed }
         try checkSession()
-        guard current.revision >= max(minimum, appliedEventRevision) else { throw UpdateError.jobsUnconfirmed }
+        guard current.revision >= max(minimum, jobRevisions.observedRevision) else { throw UpdateError.jobsUnconfirmed }
         for job in current.jobs {
             if job.status.isActive { throw UpdateError.jobsStarted }
             if case .unknown = job.status { throw UpdateError.jobsUnconfirmed }

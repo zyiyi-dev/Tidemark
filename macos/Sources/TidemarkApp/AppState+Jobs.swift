@@ -48,11 +48,13 @@ extension AppState {
                 guard epoch == sessionEpoch else { return }
             }
             response.jobs.forEach { upsertActionResult($0, revision: response.revision) }
-            if !response.jobs.isEmpty {
-                if response.jobs.contains(where: { !filter.matches($0, view: .current) }) {
+            let submittedIDs = Set(response.jobs.map(\.id))
+            let submitted = jobs.filter { submittedIDs.contains($0.id) }
+            if !submitted.isEmpty {
+                if submitted.contains(where: { !filter.matches($0, view: .current) }) {
                     filter = .all
                 }
-                selectedJobID = response.jobs.sorted(by: JobOrdering.before).first?.id
+                selectedJobID = submitted.sorted(by: JobOrdering.before).first?.id
             }
             let banner = response.summaryBanner
             show(banner.message, kind: banner.kind)
@@ -126,10 +128,11 @@ extension AppState {
         guard epoch == sessionEpoch, canChangeJobs else { return }
         vaultMutationGeneration &+= 1
         do {
+            let beforeRequest = jobRevisions.observedRevision
             guard let moved = try await changeJob({
                 try await api.move(job.id, category: category, createNew: createNew)
             }) else { return }
-            upsert(moved.job)
+            upsertActionResult(moved.job, revision: beforeRequest)
             recordOwnedVaultMutation(
                 moved.job, removingAbsolutePath: job.finalPath,
                 addingCategory: createNew ? moved.job.category : nil
@@ -192,6 +195,7 @@ extension AppState {
         guard epoch == sessionEpoch, canChangeJobs else { return }
         vaultMutationGeneration &+= 1
         do {
+            let beforeRequest = jobRevisions.observedRevision
             guard let updated = try await changeJob({ try await api.commit(
                 job.id,
                 title: title,
@@ -201,7 +205,7 @@ extension AppState {
             ) }) else { return }
             jobDrafts[job.id] = nil
             draftEdits[job.id] = nil
-            upsert(updated)
+            upsertActionResult(updated, revision: beforeRequest)
             recordOwnedVaultMutation(
                 updated,
                 addingCategory: confirmSuggested ? updated.category : nil
@@ -222,10 +226,11 @@ extension AppState {
         }
         defer { committingJobIDs.remove(job.id) }
         do {
+            let beforeRequest = jobRevisions.observedRevision
             guard let updated = try await changeJob({ try await api.discard(job.id) }) else { return }
             jobDrafts[job.id] = nil
             draftEdits[job.id] = nil
-            upsert(updated)
+            upsertActionResult(updated, revision: beforeRequest)
         } catch {
             showFeedback(for: job.id, message: AppText(error), isError: true)
         }
@@ -249,8 +254,9 @@ extension AppState {
     func acknowledgeWarnings(_ job: Job) async {
         guard canChangeJobs else { return }
         do {
+            let beforeRequest = jobRevisions.observedRevision
             guard let updated = try await changeJob({ try await api.acknowledgeWarnings(job.id) }) else { return }
-            upsert(updated)
+            upsertActionResult(updated, revision: beforeRequest)
             showFeedback(for: job.id, message: "已记录人工核对状态，笔记保持不变", isError: false)
         } catch {
             reportJobFailure(job, error)
@@ -265,6 +271,7 @@ extension AppState {
             guard canChangeJobs else { return }
             do {
                 guard try await changeJob({ try await api.delete(job.id) }) != nil else { return }
+                jobRevisions.remove(job.id)
                 let removedSelectedJob = selectedJobID == job.id
                 let visibleBefore = filteredJobs
                 jobs.removeAll { $0.id == job.id }
@@ -324,9 +331,9 @@ extension AppState {
             guard let response = try await inCurrentSession({ try await api.jobs(view: requestedView) }) else { return }
             guard generation == refreshGeneration, requestedView == view else { return }
             if requestedView == .history {
-                reconcileHistory(with: response.jobs)
-            } else {
-                jobs = currentJobs(from: response)
+                reconcileHistory(with: historyJobs(from: response))
+            } else if let current = currentJobs(from: response) {
+                jobs = current
             }
             if includeHealth {
                 await refreshHealth()
@@ -353,50 +360,54 @@ extension AppState {
         case "ready":
             return
         case "snapshot":
-            guard view == .current, let snapshot = envelope.jobs else { return }
-            jobs = snapshot
-            appliedEventRevision = envelope.revision ?? appliedEventRevision
-            streamedJobs = streamedJobs.filter { $0.value.revision > appliedEventRevision }
+            guard let snapshot = envelope.jobs, let revision = envelope.revision else { return }
+            jobRevisions.observe(revision)
+            guard view == .current,
+                  let merged = currentJobs(from: JobListResponse(jobs: snapshot, revision: revision)) else { return }
+            jobs = merged
         case "reset":
+            jobRevisions.observe(envelope.revision)
             await refreshJobs(includeHealth: true)
         case "workspace_sync":
+            jobRevisions.observe(envelope.revision)
             if let sync = envelope.vaultSync, let current = health {
                 health = current.applyingVaultSync(sync)
             }
         default:
-            if let revision = envelope.revision, revision <= appliedEventRevision { return }
-            if let job = envelope.job {
-                // Recorded in history too, so returning to current cannot miss it.
-                if let revision = envelope.revision { streamedJobs[job.id] = (revision, job) }
-                if view == .current { upsert(job) }
-            }
-            if let revision = envelope.revision {
-                appliedEventRevision = max(appliedEventRevision, revision)
-            }
+            // Track job events even while viewing history, without inserting
+            // live jobs into the history projection.
+            guard let job = envelope.job,
+                  jobRevisions.acceptEvent(job, revision: envelope.revision) else { return }
+            if view == .current { upsert(job) }
         }
     }
 
-    /// An HTTP list can be read before events that were already applied, and
-    /// arrive after them. Jobs streamed after its revision keep their newer
-    /// state, so a late reply never rolls the list back.
-    func currentJobs(from response: JobListResponse) -> [Job] {
-        let revision = response.revision
-        let newer = streamedJobs.values.filter { $0.revision > revision }.sorted { $0.revision < $1.revision }
-        let merged = newer.reduce(response.jobs) { JobCollection.upserting($1.job, into: $0) }
-        streamedJobs = streamedJobs.filter { $0.value.revision > revision }
-        appliedEventRevision = max(appliedEventRevision, revision)
-        return merged
+    func currentJobs(from response: JobListResponse) -> [Job]? {
+        jobRevisions.merge(response, replacing: view == .current ? jobs : [])
+    }
+
+    func historyJobs(from response: JobListResponse) -> [Job] {
+        jobRevisions.history(response, leaving: view == .current ? jobs : nil)
     }
 
     private func upsert(_ job: Job) {
-        jobs = JobCollection.upserting(job, into: jobs)
+        if view == .history {
+            guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+            if job.belongsInHistory {
+                jobs[index] = job
+            } else {
+                jobs.remove(at: index)
+            }
+            reconcileHistorySelection()
+        } else {
+            jobs = JobCollection.upserting(job, into: jobs)
+        }
     }
 
-    /// An action's reply can arrive after events the job published later; like
-    /// `currentJobs(from:)`, the streamed state newer than its revision wins.
-    /// Without the stream, the reply still applies.
+    /// For endpoints without a wire revision (commit, discard, move, acknowledge),
+    /// the last revision seen before sending is a conservative lower bound.
     private func upsertActionResult(_ job: Job, revision: Int?) {
-        if let revision, let streamed = streamedJobs[job.id], streamed.revision > revision { return }
+        guard jobRevisions.acceptAction(job, revision: revision) else { return }
         upsert(job)
     }
 
